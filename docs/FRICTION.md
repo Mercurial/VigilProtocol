@@ -217,6 +217,14 @@ The shim shows up in `ps` as `bash`, not `yaci-devkit`.
   a 30 s TTL. Indexer freezes under heavy CPU load remain a Yaci Store limitation.
 - **Update:** the CLI's `waitForTx` and `waitUntil` in `off-chain/src/node.ts` now also give each
   attempt its own timeout and retry, so a stalled request no longer hangs a command.
+- **Update:** caught step 8's 404 timeout live: `yaci-store-n2c` froze at epoch 5 slot 59 (`h188`)
+  during step 7 and never recovered, while `cardano-node` went on and mined the withdrawal. The
+  suspected trigger is the test polling `GET /accounts/{stake}` (a local-state query) across epoch
+  boundaries: step 7 now waits on `blocks/latest` until the reward epoch first, and three runs in a
+  row passed, which does not prove it. Separately, and on any network, a withdrawal or close built
+  in one epoch and submitted in the next is rejected (`ConwayIncompleteWithdrawals`,
+  `StakeKeyHasNonZeroAccountBalanceDELEG`); steps 8–9 rebuild and resubmit when that happens, and
+  the CLI says so.
 
 ### 14. Public Koios omits `Access-Control-Allow-Origin` on data responses
 
