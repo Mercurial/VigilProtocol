@@ -12,3 +12,5 @@
 | [0008](0008-devnet-testing-strategy.md) | Full lifecycle tests on a one-minute-epoch devnet | Accepted (2026-12-10) |
 | [0009](0009-settings-admin-progression.md) | Single team key for Settings first, then multisig and DAO | Accepted (2026-12-10) |
 | [0010](0010-all-rights-reserved-source.md) | Public source with all rights reserved | Accepted (2026-12-10) |
+| [0011](0011-account-discovery-by-metadata.md) | Discover accounts and record moves by transaction metadata | Accepted (2026-12-10) |
+| [0012](0012-rebalance-policy.md) | Rebalance policy and default thresholds | Accepted (2026-12-10) |

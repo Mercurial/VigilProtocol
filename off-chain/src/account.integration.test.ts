@@ -3,12 +3,15 @@ import { existsSync } from "node:fs";
 import { config as loadDotenv } from "dotenv";
 import {
   type BuiltTx,
+  certificate,
   deserializeAddress,
   MeshWallet,
   minCoin,
   output,
   serializeData,
   serializePoolId,
+  serializeRewardAddress,
+  TxBuilder,
   YaciProvider,
 } from "@meshsdk/core";
 import { credentialToData } from "@contracts-library/meshjs";
@@ -21,9 +24,21 @@ import {
   feeOutputLovelace,
   hasBundledBlueprint,
 } from "./account.js";
-import { resolveNetwork, signAndSubmit, waitForTx, waitUntil, type WaitOptions } from "./node.js";
+import { discoverAccounts, fetchVigilMetadataEntries } from "./discovery.js";
+import { decodeVigilMetadata } from "./metadata.js";
 import {
-  chainTime,
+  abortError,
+  pollUntil,
+  resolveNetwork,
+  signAndSubmit,
+  waitForTx,
+  waitUntil,
+  type WaitOptions,
+} from "./node.js";
+import { runOperatorPass } from "./operator.js";
+import type { PoolEpochMetrics, PoolMetrics } from "./optimizer.js";
+import type { PoolSource } from "./pools.js";
+import {
   launchSettings,
   ProtocolSettings,
   toPoolKeyHash,
@@ -60,6 +75,7 @@ const STEP_TIMEOUTS = {
   launchSettings: 35_000,
   openAccount: 35_000,
   deposit: 35_000,
+  discoverAndHealthyPass: 35_000,
   operatorRebalance: 35_000,
   negativeChecks: 20_000,
   pauseSettings: 75_000,
@@ -68,6 +84,9 @@ const STEP_TIMEOUTS = {
   resumedRebalance: 35_000,
   waitForRewards: 300_000,
   withdrawWithFee: 35_000,
+  registerSecondPool: 45_000,
+  addSecondPoolSettings: 75_000,
+  operatorMovePass: 60_000,
   closeAccount: 35_000,
   reclaimDeposit: 45_000,
 } as const;
@@ -85,49 +104,6 @@ type StepContext = {
 const fmt = (v: unknown) =>
   v instanceof Error ? v.message : typeof v === "string" ? v
     : JSON.stringify(v, (_, x) => (typeof x === "bigint" ? x.toString() : x));
-
-function abortError(signal: AbortSignal, fallback: string): Error {
-  return signal.reason instanceof Error
-    ? signal.reason
-    : new Error(signal.reason !== undefined ? String(signal.reason) : fallback);
-}
-
-function wait(ms: number, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return Promise.reject(abortError(signal, "Step aborted"));
-  return new Promise((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(abortError(signal, "Step aborted"));
-    };
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-}
-
-function withTimeout<T>(
-  p: Promise<T>,
-  ms: number,
-  label: string,
-  signal?: AbortSignal,
-): Promise<T> {
-  let timer: ReturnType<typeof setTimeout>;
-  let onAbort: (() => void) | undefined;
-  const guard = new Promise<never>((_, rej) => {
-    timer = setTimeout(() => rej(new Error(`${label}: timed out after ${ms}ms`)), ms);
-    if (signal) {
-      onAbort = () => rej(abortError(signal, `${label}: aborted`));
-      if (signal.aborted) onAbort();
-      else signal.addEventListener("abort", onAbort, { once: true });
-    }
-  });
-  return Promise.race([p, guard]).finally(() => {
-    clearTimeout(timer);
-    if (signal && onAbort) signal.removeEventListener("abort", onAbort);
-  });
-}
 
 let runStart = 0;
 let stepCtx: StepContext | null = null;
@@ -151,9 +127,14 @@ function stepWait(): [number, WaitOptions] {
   ];
 }
 
-async function submit(built: BuiltTx): Promise<string> {
+async function submit(built: BuiltTx, signers?: MeshWallet[]): Promise<string> {
   const ctx = requireStep("submit");
   if (ctx.signal.aborted) throw abortError(ctx.signal, `${ctx.name}: step ended`);
+  if (signers) {
+    await built.sign({ signers });
+    await built.submit();
+    return built.txHash;
+  }
   return signAndSubmit(built);
 }
 
@@ -183,7 +164,11 @@ async function step<T>(name: string, timeoutMs: number, fn: () => Promise<T>): P
     return await Promise.race([work, timeout]);
   } catch (err) {
     if (err instanceof Error) {
-      if (ctx.last && err.message.startsWith(`${name}: timed out`)) {
+      if (
+        ctx.last &&
+        err.message.startsWith(`${name}: timed out`) &&
+        !err.message.endsWith(`(${ctx.last})`)
+      ) {
         throw new Error(`${err.message} (${ctx.last})`, { cause: err });
       }
       if (!err.message.startsWith(`${name}:`)) {
@@ -205,35 +190,39 @@ async function poll<T>(
   ms = 1_500,
 ): Promise<T> {
   const ctx = requireStep("poll");
-  const left = () => ctx.deadline - Date.now();
-  let last = "no attempts";
-  while (left() > 0) {
-    if (ctx.signal.aborted || stepCtx !== ctx) {
-      throw abortError(ctx.signal, `${ctx.name}: step ended`);
-    }
-    try {
-      const value = await withTimeout(
-        fn(),
-        Math.max(1, Math.min(15_000, left())),
-        ctx.name,
-        ctx.signal,
-      );
-      if (ctx.signal.aborted || stepCtx !== ctx) {
-        throw abortError(ctx.signal, `${ctx.name}: step ended`);
-      }
-      if (ok(value)) {
-        ctx.last = undefined;
-        return value;
-      }
-      last = `last=${fmt(value)}`;
-    } catch (err) {
-      if (ctx.signal.aborted || stepCtx !== ctx) throw err;
-      last = `lastError=${fmt(err)}`;
-    }
-    ctx.last = last;
-    if (left() > 0) await wait(Math.min(ms, left()), ctx.signal);
-  }
-  throw new Error(`${ctx.name}: timed out (${last})`);
+  return pollUntil(ctx.name, fn, ok, Math.max(1, ctx.deadline - Date.now()), {
+    intervalMs: ms,
+    signal: ctx.signal,
+    onStatus: (status) => {
+      ctx.last = status;
+    },
+    formatValue: fmt,
+  });
+}
+
+function staticEpochs(ret: number): PoolEpochMetrics[] {
+  return Array.from({ length: 5 }, (_, i) => ({
+    epoch: 10 - i,
+    blocks: 10,
+    delegatorReturn: ret,
+  }));
+}
+
+function staticPoolMetrics(id: string, overrides: Partial<PoolMetrics> = {}): PoolMetrics {
+  return {
+    id,
+    ticker: null,
+    name: null,
+    retired: false,
+    retiringEpoch: null,
+    saturation: 0.3,
+    margin: 0.01,
+    fixedCost: 340_000_000n,
+    pledge: 100_000_000n,
+    pledgeMet: true,
+    recent: staticEpochs(0.03),
+    ...overrides,
+  };
 }
 
 async function freshWallet(provider: YaciProvider) {
@@ -305,7 +294,7 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
 
 (canRun ? describe : describe.skip)("Vigil Account + Settings on a Yaci devnet", () => {
   it(
-    "runs full lifecycle: settings, open, deposit, rebalance, pause/unpause, negative checks, withdraw with fee, close, reclaim",
+    "runs full lifecycle: settings, open, discovery, operator stay, deposit, rebalance, pause/unpause, negative checks, withdraw with fee, second pool, operator move, close, reclaim",
     async () => {
       runStart = Date.now();
       const provider = new YaciProvider(indexerUrl, adminUrl);
@@ -340,25 +329,29 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
         paused: false,
         groups: { core: [poolHash] },
       };
-      const settings = await step("1. launch settings", STEP_TIMEOUTS.launchSettings, async () => {
-        const launch = await launchSettings({
-          provider,
-          wallet: admin.wallet,
-          network,
-          applyDelay: 0,
-          config: initialConfig,
-        });
-        await waitForTx(provider, await submit(launch.built), admin.address, ...stepWait());
+      const { settings, deployment } = await step(
+        "1. launch settings",
+        STEP_TIMEOUTS.launchSettings,
+        async () => {
+          const launch = await launchSettings({
+            provider,
+            wallet: admin.wallet,
+            network,
+            applyDelay: 0,
+            config: initialConfig,
+          });
+          await waitForTx(provider, await submit(launch.built), admin.address, ...stepWait());
 
-        const settings = new ProtocolSettings({
-          provider,
-          wallet: admin.wallet,
-          network,
-          deployment: launch.deployment,
-        });
-        expect(await settings.read()).toEqual({ config: initialConfig, pending: null });
-        return settings;
-      });
+          const settings = new ProtocolSettings({
+            provider,
+            wallet: admin.wallet,
+            network,
+            deployment: launch.deployment,
+          });
+          expect(await settings.read()).toEqual({ config: initialConfig, pending: null });
+          return { settings, deployment: launch.deployment };
+        },
+      );
 
       const applySettings = (label: string, timeoutMs: number, nextConfig: VigilConfig) =>
         step(label, timeoutMs, async () => {
@@ -385,9 +378,9 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
         wallet: owner.wallet,
       });
 
-      await step("2a. open account", STEP_TIMEOUTS.openAccount, async () => {
-        const openTx = await submit(await account.open(poolBech32));
-        await waitForTx(provider, openTx, owner.address, ...stepWait());
+      const openTx = await step("2a. open account", STEP_TIMEOUTS.openAccount, async () => {
+        const txHash = await submit(await account.open(poolBech32));
+        await waitForTx(provider, txHash, owner.address, ...stepWait());
 
         const opened = await poll(
           () => account.status(),
@@ -395,6 +388,7 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
         );
         expect(opened.active).toBe(true);
         expect(opened.poolId).toBe(poolBech32);
+        return txHash;
       });
 
       const depositLovelace = 10_000_000_000n;
@@ -407,6 +401,66 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
           (s) => s.controlledStake >= depositLovelace,
         );
         expect(funded.controlledStake).toBeGreaterThanOrEqual(depositLovelace);
+      });
+
+      // 2c. Discover the opened account via metadata label 84445 and confirm an
+      //     operator pass leaves a healthy account in place.
+      const metadataSource = { kind: "yaci" as const, url: indexerUrl };
+      await step("2c. discover account & healthy operator pass", STEP_TIMEOUTS.discoverAndHealthyPass, async () => {
+        const openMetaEntry = await poll(
+          async () => {
+            const entries = await fetchVigilMetadataEntries(metadataSource);
+            return entries.find((e) => e.txHash === openTx);
+          },
+          (e) => e !== undefined,
+        );
+        console.log(`[metadata:open] tx=${openTx} payload=${JSON.stringify(openMetaEntry!.metadata)}`);
+        expect(decodeVigilMetadata(openMetaEntry!.metadata)).toEqual({
+          version: 1,
+          type: "open",
+          owner: { kind: "key", hash: owner.pkh },
+          group: "core",
+          treasury: treasury.address,
+          feeBps: DEFAULT_FEE_BPS,
+        });
+
+        const discovered = await discoverAccounts({
+          provider,
+          source: metadataSource,
+          settingsRef: settings.ref,
+          networkId: 0,
+        });
+        expect(discovered).toContainEqual({
+          ownerKeyHash: owner.pkh,
+          ownerKind: "key",
+          settingsPolicy: settings.ref.policyId,
+          settingsTokenName: settings.ref.tokenName,
+          group: "core",
+          feeBps: DEFAULT_FEE_BPS,
+          treasury: treasury.address,
+        });
+
+        const healthySource: PoolSource = {
+          fetchPools: async () => [staticPoolMetrics(poolBech32)],
+        };
+        const stayPass = await runOperatorPass({
+          provider,
+          wallet: operator.wallet,
+          network,
+          deployment,
+          poolSource: healthySource,
+          accounts: discovered,
+          submit: (built) => submit(built),
+        });
+        expect(stayPass.status).toBe("ok");
+        const entry = stayPass.accounts.find((a) => a.scriptHash === account.scriptHash);
+        expect(entry).toBeDefined();
+        expect(entry!.error).toBeUndefined();
+        expect(entry!.poolBefore).toBe(poolBech32);
+        expect(entry!.decision?.action).toBe("stay");
+        expect(entry!.decision?.reason.code).toBe("healthy");
+        expect(entry!.txHash).toBeNull();
+        expect((await account.status()).poolId).toBe(poolBech32);
       });
 
       // 3. Operator rebalances within the group (re-delegating to same pool is valid).
@@ -518,6 +572,133 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
 
         // Wait for owner change output to settle before measuring close refund delta.
         await waitForTx(provider, withdrawTx, owner.address, ...stepWait());
+      });
+
+      // 8b-8d. Register a second stake pool on the devnet, add it to Settings, and
+      //        verify an operator pass moves the discovered account to the second
+      //        pool with label 84445 reason metadata, while a second pass stays.
+      const { pool2Hash, pool2Bech32 } = await step(
+        "8b. register second pool",
+        STEP_TIMEOUTS.registerSecondPool,
+        async () => {
+          const poolCold = await freshWallet(provider);
+          const adminStakeHash = deserializeAddress(admin.address).stakeCredentialHash;
+          const protoParams = await provider.fetchProtocolParameters();
+          const minCost = BigInt(protoParams.minPoolCost ?? "340000000");
+          const cost = (minCost > 340_000_000n ? minCost : 340_000_000n).toString();
+
+          const poolBuilder = new TxBuilder({ network, provider });
+          const poolRegBuilt = await poolBuilder.build(
+            [
+              certificate.poolRegistration({
+                params: {
+                  operator: poolCold.pkh,
+                  vrfKeyHash: "11".repeat(32),
+                  pledge: "100000000",
+                  cost,
+                  margin: [1, 100],
+                  rewardAddress: serializeRewardAddress(adminStakeHash, false, 0),
+                  owners: [adminStakeHash],
+                  relays: [],
+                },
+              }),
+            ],
+            { payer: admin.wallet },
+          );
+          const poolRegTx = await submit(poolRegBuilt, [admin.wallet, poolCold.wallet]);
+          await waitForTx(provider, poolRegTx, admin.address, ...stepWait());
+          return { pool2Hash: poolCold.pkh, pool2Bech32: serializePoolId(poolCold.pkh) };
+        },
+      );
+
+      await applySettings("8c. add second pool to settings", STEP_TIMEOUTS.addSecondPoolSettings, {
+        ...initialConfig,
+        groups: { core: [poolHash, pool2Hash] },
+      });
+
+      await step("8d. operator pass moves account", STEP_TIMEOUTS.operatorMovePass, async () => {
+        const discovered = await discoverAccounts({
+          provider,
+          source: metadataSource,
+          settingsRef: settings.ref,
+          networkId: 0,
+        });
+        expect(discovered.some((a) => a.ownerKeyHash === owner.pkh)).toBe(true);
+
+        const retiringSource: PoolSource = {
+          fetchPools: async () => [
+            staticPoolMetrics(poolBech32, { retiringEpoch: 10 }),
+            staticPoolMetrics(pool2Bech32, { saturation: 0.2 }),
+          ],
+        };
+
+        const [confirmTimeoutMs, waitOptions] = stepWait();
+        const movePass = await runOperatorPass({
+          provider,
+          wallet: operator.wallet,
+          network,
+          deployment,
+          poolSource: retiringSource,
+          accounts: discovered,
+          submit: (built) => submit(built),
+          confirmTimeoutMs,
+          waitOptions,
+        });
+        expect(movePass.status).toBe("ok");
+        const moved = movePass.accounts.find((a) => a.scriptHash === account.scriptHash);
+        expect(moved).toBeDefined();
+        expect(moved!.error).toBeUndefined();
+        expect(moved!.poolBefore).toBe(poolBech32);
+        expect(moved!.decision).toEqual({
+          action: "move",
+          poolId: pool2Bech32,
+          reason: { code: "retiring", retiringEpoch: 10 },
+        });
+        expect(moved!.txHash).toMatch(/^[0-9a-f]{64}$/);
+        const moveTx = moved!.txHash!;
+
+        const afterMove = await poll(
+          () => account.status(),
+          (s) => s.poolId === pool2Bech32,
+        );
+        expect(afterMove.poolId).toBe(pool2Bech32);
+
+        const moveMetaEntry = await poll(
+          async () => {
+            const entries = await fetchVigilMetadataEntries(metadataSource);
+            return entries.find((e) => e.txHash === moveTx);
+          },
+          (e) => e !== undefined,
+        );
+        console.log(`[metadata:rebalance] tx=${moveTx} payload=${JSON.stringify(moveMetaEntry!.metadata)}`);
+        expect(decodeVigilMetadata(moveMetaEntry!.metadata)).toEqual({
+          version: 1,
+          type: "rebalance",
+          accountHash: account.scriptHash,
+          fromPool: poolBech32,
+          toPool: pool2Bech32,
+          reason: { code: "retiring", retiringEpoch: 10 },
+          epoch: expect.any(Number),
+        });
+
+        const secondPass = await runOperatorPass({
+          provider,
+          wallet: operator.wallet,
+          network,
+          deployment,
+          poolSource: retiringSource,
+          accounts: discovered,
+          metadataSource,
+          submit: (built) => submit(built),
+        });
+        expect(secondPass.status).toBe("ok");
+        const stayed = secondPass.accounts.find((a) => a.scriptHash === account.scriptHash);
+        expect(stayed).toBeDefined();
+        expect(stayed!.error).toBeUndefined();
+        expect(stayed!.poolBefore).toBe(pool2Bech32);
+        expect(stayed!.decision?.action).toBe("stay");
+        expect(stayed!.decision?.reason.code).toBe("healthy");
+        expect(stayed!.txHash).toBeNull();
       });
 
       // 9. Owner closes the account and receives the 2 ADA stake deposit refund.

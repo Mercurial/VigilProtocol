@@ -5,6 +5,7 @@ import {
   BlockfrostProvider,
   type BuiltTx,
   customNetwork,
+  type IFetcher,
   KoiosProvider,
   MeshWallet,
   type NetworkInput,
@@ -12,6 +13,7 @@ import {
 } from "@meshsdk/core";
 
 import { Account, type AccountParams } from "./account.js";
+import type { MetadataLabelSource } from "./discovery.js";
 import {
   blockfrostPoolSource,
   koiosPoolSource,
@@ -217,24 +219,103 @@ export function createProvider(config: ProviderConfig): ChainProvider {
       ) => KoiosProvider;
       return new KoiosUrlCtor(config.url, config.token);
     }
-    return new KoiosProvider(config.url);
+    const provider = new KoiosProvider(config.url);
+    // MeshJS 2.0.1 sets `Authorization: Bearer undefined` on custom-URL KoiosProvider
+    // when no token is given; strip that header so unauthenticated endpoints work.
+    const axiosHeaders = (
+      provider as unknown as {
+        _axiosInstance?: { defaults?: { headers?: Record<string, unknown> } };
+      }
+    )._axiosInstance?.defaults?.headers;
+    if (axiosHeaders?.Authorization === "Bearer undefined") {
+      delete axiosHeaders.Authorization;
+    }
+    return provider;
   }
   return config.projectId
     ? new BlockfrostProvider(config.projectId)
     : new BlockfrostProvider(config.url);
 }
 
+const UNREACHABLE_CODES = new Set([
+  "ECONNREFUSED",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_SOCKET",
+]);
+
+function isUnreachableError(err: unknown): boolean {
+  let cur: unknown = err;
+  for (let depth = 0; depth < 4 && cur !== undefined && cur !== null; depth++) {
+    if (typeof cur === "string") {
+      const text = cur;
+      return (
+        text.includes("XMLHttpRequest is not defined") ||
+        text.includes("fetch failed") ||
+        [...UNREACHABLE_CODES].some((code) => text.includes(code))
+      );
+    }
+    if (typeof cur === "object") {
+      const obj = cur as { message?: unknown; code?: unknown; cause?: unknown };
+      if (typeof obj.code === "string" && UNREACHABLE_CODES.has(obj.code)) return true;
+      if (typeof obj.message === "string") {
+        const msg = obj.message;
+        if (
+          msg.includes("XMLHttpRequest is not defined") ||
+          msg === "fetch failed" ||
+          msg.includes("request timed out") ||
+          [...UNREACHABLE_CODES].some((code) => msg.includes(code))
+        ) {
+          return true;
+        }
+      }
+      cur = obj.cause;
+    } else {
+      break;
+    }
+  }
+  return false;
+}
+
 /**
- * Construct a `PoolSource` matching the active provider, or `null` on a local
- * Yaci devnet (Yaci Store does not serve stake-pool metrics endpoints).
+ * Convert an unreachable-provider error (such as MeshJS's `XMLHttpRequest is not defined`
+ * or Node's `fetch failed`) into a plain error naming only the provider kind,
+ * never a URL (URLs can carry keys).
+ */
+export function formatProviderError(err: unknown, config: ProviderConfig): Error {
+  if (isUnreachableError(err)) {
+    return new Error(`Could not reach ${providerKindLabel(config)} provider.`, { cause: err });
+  }
+  return err instanceof Error ? err : new Error(String(err));
+}
+
+/**
+ * Construct a `PoolSource` matching the active provider and network, or `null`
+ * on a local Yaci devnet (Yaci Store does not serve stake-pool metrics endpoints).
  */
 export function createPoolSource(
-  config: ProviderConfig,
+  env: ProviderEnv,
   options?: PoolSourceOptions,
 ): PoolSource | null {
-  if (config.kind === "yaci") return null;
-  if (config.kind === "koios") return koiosPoolSource(config.url, config.token, options);
-  return blockfrostPoolSource(config.url, config.projectId, options);
+  const { provider, network } = env;
+  const opts: PoolSourceOptions = { network, ...options };
+  if (provider.kind === "yaci") return null;
+  if (provider.kind === "koios") return koiosPoolSource(provider.url, provider.token, opts);
+  return blockfrostPoolSource(provider.url, provider.projectId, opts);
+}
+
+/** Construct a `MetadataLabelSource` matching the active provider. */
+export function createMetadataLabelSource(config: ProviderConfig): MetadataLabelSource {
+  if (config.kind === "yaci") return { kind: "yaci", url: config.url };
+  if (config.kind === "koios") {
+    return { kind: "koios", url: config.url, token: config.token };
+  }
+  return { kind: "blockfrost", url: config.url, projectId: config.projectId };
 }
 
 /**
@@ -410,17 +491,22 @@ export type WaitOptions = {
   intervalMs?: number;
   /** Abort waiting immediately when signalled. */
   signal?: AbortSignal;
-  /** Called with the latest value or error string after each incomplete attempt. */
-  onStatus?: (status: string) => void;
+  /** Called with the latest status string after each incomplete attempt, and `undefined` on success. */
+  onStatus?: (status: string | undefined) => void;
 };
 
-function abortError(signal: AbortSignal, fallback: string): Error {
+export type PollOptions<T> = WaitOptions & {
+  /** Format an incomplete value for status and timeout messages. */
+  formatValue?: (value: T) => string;
+};
+
+export function abortError(signal: AbortSignal, fallback: string): Error {
   return signal.reason instanceof Error
     ? signal.reason
     : new Error(signal.reason !== undefined ? String(signal.reason) : fallback);
 }
 
-function wait(ms: number, signal?: AbortSignal): Promise<void> {
+export function wait(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.reject(abortError(signal, "Aborted"));
   return new Promise((resolve, reject) => {
     const onAbort = () => {
@@ -457,12 +543,17 @@ function withAttemptTimeout<T>(
   });
 }
 
-async function pollUntil<T>(
+/**
+ * Poll `fn` until `done(value)` returns true or `timeoutMs` elapses. Each
+ * attempt has its own timeout (`attemptTimeoutMs`) and is retried after
+ * `intervalMs`. Calls `onStatus(undefined)` when `done` succeeds.
+ */
+export async function pollUntil<T>(
   label: string,
   fn: () => Promise<T>,
   done: (value: T) => boolean,
   timeoutMs: number,
-  options?: WaitOptions,
+  options?: PollOptions<T>,
 ): Promise<T> {
   const attemptTimeoutMs = options?.attemptTimeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS;
   const intervalMs = options?.intervalMs ?? DEFAULT_POLL_INTERVAL_MS;
@@ -483,8 +574,12 @@ async function pollUntil<T>(
         signal,
       );
       if (signal?.aborted) throw abortError(signal, `${label}: aborted (${last})`);
-      if (done(value)) return value;
-      last = `last=${String(value)}`;
+      if (done(value)) {
+        options?.onStatus?.(undefined);
+        return value;
+      }
+      const rendered = options?.formatValue ? options.formatValue(value) : String(value);
+      last = `last=${rendered}`;
     } catch (err) {
       if (signal?.aborted) throw err;
       last = `lastError=${err instanceof Error ? err.message : String(err)}`;
@@ -506,7 +601,7 @@ async function pollUntil<T>(
  * catches up, and the next command would see a stale wallet.
  */
 export async function waitForTx(
-  provider: ChainProvider,
+  provider: IFetcher,
   txHash: string,
   address?: string,
   timeoutMs = 180_000,

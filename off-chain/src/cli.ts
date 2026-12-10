@@ -1,3 +1,7 @@
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
 import { deserializeAddress } from "@meshsdk/core";
 
 import {
@@ -10,13 +14,20 @@ import {
   hasBundledBlueprint,
 } from "./account.js";
 import {
+  discoverAccounts,
+  extractLastMoveEpochs,
+  fetchVigilMetadataEntries,
+} from "./discovery.js";
+import {
   ACCOUNT_FILE,
   createAccountFromEnv,
+  createMetadataLabelSource,
   createPoolSource,
   createProvider,
   createSettingsFromEnv,
   createWalletFromEnv,
   DEPLOYMENT_FILE,
+  formatProviderError,
   loadAccountParams,
   loadDeployment,
   loadEnv,
@@ -29,9 +40,16 @@ import {
   signAndSubmit,
   topupOnDevnet,
   type VigilEnv,
+  wait,
   waitForTx,
   waitUntil,
 } from "./node.js";
+import {
+  DEFAULT_OPERATOR_THRESHOLDS,
+  type OperatorPassReport,
+  type OperatorThresholds,
+  runOperatorPass,
+} from "./operator.js";
 import {
   checkPoolEligibility,
   decideRebalance,
@@ -61,6 +79,7 @@ import {
 //   deposit <lovelace>
 //   reclaim [lovelace]  (omit to reclaim all with fee from reclaimed funds; partial reclaim needs wallet ADA for fee)
 //   rebalance <pool> [--owner <pkh>] [--group <id>] [--treasury <addr>] [--fee-bps <n>]
+//   operator [--dry-run] [--accounts <file>] [--every <seconds>] [--max-saturation <n>] [--live-epochs <n>] [--recent-epochs <n>] [--min-improvement <n>] [--cooldown-epochs <n>]
 //   withdraw [--allow-zero]
 //   close
 
@@ -80,6 +99,9 @@ const USAGE = {
     "  Pass <lovelace> for a partial reclaim (needs some ADA in the wallet for the fee).",
   rebalance:
     "usage: rebalance <pool> [--owner <pkh>] [--group <id>] [--treasury <addr>] [--fee-bps <n>]",
+  operator:
+    "usage: operator [--dry-run] [--accounts <file>] [--every <seconds>] " +
+    "[--max-saturation <n>] [--live-epochs <n>] [--recent-epochs <n>] [--min-improvement <n>] [--cooldown-epochs <n>]",
   withdraw: "usage: withdraw [--allow-zero]",
   close: "usage: close",
 } as const;
@@ -125,6 +147,9 @@ function parseArgs(args: string[], spec: ArgSpec): ParsedFlags {
     } else if (arg.startsWith("-") && !/^-\d+$/.test(arg)) {
       throw new Error(`Unknown flag ${arg}\n${spec.usage}`);
     } else {
+      if (arg.trim() === "") {
+        throw new Error(`Empty argument\n${spec.usage}`);
+      }
       positionals.push(arg);
     }
   }
@@ -289,12 +314,20 @@ async function providerCheck(args: string[]): Promise<void> {
   const env = requireProviderEnv();
   const provider = createProvider(env.provider);
 
-  const [block, params, costModels, status] = await Promise.all([
-    fetchLatestBlock(provider),
-    provider.fetchProtocolParameters(),
-    provider.fetchCostModels(),
-    fetchAccountStatus(provider, stakeAddress),
-  ]);
+  let block: Awaited<ReturnType<typeof fetchLatestBlock>>;
+  let params: Awaited<ReturnType<typeof provider.fetchProtocolParameters>>;
+  let costModels: Awaited<ReturnType<typeof provider.fetchCostModels>>;
+  let status: Awaited<ReturnType<typeof fetchAccountStatus>>;
+  try {
+    [block, params, costModels, status] = await Promise.all([
+      fetchLatestBlock(provider),
+      provider.fetchProtocolParameters(),
+      provider.fetchCostModels(),
+      fetchAccountStatus(provider, stakeAddress),
+    ]);
+  } catch (err) {
+    throw formatProviderError(err, env.provider);
+  }
 
   console.log(`provider: ${providerKindLabel(env.provider)}`);
   console.log(`network:  ${env.network}`);
@@ -326,7 +359,7 @@ async function listPools(args: string[]): Promise<void> {
   }
 
   const env = requireProviderEnv();
-  const source = createPoolSource(env.provider);
+  const source = createPoolSource(env);
   if (source === null) {
     console.log(
       "Yaci DevKit (Yaci Store) does not expose stake-pool metrics endpoints. " +
@@ -338,32 +371,37 @@ async function listPools(args: string[]): Promise<void> {
   const provider = createProvider(env.provider);
   let poolIds: string[];
   let heading: string;
-  if (explicitPoolsRaw !== undefined) {
-    poolIds = explicitPoolsRaw
-      .split(",")
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
-    if (poolIds.length === 0) {
-      throw new Error(`--pools requires at least one pool id\n${USAGE.pools}`);
+  let metrics: Awaited<ReturnType<typeof source.fetchPools>>;
+  try {
+    if (explicitPoolsRaw !== undefined) {
+      poolIds = explicitPoolsRaw
+        .split(",")
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+      if (poolIds.length === 0) {
+        throw new Error(`--pools requires at least one pool id\n${USAGE.pools}`);
+      }
+      heading = `Pools (${poolIds.length} specified via --pools)`;
+    } else {
+      const deployment = requireDeployment();
+      const ref = settingsRefFor(deployment, env.networkId);
+      const utxo = await findSettingsUtxo(provider, ref);
+      if (utxo === undefined || !utxo.output.plutusData) {
+        throw new Error(`Settings UTxO not found at ${ref.address}.`);
+      }
+      const { state } = decodeSettings(utxo.output.plutusData);
+      const groupPools = state.config.groups[group!];
+      if (!groupPools || groupPools.length === 0) {
+        throw new Error(`Group "${group}" not found or empty in Settings.`);
+      }
+      poolIds = groupPools;
+      heading = `Pools for group "${group}" (${poolIds.length})`;
     }
-    heading = `Pools (${poolIds.length} specified via --pools)`;
-  } else {
-    const deployment = requireDeployment();
-    const ref = settingsRefFor(deployment, env.networkId);
-    const utxo = await findSettingsUtxo(provider, ref);
-    if (utxo === undefined || !utxo.output.plutusData) {
-      throw new Error(`Settings UTxO not found at ${ref.address}.`);
-    }
-    const { state } = decodeSettings(utxo.output.plutusData);
-    const groupPools = state.config.groups[group!];
-    if (!groupPools || groupPools.length === 0) {
-      throw new Error(`Group "${group}" not found or empty in Settings.`);
-    }
-    poolIds = groupPools;
-    heading = `Pools for group "${group}" (${poolIds.length})`;
-  }
 
-  const metrics = await source.fetchPools(poolIds);
+    metrics = await source.fetchPools(poolIds);
+  } catch (err) {
+    throw formatProviderError(err, env.provider);
+  }
   const thresholds = DEFAULT_OPTIMIZER_THRESHOLDS;
   const rows = metrics
     .map((m) => ({
@@ -400,7 +438,12 @@ async function listPools(args: string[]): Promise<void> {
       console.log("Saved account found, but no blueprint is bundled; skipping rebalance decision.");
     } else {
       const derived = deriveAccount(savedAccount, env.networkId);
-      const accountStatus = await fetchAccountStatus(provider, derived.rewardAddress);
+      let accountStatus: Awaited<ReturnType<typeof fetchAccountStatus>>;
+      try {
+        accountStatus = await fetchAccountStatus(provider, derived.rewardAddress);
+      } catch (err) {
+        throw formatProviderError(err, env.provider);
+      }
       const decision = decideRebalance(metrics, accountStatus.poolId, thresholds);
       console.log("");
       console.log(`Saved account (${derived.rewardAddress}): ${accountStatus.poolId ?? "(not delegated)"}`);
@@ -412,14 +455,9 @@ async function listPools(args: string[]): Promise<void> {
 async function settingsInit(args: string[]): Promise<void> {
   const flags = parseArgs(args, {
     usage: USAGE.settingsInit,
-    minPos: 0,
-    maxPos: 1,
     valueFlags: ["delay", "operator", "paused", "groups", "group"],
   });
-  if (flags.values.has("delay") && flags.positionals.length > 0) {
-    throw new Error(`Unexpected argument "${flags.positionals[0]}"\n${USAGE.settingsInit}`);
-  }
-  const delayRaw = lastFlag(flags, "delay") ?? flags.positionals[0] ?? "0";
+  const delayRaw = lastFlag(flags, "delay") ?? "0";
   const applyDelay = Number(delayRaw);
   if (!Number.isSafeInteger(applyDelay) || applyDelay < 0) {
     throw new Error(USAGE.settingsInit);
@@ -580,7 +618,7 @@ async function reclaim(args: string[]): Promise<void> {
   const { account, wallet, provider } = await createAccountFromEnv({ env, params });
   const address = await wallet.getChangeAddress();
 
-  const amount = lovelaceRaw && lovelaceRaw.trim() !== "" ? BigInt(lovelaceRaw.trim()) : undefined;
+  const amount = lovelaceRaw !== undefined ? BigInt(lovelaceRaw.trim()) : undefined;
   const txHash = await signAndSubmit(await account.reclaim(amount));
   await waitForTx(provider, txHash, address);
   const desc = amount !== undefined ? `${amount} lovelace` : "all funds";
@@ -629,6 +667,237 @@ async function rebalance(args: string[]): Promise<void> {
   await waitForTx(provider, txHash, address);
   console.log(`Rebalanced account ${account.rewardAddress} to ${pool}.`);
   console.log(`  tx: ${txHash}`);
+}
+
+function parseNumberFlag(
+  flags: ParsedFlags,
+  name: string,
+  fallback: number,
+  check: (n: number) => boolean,
+  usage: string,
+): number {
+  const raw = lastFlag(flags, name);
+  if (raw === undefined) return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || !check(n)) {
+    throw new Error(`Invalid --${name}: "${raw}"\n${usage}`);
+  }
+  return n;
+}
+
+function loadAccountsFile(path: string): AccountParams[] {
+  if (!existsSync(path)) {
+    throw new Error(`Accounts file not found: ${path}`);
+  }
+  const raw = JSON.parse(readFileSync(path, "utf-8")) as unknown;
+  const list = Array.isArray(raw) ? raw : [raw];
+  const accounts: AccountParams[] = [];
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i] as Partial<AccountParams> | null;
+    if (
+      !item ||
+      typeof item !== "object" ||
+      typeof item.ownerKeyHash !== "string" ||
+      typeof item.settingsPolicy !== "string" ||
+      typeof item.settingsTokenName !== "string" ||
+      typeof item.group !== "string" ||
+      typeof item.feeBps !== "number" ||
+      typeof item.treasury !== "string"
+    ) {
+      throw new Error(`Invalid account entry at index ${i} in ${path}`);
+    }
+    accounts.push(item as AccountParams);
+  }
+  return accounts;
+}
+
+/** Group names come from unauthenticated metadata: keep control characters out of the log. */
+function printable(text: string): string {
+  return text.replace(/[\u0000-\u001f\u007f-\u009f]/g, "?");
+}
+
+function printOperatorReport(report: OperatorPassReport): void {
+  if (report.status === "paused") {
+    console.log("Operator pass skipped: protocol is paused.");
+  } else if (report.status === "wrong_operator") {
+    console.log(
+      `Operator pass skipped: wallet key ${report.operatorKeyHash} is not the Settings operator ` +
+        `(${report.settings.operator.kind}:${report.settings.operator.hash}).`,
+    );
+  } else {
+    let moved = 0;
+    let stayed = 0;
+    let errors = 0;
+    for (const entry of report.accounts) {
+      const id = entry.rewardAddress || entry.params.ownerKeyHash;
+      if (entry.error !== undefined) {
+        errors++;
+        console.log(`${id} [${printable(entry.params.group)}]: ERROR: ${entry.error}`);
+        continue;
+      }
+      const decision = entry.decision!;
+      const reason = formatDecision(decision);
+      const before = entry.poolBefore ?? "none";
+      if (decision.action === "move") {
+        moved++;
+        const suffix = report.dryRun ? " [dry-run]" : ` tx=${entry.txHash}`;
+        console.log(`${id} [${printable(entry.params.group)}] (${before}): ${reason}${suffix}`);
+      } else {
+        stayed++;
+        console.log(`${id} [${printable(entry.params.group)}] (${before}): ${reason}`);
+      }
+    }
+    const moveLabel = report.dryRun ? "would move" : "moved";
+    const mode = report.dryRun ? " (dry-run)" : "";
+    console.log(
+      `Summary${mode}: ${report.accounts.length} account(s), ${moved} ${moveLabel}, ` +
+        `${stayed} stayed, ${errors} error(s).`,
+    );
+  }
+}
+
+async function runOperator(args: string[], signal?: AbortSignal): Promise<void> {
+  const flags = parseArgs(args, {
+    usage: USAGE.operator,
+    booleanFlags: ["dry-run"],
+    valueFlags: [
+      "accounts",
+      "every",
+      "max-saturation",
+      "live-epochs",
+      "recent-epochs",
+      "min-improvement",
+      "cooldown-epochs",
+    ],
+  });
+  const dryRun = flags.booleans.has("dry-run");
+  const accountsPath = lastFlag(flags, "accounts");
+  const everyRaw = lastFlag(flags, "every");
+  let everySeconds: number | undefined;
+  if (everyRaw !== undefined) {
+    everySeconds = Number(everyRaw);
+    if (!Number.isFinite(everySeconds) || everySeconds <= 0) {
+      throw new Error(`Invalid --every: "${everyRaw}" (expected positive seconds)\n${USAGE.operator}`);
+    }
+  }
+
+  const thresholds: OperatorThresholds = {
+    maxSaturation: parseNumberFlag(
+      flags,
+      "max-saturation",
+      DEFAULT_OPERATOR_THRESHOLDS.maxSaturation,
+      (n) => n > 0,
+      USAGE.operator,
+    ),
+    liveEpochs: parseNumberFlag(
+      flags,
+      "live-epochs",
+      DEFAULT_OPERATOR_THRESHOLDS.liveEpochs,
+      (n) => Number.isSafeInteger(n) && n >= 0,
+      USAGE.operator,
+    ),
+    recentEpochs: parseNumberFlag(
+      flags,
+      "recent-epochs",
+      DEFAULT_OPERATOR_THRESHOLDS.recentEpochs,
+      (n) => Number.isSafeInteger(n) && n >= 1,
+      USAGE.operator,
+    ),
+    minImprovement: parseNumberFlag(
+      flags,
+      "min-improvement",
+      DEFAULT_OPERATOR_THRESHOLDS.minImprovement,
+      (n) => n >= 0,
+      USAGE.operator,
+    ),
+    cooldownEpochs: parseNumberFlag(
+      flags,
+      "cooldown-epochs",
+      DEFAULT_OPERATOR_THRESHOLDS.cooldownEpochs,
+      (n) => Number.isSafeInteger(n) && n >= 0,
+      USAGE.operator,
+    ),
+  };
+
+  const env = requireEnv();
+  const deployment = requireDeployment();
+  const poolSource = createPoolSource(env, { epochs: thresholds.recentEpochs });
+  if (poolSource === null) {
+    throw new Error(
+      "Yaci DevKit (Yaci Store) does not expose stake-pool metrics endpoints. " +
+        "Configure a Koios or Blockfrost provider to run the operator.",
+    );
+  }
+
+  const { wallet, provider } = await createWalletFromEnv(env);
+  const network = await resolveNetwork(env, provider);
+  const settingsRef = settingsRefFor(deployment, env.networkId);
+  const metadataSource = createMetadataLabelSource(env.provider);
+
+  const stop = new AbortController();
+  const onSignal = () => stop.abort(new Error("Stopped by signal"));
+  if (everySeconds !== undefined) {
+    process.on("SIGINT", onSignal);
+    process.on("SIGTERM", onSignal);
+  }
+  signal?.addEventListener("abort", onSignal, { once: true });
+  if (signal?.aborted) onSignal();
+
+  try {
+    while (!stop.signal.aborted) {
+      try {
+        const [latestBlock, entries] = await Promise.all([
+          fetchLatestBlock(provider),
+          fetchVigilMetadataEntries(metadataSource),
+        ]);
+        const accounts =
+          accountsPath !== undefined
+            ? loadAccountsFile(accountsPath)
+            : await discoverAccounts({
+                provider,
+                source: metadataSource,
+                settingsRef,
+                networkId: env.networkId,
+                entries,
+              });
+        const lastMoveEpochs = extractLastMoveEpochs(entries, latestBlock.epoch);
+
+        const report = await runOperatorPass({
+          provider,
+          wallet,
+          network,
+          deployment,
+          poolSource,
+          accounts,
+          thresholds,
+          dryRun,
+          currentEpoch: latestBlock.epoch,
+          lastMoveEpochs,
+          formatError: (err) => formatProviderError(err, env.provider).message,
+        });
+        printOperatorReport(report);
+      } catch (err) {
+        const failure = formatProviderError(err, env.provider);
+        if (everySeconds === undefined) throw failure;
+        // A long-running operator outlives a failed pass (a provider 500, 429 or
+        // timeout): report it and try again after the wait.
+        console.error(`Operator pass failed: ${failure.message}`);
+      }
+
+      if (everySeconds === undefined) break;
+      try {
+        await wait(everySeconds * 1_000, stop.signal);
+      } catch {
+        break;
+      }
+    }
+  } finally {
+    if (everySeconds !== undefined) {
+      process.off("SIGINT", onSignal);
+      process.off("SIGTERM", onSignal);
+    }
+    signal?.removeEventListener("abort", onSignal);
+  }
 }
 
 async function withdraw(args: string[]): Promise<void> {
@@ -685,8 +954,9 @@ async function closeAccount(args: string[]): Promise<void> {
   console.log(`  tx: ${txHash}`);
 }
 
-async function main(): Promise<void> {
-  const [command, ...args] = process.argv.slice(2);
+/** Run one CLI command. `options.signal` stops `operator --every`, as SIGINT and SIGTERM do. */
+export async function runCli(argv: string[], options?: { signal?: AbortSignal }): Promise<void> {
+  const [command, ...args] = argv;
   switch (command) {
     case undefined:
       await printStatus([]);
@@ -718,6 +988,9 @@ async function main(): Promise<void> {
     case "rebalance":
       await rebalance(args);
       break;
+    case "operator":
+      await runOperator(args, options?.signal);
+      break;
     case "withdraw":
       await withdraw(args);
       break;
@@ -727,12 +1000,18 @@ async function main(): Promise<void> {
     default:
       throw new Error(
         `Unknown command "${command}". ` +
-          "Use: provider-check | pools | settings-init | settings-set | open | deposit | reclaim | rebalance | withdraw | close | status",
+          "Use: provider-check | pools | settings-init | settings-set | open | deposit | reclaim | rebalance | operator | withdraw | close | status",
       );
   }
 }
 
-main().catch((err) => {
-  console.error(err instanceof Error ? err.message : err);
-  process.exit(1);
-});
+const isDirectRun =
+  process.argv[1] !== undefined &&
+  import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+
+if (isDirectRun) {
+  runCli(process.argv.slice(2)).catch((err) => {
+    console.error(err instanceof Error ? err.message : err);
+    process.exit(1);
+  });
+}

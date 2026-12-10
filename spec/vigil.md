@@ -80,6 +80,58 @@ Because Cardano enforces a minimum output value (~1 ADA), small withdrawals cost
 about 1 ADA in practice. Rewards compound without being withdrawn, so waiting
 costs nothing. A zero withdrawal owes `0` and requires no fee output.
 
+## Transaction metadata (label `84445`)
+
+Off-chain transactions attach auxiliary metadata under label `84445` so that
+accounts can be discovered from the chain and operator moves leave a public
+record. Every text string and byte string stays within Cardano's 64-byte
+metadata limit, and fractional values are encoded as integer basis points
+(`*_bps`, scaled by `10_000`) because CBOR metadata has no float type.
+
+### `open` announcement
+
+Attached to the owner's `open` transaction:
+
+- `v`: `1` (schema version)
+- `type`: `"open"`
+- `owner_kind`: `"key"` or `"script"`
+- `owner_hash`: 28-byte owner credential hash (bytes)
+- `group`: UTF-8 pool group name (1–64 bytes)
+- `treasury`: 29-byte enterprise or 57-byte base CIP-19 Shelley address (bytes)
+- `fee_bps`: non-negative integer fee rate in basis points
+
+Together with the active Settings NFT deployment, these fields suffice to derive
+the account script and reward address.
+
+### `rebalance` activity record
+
+Attached to an operator's re-delegation transaction:
+
+- `v`: `1`
+- `type`: `"rebalance"`
+- `account`: 28-byte account script hash (bytes)
+- `from`: optional bech32 pool id (`pool1...`) left; omitted if previously undelegated
+- `to`: bech32 pool id (`pool1...`) delegated to
+- `epoch`: optional non-negative integer epoch when the operator submitted the move (used to enforce the `better_return` cool-down)
+- `reason`: map with `code` and integer details:
+  - `not_delegated`
+  - `outside_group` (`current_pool`)
+  - `retired` (optional `retiring_epoch`)
+  - `retiring` (`retiring_epoch`)
+  - `invalid_metrics`
+  - `saturated` (`saturation_bps`, `max_saturation_bps`)
+  - `pledge_not_met` (`pledge` in lovelace)
+  - `no_blocks` (`epochs_without_blocks`, `live_epochs`)
+  - `better_return` (`current_return_bps`, `best_return_bps`)
+
+### Trust rule
+
+Transaction metadata is unauthenticated: anyone can publish arbitrary data under
+label `84445`. Discovery must strictly validate each payload, rebuild the
+account script against the active Settings deployment, keep only accounts whose
+derived stake credential is registered on chain, deduplicate by script hash, and
+silently ignore malformed or unregistered entries without halting a run.
+
 ## Threats
 
 | Threat | Check that stops it | Test (`on-chain/validators/account.ak`) |
