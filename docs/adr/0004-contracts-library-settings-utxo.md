@@ -27,7 +27,7 @@ through `@contracts-library/meshjs` (`off-chain/src/settings.ts`).
 ## Consequences
 
 - **Buys:** Reuses an existing shared Settings validator and off-chain builders,
-  makes every change visible on chain as a proposal before it applies, and lets
+  makes every update visible on chain as a proposal before it applies, and lets
   all accounts read one reference UTxO without spending it. The notice owners
   get is the `applyDelay` chosen at launch (0 unless `settings-init --delay` is
   given) plus what is left of the proposal's validity window, which the
