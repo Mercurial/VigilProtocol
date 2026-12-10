@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 
 import { config as loadDotenv } from "dotenv";
 import {
+  type BuiltTx,
   deserializeAddress,
   MeshWallet,
   minCoin,
@@ -20,7 +21,7 @@ import {
   feeOutputLovelace,
   hasBundledBlueprint,
 } from "./account.js";
-import { resolveNetwork, signAndSubmit } from "./node.js";
+import { resolveNetwork, signAndSubmit, waitForTx, waitUntil, type WaitOptions } from "./node.js";
 import {
   chainTime,
   launchSettings,
@@ -52,69 +53,188 @@ if (requireDevnet && indexerUrl !== "" && !hasBundledBlueprint()) {
   });
 }
 
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const STEP_TIMEOUTS = {
+  discoverPool: 20_000,
+  fundWallets: 90_000,
+  resolveNetwork: 20_000,
+  launchSettings: 35_000,
+  openAccount: 35_000,
+  deposit: 35_000,
+  operatorRebalance: 35_000,
+  negativeChecks: 20_000,
+  pauseSettings: 75_000,
+  pausedChecks: 35_000,
+  unpauseSettings: 75_000,
+  resumedRebalance: 35_000,
+  waitForRewards: 300_000,
+  withdrawWithFee: 35_000,
+  closeAccount: 35_000,
+  reclaimDeposit: 45_000,
+} as const;
+
+const TEST_TIMEOUT_MS =
+  Object.values(STEP_TIMEOUTS).reduce((sum, ms) => sum + ms, 0) + 30_000;
+
+type StepContext = {
+  name: string;
+  deadline: number;
+  signal: AbortSignal;
+  last?: string;
+};
+
 const fmt = (v: unknown) =>
   v instanceof Error ? v.message : typeof v === "string" ? v
     : JSON.stringify(v, (_, x) => (typeof x === "bigint" ? x.toString() : x));
 
-function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout>;
-  const timeout = new Promise<never>((_, rej) => {
-    timer = setTimeout(() => rej(new Error(`${label}: timed out after ${ms}ms`)), ms);
+function abortError(signal: AbortSignal, fallback: string): Error {
+  return signal.reason instanceof Error
+    ? signal.reason
+    : new Error(signal.reason !== undefined ? String(signal.reason) : fallback);
+}
+
+function wait(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(abortError(signal, "Step aborted"));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(abortError(signal, "Step aborted"));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
   });
-  return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
+}
+
+function withTimeout<T>(
+  p: Promise<T>,
+  ms: number,
+  label: string,
+  signal?: AbortSignal,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  let onAbort: (() => void) | undefined;
+  const guard = new Promise<never>((_, rej) => {
+    timer = setTimeout(() => rej(new Error(`${label}: timed out after ${ms}ms`)), ms);
+    if (signal) {
+      onAbort = () => rej(abortError(signal, `${label}: aborted`));
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
+    }
+  });
+  return Promise.race([p, guard]).finally(() => {
+    clearTimeout(timer);
+    if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+  });
 }
 
 let runStart = 0;
-let stepCtx: { name: string; deadline: number; last?: string } | null = null;
+let stepCtx: StepContext | null = null;
 
-async function step<T>(name: string, fn: () => Promise<T>, timeoutMs = 90_000): Promise<T> {
+function requireStep(caller: string): StepContext {
+  if (stepCtx === null) throw new Error(`${caller}() must be called inside step()`);
+  return stepCtx;
+}
+
+function stepWait(): [number, WaitOptions] {
+  const ctx = requireStep("wait");
+  return [
+    Math.max(1, ctx.deadline - Date.now()),
+    {
+      intervalMs: 1_500,
+      signal: ctx.signal,
+      onStatus: (status) => {
+        ctx.last = status;
+      },
+    },
+  ];
+}
+
+async function submit(built: BuiltTx): Promise<string> {
+  const ctx = requireStep("submit");
+  if (ctx.signal.aborted) throw abortError(ctx.signal, `${ctx.name}: step ended`);
+  return signAndSubmit(built);
+}
+
+async function step<T>(name: string, timeoutMs: number, fn: () => Promise<T>): Promise<T> {
+  if (stepCtx !== null) {
+    throw new Error(`step("${name}") cannot run while step("${stepCtx.name}") is active`);
+  }
   console.log(`[+${((Date.now() - runStart) / 1000).toFixed(1)}s] ${name}`);
-  const ctx: { name: string; deadline: number; last?: string } = { name, deadline: Date.now() + timeoutMs };
+  const controller = new AbortController();
+  const ctx: StepContext = {
+    name,
+    deadline: Date.now() + timeoutMs,
+    signal: controller.signal,
+  };
   stepCtx = ctx;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await withTimeout(fn(), timeoutMs, name);
+    const work = fn();
+    work.catch(() => {});
+    const timeout = new Promise<never>((_, rej) => {
+      timer = setTimeout(() => {
+        const err = new Error(`${name}: timed out after ${timeoutMs}ms`);
+        controller.abort(err);
+        rej(err);
+      }, timeoutMs);
+    });
+    return await Promise.race([work, timeout]);
   } catch (err) {
-    if (ctx.last && err instanceof Error && err.message.startsWith(`${name}: timed out`)) {
-      throw new Error(`${err.message} (${ctx.last})`);
+    if (err instanceof Error) {
+      if (ctx.last && err.message.startsWith(`${name}: timed out`)) {
+        throw new Error(`${err.message} (${ctx.last})`, { cause: err });
+      }
+      if (!err.message.startsWith(`${name}:`)) {
+        throw new Error(`${name}: ${err.message}`, { cause: err });
+      }
     }
     throw err;
   } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (!controller.signal.aborted) controller.abort(new Error(`${name}: step ended`));
     ctx.deadline = 0;
-    stepCtx = null;
+    if (stepCtx === ctx) stepCtx = null;
   }
 }
 
-async function poll<T>(fn: () => Promise<T>, ok: (v: T) => boolean = () => true, ms = 1_500): Promise<T> {
-  const ctx = stepCtx;
-  const fallback = Date.now() + 60_000;
-  const left = () => (ctx ? ctx.deadline : fallback) - Date.now();
-  const label = ctx?.name ?? "poll";
+async function poll<T>(
+  fn: () => Promise<T>,
+  ok: (v: T) => boolean = () => true,
+  ms = 1_500,
+): Promise<T> {
+  const ctx = requireStep("poll");
+  const left = () => ctx.deadline - Date.now();
   let last = "no attempts";
   while (left() > 0) {
+    if (ctx.signal.aborted || stepCtx !== ctx) {
+      throw abortError(ctx.signal, `${ctx.name}: step ended`);
+    }
     try {
-      const value = await withTimeout(fn(), Math.max(1, Math.min(15_000, left())), label);
-      if (ok(value)) { if (ctx) ctx.last = undefined; return value; }
+      const value = await withTimeout(
+        fn(),
+        Math.max(1, Math.min(15_000, left())),
+        ctx.name,
+        ctx.signal,
+      );
+      if (ctx.signal.aborted || stepCtx !== ctx) {
+        throw abortError(ctx.signal, `${ctx.name}: step ended`);
+      }
+      if (ok(value)) {
+        ctx.last = undefined;
+        return value;
+      }
       last = `last=${fmt(value)}`;
     } catch (err) {
+      if (ctx.signal.aborted || stepCtx !== ctx) throw err;
       last = `lastError=${fmt(err)}`;
     }
-    if (ctx) ctx.last = last;
-    if (left() > 0) await wait(Math.min(ms, left()));
+    ctx.last = last;
+    if (left() > 0) await wait(Math.min(ms, left()), ctx.signal);
   }
-  throw new Error(`${label}: timed out (${last})`);
+  throw new Error(`${ctx.name}: timed out (${last})`);
 }
-
-const waitForTx = (provider: YaciProvider, txHash: string, address?: string) =>
-  poll(
-    async () =>
-      (await provider.fetchUTxOs(txHash)).length > 0 &&
-      (address === undefined ||
-        (await provider.fetchAddressUTxOs(address)).some((u) => u.input.txHash === txHash)),
-    Boolean,
-  );
-const waitUntil = (provider: YaciProvider, targetMs: number) =>
-  poll(() => chainTime(provider), (t) => t >= targetMs);
 
 async function freshWallet(provider: YaciProvider) {
   const brewed = MeshWallet.brew();
@@ -189,7 +309,7 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
     async () => {
       runStart = Date.now();
       const provider = new YaciProvider(indexerUrl, adminUrl);
-      const { poolHash, poolBech32 } = await step("0. discover pool", () =>
+      const { poolHash, poolBech32 } = await step("0. discover pool", STEP_TIMEOUTS.discoverPool, () =>
         poll(() => discoverDevnetPool(provider)),
       );
 
@@ -199,13 +319,13 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
       const treasury = await freshWallet(provider);
 
       // Sequential topups: the devnet faucet spends a single UTxO chain.
-      await step("0. fund wallets", async () => {
+      await step("0. fund wallets", STEP_TIMEOUTS.fundWallets, async () => {
         for (const addr of [admin.address, owner.address, operator.address]) {
           await fundWallet(provider, addr);
         }
-      }, 120_000);
+      });
 
-      const network = await step("0. resolve network", () => poll(() => resolveNetwork(
+      const network = await step("0. resolve network", STEP_TIMEOUTS.resolveNetwork, () => poll(() => resolveNetwork(
         {
           network: "preview",
           networkId: 0,
@@ -221,7 +341,7 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
         paused: false,
         groups: { core: [poolHash] },
       };
-      const settings = await step("1. launch settings", async () => {
+      const settings = await step("1. launch settings", STEP_TIMEOUTS.launchSettings, async () => {
         const launch = await launchSettings({
           provider,
           wallet: admin.wallet,
@@ -229,7 +349,7 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
           applyDelay: 0,
           config: initialConfig,
         });
-        await waitForTx(provider, await signAndSubmit(launch.built), admin.address);
+        await waitForTx(provider, await submit(launch.built), admin.address, ...stepWait());
 
         const settings = new ProtocolSettings({
           provider,
@@ -241,15 +361,15 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
         return settings;
       });
 
-      const applySettings = (label: string, nextConfig: VigilConfig) =>
-        step(label, async () => {
+      const applySettings = (label: string, timeoutMs: number, nextConfig: VigilConfig) =>
+        step(label, timeoutMs, async () => {
           // 30s TTL gives margin for block inclusion while fitting inside reward warmup.
           const proposal = await settings.propose(nextConfig, { ttlMs: 30_000 });
-          await waitForTx(provider, await signAndSubmit(proposal.built), admin.address);
-          await waitUntil(provider, proposal.applyAfter);
-          await waitForTx(provider, await signAndSubmit(await settings.apply()), admin.address);
+          await waitForTx(provider, await submit(proposal.built), admin.address, ...stepWait());
+          await waitUntil(provider, proposal.applyAfter, ...stepWait());
+          await waitForTx(provider, await submit(await settings.apply()), admin.address, ...stepWait());
           expect(await settings.read()).toEqual({ config: nextConfig, pending: null });
-        }, 120_000);
+        });
 
       // 2. Owner opens an account and deposits ADA to its base address.
       const account = new Account({
@@ -266,9 +386,9 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
         wallet: owner.wallet,
       });
 
-      await step("2a. open account", async () => {
-        const openTx = await signAndSubmit(await account.open(poolBech32));
-        await waitForTx(provider, openTx, owner.address);
+      await step("2a. open account", STEP_TIMEOUTS.openAccount, async () => {
+        const openTx = await submit(await account.open(poolBech32));
+        await waitForTx(provider, openTx, owner.address, ...stepWait());
 
         const opened = await poll(
           () => account.status(),
@@ -279,9 +399,9 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
       });
 
       const depositLovelace = 10_000_000_000n;
-      await step("2b. deposit", async () => {
-        const depositTx = await signAndSubmit(await account.deposit(depositLovelace));
-        await waitForTx(provider, depositTx, owner.address);
+      await step("2b. deposit", STEP_TIMEOUTS.deposit, async () => {
+        const depositTx = await submit(await account.deposit(depositLovelace));
+        await waitForTx(provider, depositTx, owner.address, ...stepWait());
 
         const funded = await poll(
           () => account.status(),
@@ -291,15 +411,15 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
       });
 
       // 3. Operator rebalances within the group (re-delegating to same pool is valid).
-      await step("3. operator rebalance", async () => {
-        const rebalanceTx = await signAndSubmit(
+      await step("3. operator rebalance", STEP_TIMEOUTS.operatorRebalance, async () => {
+        const rebalanceTx = await submit(
           await account.rebalance(poolBech32, operator.wallet),
         );
-        await waitForTx(provider, rebalanceTx, operator.address);
+        await waitForTx(provider, rebalanceTx, operator.address, ...stepWait());
       });
 
       // 4. Operator attempt to delegate outside the group fails at build time in the script.
-      await step("4-5. negative operator checks", async () => {
+      await step("4-5. negative operator checks", STEP_TIMEOUTS.negativeChecks, async () => {
         const outsidePool = "ab".repeat(28);
         await expect(account.rebalance(outsidePool, operator.wallet)).rejects.toThrow(
           /script evaluation failed/i,
@@ -313,34 +433,42 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
 
       // 6. Settings propose + apply: pause blocks the operator while owner can still act;
       //    unpause restores operator rebalance. Runs while staking warmup ticks.
-      await applySettings("6a. pause settings", { ...initialConfig, paused: true });
-      await step("6b. paused checks", async () => {
+      await applySettings("6a. pause settings", STEP_TIMEOUTS.pauseSettings, {
+        ...initialConfig,
+        paused: true,
+      });
+      await step("6b. paused checks", STEP_TIMEOUTS.pausedChecks, async () => {
         await expect(account.rebalance(poolBech32, operator.wallet)).rejects.toThrow(
           /script evaluation failed/i,
         );
         // Owner is never blocked by pause (zero-reward withdrawal succeeds with no fee output).
-        const ownerWhilePausedTx = await signAndSubmit(await poll(() => account.withdraw()));
-        await waitForTx(provider, ownerWhilePausedTx, owner.address);
+        const ownerWhilePausedTx = await submit(await poll(() => account.withdraw()));
+        await waitForTx(provider, ownerWhilePausedTx, owner.address, ...stepWait());
       });
 
-      await applySettings("6c. unpause settings", initialConfig);
-      await step("6d. resumed rebalance", async () => {
-        const resumedRebalanceTx = await signAndSubmit(
+      await applySettings("6c. unpause settings", STEP_TIMEOUTS.unpauseSettings, initialConfig);
+      await step("6d. resumed rebalance", STEP_TIMEOUTS.resumedRebalance, async () => {
+        const resumedRebalanceTx = await submit(
           await account.rebalance(poolBech32, operator.wallet),
         );
-        await waitForTx(provider, resumedRebalanceTx, operator.address);
+        await waitForTx(provider, resumedRebalanceTx, operator.address, ...stepWait());
       });
 
       // 7. Wait for staking rewards to arrive (~4 one-minute epochs on devnet).
-      await step("7. wait for staking rewards", () => poll(
-        () => account.status(),
-        (s) => s.withdrawableRewards > 0n,
-        5_000,
-      ), 360_000);
+      await step(
+        "7. wait for staking rewards",
+        STEP_TIMEOUTS.waitForRewards,
+        () =>
+          poll(
+            () => account.status(),
+            (s) => s.withdrawableRewards > 0n,
+            5_000,
+          ),
+      );
 
       // 8. Owner withdraws with fee; treasury receives exact tagged fee output,
       //    and withdrawable rewards drop to zero.
-      await step("8. withdraw with fee", async () => {
+      await step("8. withdraw with fee", STEP_TIMEOUTS.withdrawWithFee, async () => {
         const withdrawBuilt = await poll(() => account.withdraw());
         const withdrawnAmount = withdrawBuilt.parts.reduce(
           (sum, p) => (p.kind === "withdrawal" && p.amount !== undefined ? sum + BigInt(p.amount) : sum),
@@ -364,8 +492,8 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
         );
         const expectedFeePaid = feeOutputLovelace(withdrawnAmount, DEFAULT_FEE_BPS, minFeeUtxo);
 
-        const withdrawTx = await signAndSubmit(withdrawBuilt);
-        await waitForTx(provider, withdrawTx, treasury.address);
+        const withdrawTx = await submit(withdrawBuilt);
+        await waitForTx(provider, withdrawTx, treasury.address, ...stepWait());
 
         const treasuryUtxos = await provider.fetchAddressUTxOs(treasury.address);
         const feeUtxo = treasuryUtxos.find((u) => u.input.txHash === withdrawTx);
@@ -390,11 +518,11 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
         expect(afterWithdraw.withdrawableRewards).toBe(0n);
 
         // Wait for owner change output to settle before measuring close refund delta.
-        await waitForTx(provider, withdrawTx, owner.address);
+        await waitForTx(provider, withdrawTx, owner.address, ...stepWait());
       });
 
       // 9. Owner closes the account and receives the 2 ADA stake deposit refund.
-      await step("9. close account", async () => {
+      await step("9. close account", STEP_TIMEOUTS.closeAccount, async () => {
         const ownerBeforeClose = await addressLovelace(provider, owner.address);
         const closeBuilt = await poll(() => account.close());
 
@@ -406,8 +534,8 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
         const closeFeeUtxo = closeBuilt.outputs.find((o) => o.label === "treasuryFee");
         const closeFeePaid = closeFeeUtxo ? closeFeeUtxo.value.lovelace : 0n;
 
-        const closeTx = await signAndSubmit(closeBuilt);
-        await waitForTx(provider, closeTx, owner.address);
+        const closeTx = await submit(closeBuilt);
+        await waitForTx(provider, closeTx, owner.address, ...stepWait());
 
         const ownerAfterClose = await addressLovelace(provider, owner.address);
         const depositRefund =
@@ -422,16 +550,16 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
       });
 
       // 10. Owner reclaims deposited ADA from the account's base address (partial + full).
-      await step("10. reclaim deposit", async () => {
+      await step("10. reclaim deposit", STEP_TIMEOUTS.reclaimDeposit, async () => {
         expect(await addressLovelace(provider, account.baseAddress)).toBe(depositLovelace);
         const ownerBeforeReclaim = await addressLovelace(provider, owner.address);
 
         const partialBuilt = await account.reclaim(3_000_000_000n);
-        await waitForTx(provider, await signAndSubmit(partialBuilt), owner.address);
+        await waitForTx(provider, await submit(partialBuilt), owner.address, ...stepWait());
         expect(await addressLovelace(provider, account.baseAddress)).toBe(7_000_000_000n);
 
         const fullBuilt = await account.reclaim();
-        await waitForTx(provider, await signAndSubmit(fullBuilt), owner.address);
+        await waitForTx(provider, await submit(fullBuilt), owner.address, ...stepWait());
         expect(await addressLovelace(provider, account.baseAddress)).toBe(0n);
 
         const ownerAfterReclaim = await addressLovelace(provider, owner.address);
@@ -440,6 +568,6 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
         ).toBe(depositLovelace);
       });
     },
-    660_000,
+    TEST_TIMEOUT_MS,
   );
 });

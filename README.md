@@ -134,6 +134,10 @@ just -f off-chain/Justfile close                                # withdraw remai
 just -f off-chain/Justfile reclaim                              # move base-address ADA back to owner wallet (or pass <lovelace>)
 ```
 
+A partial `reclaim <lovelace>` needs some ADA in the owner wallet for the fee;
+omitting `<lovelace>` reclaims everything and pays the fee from the reclaimed
+funds.
+
 Stop the persistent devnet and clear its connection keys in `.env` with
 `just -f devnet/Justfile clean`.
 

@@ -55,7 +55,7 @@ deposit lovelace: _install
     npx tsx src/cli.ts deposit {{lovelace}}
 
 # Reclaim ADA from the account's base address back to the owner's wallet.
-# Pass <lovelace> for a partial reclaim, or omit it to reclaim everything.
+# Omit <lovelace> to reclaim everything (fee paid from reclaimed funds); pass <lovelace> for a partial reclaim (needs some ADA in the wallet for the fee).
 reclaim lovelace="": _install
     npx tsx src/cli.ts reclaim {{lovelace}}
 
