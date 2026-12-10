@@ -18,13 +18,17 @@ that address checks only the owner's key and never runs the script.
 - **Operator limit:** the operator can only re-delegate stake to another pool
   in the group the owner chose, and never while the protocol is paused.
 - **Shared settings:** the operator, pause flag, and pool groups live in a
-  ContractsLibrary Settings UTxO, where updates wait through a proposal delay
-  before taking effect.
+  ContractsLibrary Settings UTxO. A change is proposed first and applied after
+  a delay that is set when Settings is launched (`settings-init --delay <ms>`,
+  0 by default).
 - **Withdrawal fee:** re-delegating is free; a fee goes to the treasury only on
   reward withdrawals. The rate is 5% by default, fixed when the account is
   opened, and capped at 10% by the script. The fee is rounded up to the next
   lovelace, and each fee payment is tagged with the account it belongs to, so
   one payment cannot be counted for two accounts. Withdrawing nothing owes
+  nothing. Because Cardano enforces a minimum output value of about 1 ADA, a
+  small withdrawal costs about 1 ADA in practice: at 5%, that is any withdrawal
+  under about 20 ADA. Rewards left in the account stay staked, so waiting costs
   nothing.
 
 See [spec/vigil.md](spec/vigil.md) for the exact rules and
@@ -48,8 +52,13 @@ Working today:
   tagged treasury fee, account close with 2 ADA deposit refund, and partial and
   full deposit reclaim.
 
-Vigil is not yet deployed to preprod, and there is no web app in this
-repository yet.
+Not yet:
+
+- No operator service. The rebalance decision exists as a tested function
+  (`decideRebalance`), but nothing fetches pool data or runs it on a schedule;
+  re-delegation is run by hand with `rebalance <pool>`.
+- Not deployed to preprod.
+- No web app in this repository.
 
 ## Repository layout
 
@@ -73,9 +82,9 @@ Build and test from the repository root:
 
 ```bash
 just build                                 # build on-chain blueprint, then off-chain library
-just test                                  # build, then run on-chain, off-chain, and devnet tests
+just test                                  # build the validators, then run on-chain, off-chain, and devnet tests
 CARDANO_INIT_REQUIRE_DEVNET=1 just test    # fail instead of skipping if yaci-devkit is absent
-just clean                                 # remove build artifacts and blueprint/plutus.json
+just clean                                 # remove build output and node_modules, stop the devnet, clear its keys in .env
 ```
 
 Individual targets (`just build-on-chain`, `just test-on-chain`,
@@ -85,13 +94,15 @@ also be run directly.
 `just test-integration` starts an ephemeral Yaci DevKit devnet with 60-second
 epochs (`--epoch-length 60`) so real staking rewards arrive, runs the devnet
 smoke test and the off-chain lifecycle integration test, and tears the devnet
-down. A full `CARDANO_INIT_REQUIRE_DEVNET=1 just test` run takes about 4.5
+down. A full `CARDANO_INIT_REQUIRE_DEVNET=1 just test` run takes about five
 minutes.
 
 ## Using the CLI on a devnet
 
 1. Start a persistent local devnet (writes `INDEXER_URL`, `INDEXER_PORT`, and
-   `YACI_ADMIN_URL` into the root [`.env`](.env)):
+   `YACI_ADMIN_URL` into the root [`.env`](.env)). It stays in the foreground,
+   so use a second terminal for the CLI. It runs with Yaci's default epoch
+   length, so rewards take far longer to arrive than in the test:
 
 ```bash
 just -f devnet/Justfile dev
@@ -107,7 +118,9 @@ just -f devnet/Justfile dev
   target a public network via `CARDANO_NETWORK` (`preview`, `preprod`, or
   `mainnet`).
 
-3. Run the CLI recipes from the repository root in lifecycle order:
+3. Run `just build` once, then the CLI recipes from the repository root in
+   lifecycle order. On a devnet, `<pool>` is its only stake pool: the
+   `slot_leader` of the indexer's latest block (`blocks/latest`).
 
 ```bash
 just -f off-chain/Justfile settings-init                        # launch Settings; saves off-chain/settings.json
@@ -121,7 +134,8 @@ just -f off-chain/Justfile close                                # withdraw remai
 just -f off-chain/Justfile reclaim                              # move base-address ADA back to owner wallet (or pass <lovelace>)
 ```
 
-Stop the persistent devnet and clear `.env` with `just -f devnet/Justfile clean`.
+Stop the persistent devnet and clear its connection keys in `.env` with
+`just -f devnet/Justfile clean`.
 
 ## Built with
 
