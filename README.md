@@ -59,10 +59,17 @@ Working today:
   MeshJS CIP-30 `BrowserWallet`, with live mode (user-supplied Blockfrost or
   Koios provider) and demo mode (`/app?demo`), offline unit tests, and a
   separate devnet live-mode end-to-end test (`just test-frontend-e2e`).
+- Preprod deployment: Settings policy
+  `827c819522336bb92eb1850aedcb9f885618b687405ac9cd6fc36b5d`, a group of twelve
+  preprod pools, and an operator that has moved a demo account off a pool that
+  stopped making blocks. The web app's live mode reads this deployment.
 
 Not yet:
 
-- Not deployed to preprod.
+- Signing in the web app with a wallet extension has not been tried; the
+  devnet end-to-end test signs with a key wallet.
+- A reward withdrawal on preprod, where rewards take two to three five-day
+  epochs to arrive. The devnet test covers withdrawal and its fee.
 
 ## Repository layout
 
