@@ -14,7 +14,7 @@ import {
   hasBundledBlueprint,
 } from "./account.js";
 import type { VigilProvider } from "./settings.js";
-import { KoiosProvider } from "@meshsdk/core";
+import { BlockfrostProvider, KoiosProvider } from "@meshsdk/core";
 
 const bundled = hasBundledBlueprint();
 
@@ -149,7 +149,14 @@ describe("Account.status error handling", () => {
   const stakeAddr = "stake_test17qfrg4ncjz4ummcjx3t83y9tehh3ydzk0zg2hn00zg69v7qhsla6c";
   const poolHex = "aa".repeat(28);
   const inactive = { active: false, poolId: null, controlledStake: 0n, withdrawableRewards: 0n };
-  const rawProvider = (get: () => Promise<unknown>) => ({ get }) as unknown as VigilProvider;
+  // A real BlockfrostProvider instance whose MeshJS account call must not be used.
+  const rawProvider = (get: () => Promise<unknown>) =>
+    Object.assign(Object.create(BlockfrostProvider.prototype) as BlockfrostProvider, {
+      get,
+      fetchAccountInfo: async () => {
+        throw new Error("fetchAccountInfo must not be used for Blockfrost-shaped providers");
+      },
+    }) as unknown as VigilProvider;
 
   it("reads Blockfrost-shaped providers raw, so a deregistered account is inactive", async () => {
     const registered = rawProvider(async () => ({
