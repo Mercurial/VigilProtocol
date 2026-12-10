@@ -1,6 +1,6 @@
 # Off-chain component (MeshJS + contracts-library, beta) — Vigil staking accounts
 # governed by the Settings protocol
-# Part of cardano-devx-defi
+# Part of Vigil
 #
 # @meshsdk/core is pinned exactly in package.json, within the Mesh 2 peer
 # range of @contracts-library/meshjs, whose Settings parts src/settings.ts

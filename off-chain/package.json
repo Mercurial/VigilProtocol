@@ -1,9 +1,9 @@
 {
-  "name": "cardano-devx-defi-off-chain",
+  "name": "vigil-off-chain",
   "version": "0.0.0",
   "private": true,
   "license": "SEE LICENSE IN ../LICENSE",
-  "description": "Off-chain Vigil + contracts-library Settings bindings for cardano-devx-defi — importable as a library",
+  "description": "Off-chain Vigil + contracts-library Settings bindings — importable as a library",
   "type": "module",
   "main": "./dist/index.js",
   "module": "./dist/index.js",
