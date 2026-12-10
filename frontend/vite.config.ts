@@ -2,6 +2,27 @@ import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 import { nodePolyfills } from 'vite-plugin-node-polyfills'
 
+// Public Koios hosts omit Access-Control-Allow-Origin on data responses, so
+// local dev and preview servers proxy /koios/<network> to the matching host
+// (forwarding Authorization when the user supplied a bearer token).
+const koiosProxy = {
+  '/koios/mainnet': {
+    target: 'https://api.koios.rest',
+    changeOrigin: true,
+    rewrite: (path: string) => path.replace(/^\/koios\/mainnet/, '/api/v1'),
+  },
+  '/koios/preprod': {
+    target: 'https://preprod.koios.rest',
+    changeOrigin: true,
+    rewrite: (path: string) => path.replace(/^\/koios\/preprod/, '/api/v1'),
+  },
+  '/koios/preview': {
+    target: 'https://preview.koios.rest',
+    changeOrigin: true,
+    rewrite: (path: string) => path.replace(/^\/koios\/preview/, '/api/v1'),
+  },
+}
+
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [
@@ -21,4 +42,6 @@ export default defineConfig({
     // Share one instance of MeshJS and ContractsLibrary across frontend and the linked ../off-chain package.
     dedupe: ['@meshsdk/core', '@meshsdk/provider', '@contracts-library/meshjs'],
   },
+  server: { proxy: koiosProxy },
+  preview: { proxy: koiosProxy },
 })

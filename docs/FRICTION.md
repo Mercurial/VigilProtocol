@@ -217,3 +217,18 @@ The shim shows up in `ps` as `bash`, not `yaci-devkit`.
   a 30 s TTL. Indexer freezes under heavy CPU load remain a Yaci Store limitation.
 - **Update:** the CLI's `waitForTx` and `waitUntil` in `off-chain/src/node.ts` now also give each
   attempt its own timeout and retry, so a stalled request no longer hangs a command.
+
+### 14. Public Koios omits `Access-Control-Allow-Origin` on data responses
+
+- **What happened:** in a real browser, every Koios request from `frontend/` failed with status 0
+  ("Failed to fetch") against `https://preprod.koios.rest/api/v1` and `https://api.koios.rest/api/v1`,
+  while `curl` and Node succeeded (checked 10 Dec 2026).
+- **Cause:** public Koios answers `OPTIONS` preflight requests with `access-control-allow-origin: *`,
+  but omits `access-control-allow-origin` on the actual `GET`/`POST` data responses (returning only
+  `vary: Origin`, `access-control-allow-headers`, and `access-control-allow-methods`), so browsers
+  reject the response.
+- **Fix:** added `/koios/{mainnet,preprod,preview}` proxy entries to `server.proxy` and
+  `preview.proxy` in `frontend/vite.config.ts` (forwarding `Authorization` when a token is set),
+  and made `frontend/src/api/provider.ts` route empty or public Koios URLs through
+  `${location.origin}/koios/${network}` in a browser while leaving custom URLs and Node/Vitest runs
+  unchanged. A static deployment needs Blockfrost, a CORS-enabled Koios endpoint, or its own proxy.

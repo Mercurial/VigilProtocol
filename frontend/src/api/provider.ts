@@ -113,40 +113,104 @@ export function providerLabel(config: ProviderConfig | null): string {
   }
 }
 
-export function koiosBaseUrl(config: Extract<ProviderConfig, { kind: 'koios' }>, network: Network): string {
-  return (config.url || KOIOS_PUBLIC_URLS[network]).replace(/\/+$/, '')
+const PROVIDER_HTTP_TIMEOUT_MS = 15_000
+
+export const PROVIDER_TROUBLE_MESSAGE =
+  'The provider answered with stale or broken data. Nothing was sent. Try again in a few seconds.'
+
+// Patterns indicating a lagging, broken, or rate-limited provider node rather than a user error.
+const PROVIDER_TROUBLE_PATTERNS: readonly RegExp[] = [
+  /^\s*\{\s*\}\s*$/,
+  /all inputs are spent/i,
+  /already been included/i,
+  /badinputsutxo/i,
+  /network\.socket\.connect/i,
+  /txsubmitfail[\s\S]*does not exist/i,
+  /settings utxo not found/i,
+  /no utxos? (?:are given|found|available|to spend)/i,
+  /gave no utxo/i,
+  /\b(?:http\s*)?(?:502|503|504)\b/i,
+  /bad gateway|service unavailable|gateway timeout/i,
+  /\bpgrst\d+/i,
+]
+
+const UNREACHABLE_PATTERNS: readonly RegExp[] = [
+  /failed to fetch/i,
+  /fetch failed/i,
+  /network error/i,
+  /xmlhttprequest is not defined/i,
+  /timed out|timeout|signal is aborted|aborted/i,
+  /econnrefused|enotfound|econnreset|etimedout/i,
+]
+
+function browserOrigin(): string | undefined {
+  if (typeof window === 'undefined') return undefined
+  const origin = window.location?.origin
+  return typeof origin === 'string' && /^https?:\/\//.test(origin) ? origin : undefined
 }
 
-export function createChainProvider(config: ProviderConfig, network: Network): VigilProvider {
+export function koiosBaseUrl(
+  config: Extract<ProviderConfig, { kind: 'koios' }>,
+  network: Network,
+  origin: string | undefined = browserOrigin(),
+): string {
+  const publicUrl = KOIOS_PUBLIC_URLS[network]
+  const raw = (config.url ?? '').trim().replace(/\/+$/, '')
+  // Route public Koios hosts through the local Vite proxy in a browser so CORS does not block data responses.
+  if (origin && (!raw || raw === publicUrl)) {
+    return `${origin}/koios/${network}`
+  }
+  return raw || publicUrl
+}
+
+function applyAxiosTimeout(provider: VigilProvider, timeoutMs = PROVIDER_HTTP_TIMEOUT_MS): void {
+  const defaults = (provider as unknown as { _axiosInstance?: { defaults?: { timeout?: number } } })
+    ._axiosInstance?.defaults
+  if (defaults) defaults.timeout = timeoutMs
+}
+
+export function createChainProvider(
+  config: ProviderConfig,
+  network: Network,
+  origin: string | undefined = browserOrigin(),
+): VigilProvider {
   if (config.kind === 'yaci') {
-    return new YaciProvider(config.url)
+    const provider = new YaciProvider(config.url)
+    applyAxiosTimeout(provider)
+    return provider
   }
   if (config.kind === 'blockfrost') {
     if (!config.projectId.startsWith(network)) {
       throw new Error(`Blockfrost project id must match network "${network}".`)
     }
-    return new BlockfrostProvider(config.projectId)
+    const provider = new BlockfrostProvider(config.projectId)
+    applyAxiosTimeout(provider)
+    return provider
   }
   if (config.kind === 'blockfrost-url') {
-    return new BlockfrostProvider(config.url)
+    const provider = new BlockfrostProvider(config.url)
+    applyAxiosTimeout(provider)
+    return provider
   }
-  const url = koiosBaseUrl(config, network)
+  const url = koiosBaseUrl(config, network, origin)
   const publicNet = KOIOS_NETWORK_BY_URL[url]
+  let provider: KoiosProvider
   if (publicNet) {
-    return config.token ? new KoiosProvider(publicNet, config.token) : new KoiosProvider(publicNet)
-  }
-  if (config.token) {
+    provider = config.token ? new KoiosProvider(publicNet, config.token) : new KoiosProvider(publicNet)
+  } else if (config.token) {
     const KoiosUrlCtor = KoiosProvider as unknown as new (baseUrl: string, token: string) => KoiosProvider
-    return new KoiosUrlCtor(url, config.token)
+    provider = new KoiosUrlCtor(url, config.token)
+  } else {
+    provider = new KoiosProvider(url)
+    // MeshJS 2.0.1 sends `Authorization: Bearer undefined` on custom-URL KoiosProvider without token.
+    const headers = (
+      provider as unknown as { _axiosInstance?: { defaults?: { headers?: Record<string, unknown> } } }
+    )._axiosInstance?.defaults?.headers
+    if (headers?.Authorization === 'Bearer undefined') {
+      delete headers.Authorization
+    }
   }
-  const provider = new KoiosProvider(url)
-  // MeshJS 2.0.1 sends `Authorization: Bearer undefined` on custom-URL KoiosProvider without token.
-  const headers = (
-    provider as unknown as { _axiosInstance?: { defaults?: { headers?: Record<string, unknown> } } }
-  )._axiosInstance?.defaults?.headers
-  if (headers?.Authorization === 'Bearer undefined') {
-    delete headers.Authorization
-  }
+  applyAxiosTimeout(provider)
   return provider
 }
 
@@ -154,10 +218,11 @@ export function createBrowserPoolSource(
   config: ProviderConfig,
   network: Network,
   fetchImpl?: typeof fetch,
+  origin: string | undefined = browserOrigin(),
 ): PoolSource | null {
   if (config.kind === 'yaci') return null
   if (config.kind === 'koios') {
-    return koiosPoolSource(koiosBaseUrl(config, network), config.token, { network, fetch: fetchImpl })
+    return koiosPoolSource(koiosBaseUrl(config, network, origin), config.token, { network, fetch: fetchImpl })
   }
   if (config.kind === 'blockfrost') {
     return blockfrostPoolSource(`https://cardano-${network}.blockfrost.io/api/v0`, config.projectId, {
@@ -171,10 +236,11 @@ export function createBrowserPoolSource(
 export function createBrowserMetadataSource(
   config: ProviderConfig,
   network: Network,
+  origin: string | undefined = browserOrigin(),
 ): MetadataLabelSource {
   if (config.kind === 'yaci') return { kind: 'yaci', url: config.url }
   if (config.kind === 'koios') {
-    return { kind: 'koios', url: koiosBaseUrl(config, network), token: config.token }
+    return { kind: 'koios', url: koiosBaseUrl(config, network, origin), token: config.token }
   }
   if (config.kind === 'blockfrost') {
     return {
@@ -186,22 +252,51 @@ export function createBrowserMetadataSource(
   return { kind: 'blockfrost', url: config.url }
 }
 
-/** Redact network/unreachable errors into a message naming only the provider kind (never a URL or key). */
+function collectErrorTexts(err: unknown): string[] {
+  const texts: string[] = []
+  const seen = new Set<unknown>()
+  let cur: unknown = err
+  for (let depth = 0; depth < 6 && cur !== undefined && cur !== null && !seen.has(cur); depth++) {
+    seen.add(cur)
+    if (typeof cur === 'string') {
+      texts.push(cur)
+      break
+    }
+    if (cur instanceof Error) {
+      if (cur.message) texts.push(cur.message)
+      cur = cur.cause
+      continue
+    }
+    if (typeof cur === 'object') {
+      const rec = cur as { message?: unknown; data?: { message?: unknown }; cause?: unknown }
+      if (typeof rec.data?.message === 'string') texts.push(rec.data.message)
+      if (typeof rec.message === 'string') texts.push(rec.message)
+      if (texts.length === 0) {
+        try {
+          texts.push(JSON.stringify(cur))
+        } catch {
+          texts.push(String(cur))
+        }
+      }
+      cur = rec.cause
+      continue
+    }
+    texts.push(String(cur))
+    break
+  }
+  return texts
+}
+
+/** Map stale/broken/unreachable provider errors to plain user messages (never exposing URLs or keys). */
 export function formatBrowserProviderError(err: unknown, config: ProviderConfig | null): Error {
-  const raw = err instanceof Error ? err.message : String(err)
-  const lower = raw.toLowerCase()
-  if (
-    lower.includes('failed to fetch') ||
-    lower.includes('fetch failed') ||
-    lower.includes('network error') ||
-    lower.includes('xmlhttprequest is not defined') ||
-    lower.includes('request timed out') ||
-    lower.includes('econnrefused') ||
-    lower.includes('enotfound')
-  ) {
-    return new Error(`Could not reach ${providerLabel(config)} provider. Check your provider settings.`, {
+  const texts = collectErrorTexts(err)
+  if (texts.some((t) => PROVIDER_TROUBLE_PATTERNS.some((re) => re.test(t)))) {
+    return new Error(PROVIDER_TROUBLE_MESSAGE, { cause: err })
+  }
+  if (texts.some((t) => UNREACHABLE_PATTERNS.some((re) => re.test(t)))) {
+    return new Error(`Could not reach ${providerLabel(config)} provider. Check your provider settings or try again.`, {
       cause: err,
     })
   }
-  return err instanceof Error ? err : new Error(raw)
+  return err instanceof Error ? err : new Error(texts[0] ?? String(err))
 }

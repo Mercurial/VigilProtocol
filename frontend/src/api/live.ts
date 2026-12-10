@@ -4,6 +4,7 @@ import {
   BrowserWallet,
   type BuiltTx as MeshBuiltTx,
   deserializeAddress,
+  KoiosProvider,
   minCoin,
   type NetworkInput,
   output,
@@ -80,7 +81,11 @@ import {
 
 const WALLET_STORAGE_KEY = 'vigil.wallet.v1'
 const PENDING_STORAGE_KEY = 'vigil.pending.v1'
+const CONFIRMED_STORAGE_KEY = 'vigil.confirmed.v1'
+const MAX_CONFIRMED_STORED = 20
 const DEFAULT_FETCH_TIMEOUT_MS = 15_000
+const DEFAULT_LOAD_TIMEOUT_MS = 30_000
+const DEFAULT_CACHE_TTL_MS = 60_000
 const CONFIRM_TIMEOUT_MS = 180_000
 const CONFIRM_INTERVAL_MS = 2_000
 
@@ -133,7 +138,47 @@ export interface LiveApiDeps {
   networkInput?: NetworkInput
   confirmIntervalMs?: number
   confirmTimeoutMs?: number
+  cacheTtlMs?: number
+  loadTimeoutMs?: number
   now?: () => number
+}
+
+function loadConfirmedTxs(storage: StorageLike | undefined): Set<string> {
+  const set = new Set<string>()
+  if (!storage) return set
+  try {
+    const raw = storage.getItem(CONFIRMED_STORAGE_KEY)
+    if (!raw) return set
+    const list = JSON.parse(raw)
+    if (Array.isArray(list)) {
+      for (const h of list) {
+        if (typeof h === 'string' && h) set.add(h)
+      }
+    }
+  } catch {
+    // ignore corrupt storage
+  }
+  return set
+}
+
+function saveConfirmedTxs(storage: StorageLike | undefined, set: Set<string>): void {
+  if (!storage) return
+  try {
+    storage.setItem(CONFIRMED_STORAGE_KEY, JSON.stringify([...set].slice(-MAX_CONFIRMED_STORED)))
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function withDeadline<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  if (ms <= 0) return promise
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const guard = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms)
+  })
+  return Promise.race([promise, guard]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer)
+  })
 }
 
 function browserStorage(): StorageLike | undefined {
@@ -345,6 +390,8 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
   const now = deps.now ?? Date.now
   const confirmIntervalMs = deps.confirmIntervalMs ?? CONFIRM_INTERVAL_MS
   const confirmTimeoutMs = deps.confirmTimeoutMs ?? CONFIRM_TIMEOUT_MS
+  const cacheTtlMs = deps.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS
+  const loadTimeoutMs = deps.loadTimeoutMs ?? DEFAULT_LOAD_TIMEOUT_MS
   const networkId = networkIdFor(deployment.network)
   const networkInput: NetworkInput = deps.networkInput ?? deployment.network
 
@@ -354,6 +401,58 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
   let lastMatched: MatchedAccount | null = null
   let lastSession: WalletSession | null = null
   const spentByTx = new Map<string, Set<string>>()
+  const confirmedTxs = loadConfirmedTxs(storage)
+
+  // Shared in-flight deduplication and short-lived cache for chain reads.
+  const cacheValues = new Map<string, { value: unknown; expiresAt: number }>()
+  const inFlight = new Map<string, Promise<unknown>>()
+
+  function cached<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    if (cacheTtlMs > 0) {
+      const hit = cacheValues.get(key)
+      if (hit && hit.expiresAt > now()) return Promise.resolve(hit.value as T)
+    }
+    const existing = inFlight.get(key)
+    if (existing) return existing as Promise<T>
+    const promise = fn().then(
+      (value) => {
+        inFlight.delete(key)
+        if (cacheTtlMs > 0) {
+          cacheValues.set(key, { value, expiresAt: now() + cacheTtlMs })
+        }
+        return value
+      },
+      (err) => {
+        inFlight.delete(key)
+        throw err
+      },
+    )
+    inFlight.set(key, promise)
+    return promise
+  }
+
+  function clearCache(): void {
+    cacheValues.clear()
+    inFlight.clear()
+    lastMatched = null
+  }
+
+  function clearAccountCache(): void {
+    for (const k of cacheValues.keys()) {
+      if (k.startsWith('acct:')) cacheValues.delete(k)
+    }
+    for (const k of inFlight.keys()) {
+      if (k.startsWith('acct:')) inFlight.delete(k)
+    }
+    lastMatched = null
+  }
+
+  function markConfirmed(txHash: string): void {
+    confirmedTxs.add(txHash)
+    saveConfirmedTxs(storage, confirmedTxs)
+    spentByTx.delete(txHash)
+    storage?.removeItem(PENDING_STORAGE_KEY)
+  }
 
   function currentProviderConfig(): ProviderConfig | null {
     return deps.getProviderConfig ? deps.getProviderConfig() : resolveProvider(storage)
@@ -374,6 +473,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     if (cachedProvider && cachedProviderKey === key) {
       return { config, provider: cachedProvider }
     }
+    clearCache()
     const provider = deps.createProvider
       ? deps.createProvider(config, deployment.network)
       : createChainProvider(config, deployment.network)
@@ -395,16 +495,29 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
   }
 
   async function readSettings(provider: VigilProvider, config: ProviderConfig): Promise<VigilConfig> {
-    const ref = settingsRefFor(deployment, networkId)
-    try {
-      const utxo = await findSettingsUtxo(provider, ref)
-      if (!utxo?.output.plutusData) {
-        throw new Error(`Vigil Settings UTxO not found on ${deployment.network}.`)
+    return cached('settings', async () => {
+      const ref = settingsRefFor(deployment, networkId)
+      try {
+        const utxo = await findSettingsUtxo(provider, ref)
+        if (!utxo?.output.plutusData) {
+          throw new Error(`Vigil Settings UTxO not found on ${deployment.network}.`)
+        }
+        return decodeSettings(utxo.output.plutusData).state.config
+      } catch (err) {
+        throw formatBrowserProviderError(err, config)
       }
-      return decodeSettings(utxo.output.plutusData).state.config
-    } catch (err) {
-      throw formatBrowserProviderError(err, config)
-    }
+    })
+  }
+
+  async function readLatestBlock(provider: VigilProvider) {
+    return cached('latestBlock', () => fetchLatestBlock(provider))
+  }
+
+  async function readProtoParams(provider: VigilProvider, epoch: number) {
+    return cached('protoParams', () =>
+      // Passing the already-fetched epoch skips KoiosProvider's extra GET /tip call.
+      provider.fetchProtocolParameters(provider instanceof KoiosProvider ? epoch : Number.NaN),
+    )
   }
 
   async function fetchGroupMetrics(
@@ -412,43 +525,47 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     settings: VigilConfig,
     currentEpoch: number,
   ): Promise<{ groups: PoolGroup[]; metricsByGroup: Map<string, PoolMetrics[]>; poolIndex: Map<string, Pool> }> {
-    const source = getPoolSource(config)
-    const metricsByGroup = new Map<string, PoolMetrics[]>()
-    const poolIndex = new Map<string, Pool>()
-    const groups: PoolGroup[] = []
+    const key = `groupMetrics:${JSON.stringify(settings.groups)}`
+    return cached(key, async () => {
+      const source = getPoolSource(config)
+      const metricsByGroup = new Map<string, PoolMetrics[]>()
+      const poolIndex = new Map<string, Pool>()
+      const groups: PoolGroup[] = []
 
-    const entries = Object.entries(settings.groups)
-    await Promise.all(
-      entries.map(async ([groupId, poolIds]) => {
-        let metrics: PoolMetrics[] = []
-        if (poolIds.length > 0) {
-          if (source) {
-            try {
-              metrics = await source.fetchPools(poolIds)
-            } catch (err) {
-              throw formatBrowserProviderError(err, config)
-            }
-          } else {
-            metrics = poolIds.map((id) => syntheticDevnetMetrics(id, currentEpoch))
+      const entries = Object.entries(settings.groups)
+      const uniqueIds = [...new Set(entries.flatMap(([, ids]) => ids.map((id) => canonicalPoolId(id))))]
+      const byId = new Map<string, PoolMetrics>()
+      if (uniqueIds.length > 0) {
+        let fetched: PoolMetrics[]
+        if (source) {
+          try {
+            fetched = await source.fetchPools(uniqueIds)
+          } catch (err) {
+            throw formatBrowserProviderError(err, config)
           }
+        } else {
+          fetched = uniqueIds.map((id) => syntheticDevnetMetrics(id, currentEpoch))
         }
+        for (const m of fetched) byId.set(canonicalPoolId(m.id), m)
+      }
+
+      for (const [groupId, poolIds] of entries) {
+        const metrics = poolIds
+          .map((id) => byId.get(canonicalPoolId(id)))
+          .filter((m): m is PoolMetrics => m !== undefined)
         metricsByGroup.set(groupId, metrics)
-      }),
-    )
+        const ranked = rankPools(metrics, deployment.network)
+        for (const p of ranked) poolIndex.set(p.id, p)
+        groups.push({
+          id: groupId,
+          name: formatGroupName(groupId),
+          rule: 'Curated pools watched by Vigil, ranked by recent delegator return.',
+          pools: ranked,
+        })
+      }
 
-    for (const [groupId] of entries) {
-      const metrics = metricsByGroup.get(groupId) ?? []
-      const ranked = rankPools(metrics, deployment.network)
-      for (const p of ranked) poolIndex.set(p.id, p)
-      groups.push({
-        id: groupId,
-        name: formatGroupName(groupId),
-        rule: 'Curated pools watched by Vigil, ranked by recent delegator return.',
-        pools: ranked,
-      })
-    }
-
-    return { groups, metricsByGroup, poolIndex }
+      return { groups, metricsByGroup, poolIndex }
+    })
   }
 
   async function findUserAccount(
@@ -456,43 +573,45 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     settings: VigilConfig,
     session: WalletSession,
   ): Promise<MatchedAccount | null> {
-    const { pubKeyHash } = deserializeAddress(session.address)
-    if (!pubKeyHash) return null
-    const settingsRef = settingsRefFor(deployment, networkId)
-    let closedCandidate: MatchedAccount | null = null
+    return cached(`acct:match:${session.address}`, async () => {
+      const { pubKeyHash } = deserializeAddress(session.address)
+      if (!pubKeyHash) return null
+      const settingsRef = settingsRefFor(deployment, networkId)
+      let closedCandidate: MatchedAccount | null = null
 
-    for (const groupId of Object.keys(settings.groups)) {
-      const params: AccountParams = {
-        ownerKeyHash: pubKeyHash,
-        settingsPolicy: settingsRef.policyId,
-        settingsTokenName: settingsRef.tokenName,
-        group: groupId,
-        feeBps: deployment.feeBps,
-        treasury: deployment.treasury,
-      }
-      const account = new VigilAccount({
-        params,
-        provider,
-        network: networkInput,
-        wallet: activeWallet?.wallet,
-      })
-      const [status, utxos] = await Promise.all([
-        account.status(),
-        provider.fetchAddressUTxOs(account.baseAddress).catch(() => []),
-      ])
-      const baseLovelace = utxos.reduce((sum, u) => {
-        const coin = u.output.amount.find((a) => a.unit === 'lovelace')?.quantity ?? '0'
-        return sum + BigInt(coin)
-      }, 0n)
+      for (const groupId of Object.keys(settings.groups)) {
+        const params: AccountParams = {
+          ownerKeyHash: pubKeyHash,
+          settingsPolicy: settingsRef.policyId,
+          settingsTokenName: settingsRef.tokenName,
+          group: groupId,
+          feeBps: deployment.feeBps,
+          treasury: deployment.treasury,
+        }
+        const account = new VigilAccount({
+          params,
+          provider,
+          network: networkInput,
+          wallet: activeWallet?.wallet,
+        })
+        const [status, utxos] = await Promise.all([
+          account.status(),
+          provider.fetchAddressUTxOs(account.baseAddress).catch(() => []),
+        ])
+        const baseLovelace = utxos.reduce((sum, u) => {
+          const coin = u.output.amount.find((a) => a.unit === 'lovelace')?.quantity ?? '0'
+          return sum + BigInt(coin)
+        }, 0n)
 
-      if (status.active) {
-        return { account, params, groupId, status, baseLovelace, closed: false }
+        if (status.active) {
+          return { account, params, groupId, status, baseLovelace, closed: false }
+        }
+        if (baseLovelace > 0n && closedCandidate === null) {
+          closedCandidate = { account, params, groupId, status, baseLovelace, closed: true }
+        }
       }
-      if (baseLovelace > 0n && closedCandidate === null) {
-        closedCandidate = { account, params, groupId, status, baseLovelace, closed: true }
-      }
-    }
-    return closedCandidate
+      return closedCandidate
+    })
   }
 
   function buildSessionFromWallet(
@@ -599,6 +718,9 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     try {
       await built.submit()
     } catch (err) {
+      const { config } = requireReady()
+      const mapped = formatBrowserProviderError(err, config)
+      if (mapped !== err) throw mapped
       let cur: unknown = err
       const seen = new Set<unknown>()
       while (cur instanceof Error && cur.cause !== undefined && !seen.has(cur.cause)) {
@@ -615,6 +737,8 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
               : cur && typeof cur === 'object' && typeof (cur as { message?: unknown }).message === 'string'
                 ? String((cur as { message: string }).message)
                 : String(cur)
+      const mappedDetail = formatBrowserProviderError(detail, config)
+      if (mappedDetail.message !== detail) throw mappedDetail
       throw new Error(`Transaction rejected: ${detail}`, { cause: err })
     }
 
@@ -636,7 +760,9 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
 
   async function safeMetadataEntries(config: ProviderConfig): Promise<RawMetadataEntry[]> {
     try {
-      return await fetchVigilMetadataEntries(getMetadataSource(config), { fetch: fetchImpl })
+      return await cached('metadata', () =>
+        fetchVigilMetadataEntries(getMetadataSource(config), { fetch: fetchImpl }),
+      )
     } catch {
       return []
     }
@@ -703,6 +829,11 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       try {
         const parsed = JSON.parse(raw) as { kind: TxKind; txHash: string; lovelace?: string }
         if (!parsed.kind || !parsed.txHash) return null
+        // Once confirmed, never flip a transaction back to pending on a lagging provider read.
+        if (confirmedTxs.has(parsed.txHash)) {
+          storage?.removeItem(PENDING_STORAGE_KEY)
+          return null
+        }
         return {
           kind: parsed.kind,
           txHash: parsed.txHash,
@@ -715,21 +846,31 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
 
     async disconnect() {
       activeWallet = null
-      lastMatched = null
       lastSession = null
+      clearAccountCache()
       storage?.removeItem(WALLET_STORAGE_KEY)
       storage?.removeItem(PENDING_STORAGE_KEY)
+    },
+
+    invalidateCache() {
+      clearCache()
     },
 
     async getGroups() {
       const { config, provider } = requireReady()
       try {
-        const [settings, block] = await Promise.all([
-          readSettings(provider, config),
-          fetchLatestBlock(provider),
-        ])
-        const { groups } = await fetchGroupMetrics(config, settings, block.epoch)
-        return groups
+        return await withDeadline(
+          (async () => {
+            const [settings, block] = await Promise.all([
+              readSettings(provider, config),
+              readLatestBlock(provider),
+            ])
+            const { groups } = await fetchGroupMetrics(config, settings, block.epoch)
+            return groups
+          })(),
+          loadTimeoutMs,
+          'Loading pools',
+        )
       } catch (err) {
         throw formatBrowserProviderError(err, config)
       }
@@ -738,31 +879,45 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     async getDelegation(session) {
       const { config, provider } = requireReady()
       try {
-        const block = await fetchLatestBlock(provider)
-        const { stakeCredentialHash, stakeScriptCredentialHash } = deserializeAddress(session.address)
-        let pool: Pool | null = null
+        return await withDeadline(
+          cached(`acct:delegation:${session.address}`, async () => {
+            const block = await readLatestBlock(provider)
+            const { stakeCredentialHash, stakeScriptCredentialHash } = deserializeAddress(session.address)
+            let pool: Pool | null = null
 
-        const stakeHash = stakeCredentialHash || stakeScriptCredentialHash
-        if (stakeHash) {
-          const isScript = !stakeCredentialHash && Boolean(stakeScriptCredentialHash)
-          const rewardAddr = serializeRewardAddress(stakeHash, isScript, networkId)
-          const st = await fetchAccountStatus(provider, rewardAddr)
-          if (st.poolId) {
-            const source = getPoolSource(config)
-            if (source) {
-              const [metrics] = await source.fetchPools([st.poolId])
-              pool = metrics ? mapPoolMetrics(metrics, deployment.network) : null
-            } else {
-              pool = mapPoolMetrics(syntheticDevnetMetrics(st.poolId, block.epoch), deployment.network)
+            const stakeHash = stakeCredentialHash || stakeScriptCredentialHash
+            if (stakeHash) {
+              const isScript = !stakeCredentialHash && Boolean(stakeScriptCredentialHash)
+              const rewardAddr = serializeRewardAddress(stakeHash, isScript, networkId)
+              const st = await fetchAccountStatus(provider, rewardAddr)
+              if (st.poolId) {
+                const norm = canonicalPoolId(st.poolId)
+                const settings = await readSettings(provider, config).catch(() => null)
+                const groupData = settings ? await fetchGroupMetrics(config, settings, block.epoch).catch(() => null) : null
+                const fromGroup = groupData?.poolIndex.get(norm)
+                if (fromGroup) {
+                  pool = fromGroup
+                } else {
+                  const source = getPoolSource(config)
+                  if (source) {
+                    const [metrics] = await source.fetchPools([st.poolId])
+                    pool = metrics ? mapPoolMetrics(metrics, deployment.network) : null
+                  } else {
+                    pool = mapPoolMetrics(syntheticDevnetMetrics(st.poolId, block.epoch), deployment.network)
+                  }
+                }
+              }
             }
-          }
-        }
 
-        return {
-          pool,
-          currentEpoch: block.epoch,
-          checkedAt: new Date(now()).toISOString(),
-        }
+            return {
+              pool,
+              currentEpoch: block.epoch,
+              checkedAt: new Date(now()).toISOString(),
+            }
+          }),
+          loadTimeoutMs,
+          'Loading delegation',
+        )
       } catch (err) {
         throw formatBrowserProviderError(err, config)
       }
@@ -771,104 +926,112 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     async getAccount(session) {
       const { config, provider } = requireReady()
       try {
-        const [settings, block] = await Promise.all([
-          readSettings(provider, config),
-          fetchLatestBlock(provider),
-        ])
-        const matched = await findUserAccount(provider, settings, session)
-        lastMatched = matched
-        if (!matched) return null
+        return await withDeadline(
+          cached(`acct:account:${session.address}`, async () => {
+            const [settings, block] = await Promise.all([
+              readSettings(provider, config),
+              readLatestBlock(provider),
+            ])
+            const matched = await findUserAccount(provider, settings, session)
+            lastMatched = matched
+            if (!matched) return null
 
-        const [{ groups, metricsByGroup, poolIndex }, protoParams, metaEntries] = await Promise.all([
-          fetchGroupMetrics(config, settings, block.epoch),
-          provider.fetchProtocolParameters(Number.NaN),
-          safeMetadataEntries(config),
-        ])
+            const [{ groups, metricsByGroup, poolIndex }, protoParams, metaEntries] = await Promise.all([
+              fetchGroupMetrics(config, settings, block.epoch),
+              readProtoParams(provider, block.epoch),
+              safeMetadataEntries(config),
+            ])
 
-        const group = groups.find((g) => g.id === matched.groupId) ?? groups[0]!
-        const groupMetrics = metricsByGroup.get(matched.groupId) ?? []
-        const currentPoolId = matched.status.poolId ? canonicalPoolId(matched.status.poolId) : null
+            const group = groups.find((g) => g.id === matched.groupId) ?? groups[0]!
+            const groupMetrics = metricsByGroup.get(matched.groupId) ?? []
+            const currentPoolId = matched.status.poolId ? canonicalPoolId(matched.status.poolId) : null
 
-        let pool: Pool | undefined = currentPoolId ? poolIndex.get(currentPoolId) : undefined
-        if (!pool && currentPoolId) {
-          const source = getPoolSource(config)
-          if (source) {
-            try {
-              const [m] = await source.fetchPools([currentPoolId])
-              if (m) pool = mapPoolMetrics(m, deployment.network)
-            } catch {
-              // Fall back to minimal placeholder if pool lookup fails.
-            }
-          } else {
-            pool = mapPoolMetrics(syntheticDevnetMetrics(currentPoolId, block.epoch), deployment.network)
-          }
-        }
-        if (!pool) {
-          pool =
-            group.pools[0] ??
-            mapPoolMetrics(
-              syntheticDevnetMetrics(
-                currentPoolId ?? serializePoolId('00'.repeat(28)),
-                block.epoch,
-              ),
-              deployment.network,
-            )
-        }
-
-        const minFeeLovelace = minCoin(
-          output({
-            address: deployment.treasury,
-            value: { lovelace: 1n },
-            datum: {
-              type: 'inline',
-              data: credentialToData({ kind: 'script', hash: matched.account.scriptHash }),
-            },
-          }),
-          protoParams,
-        )
-
-        const lastMoves = extractLastMoveEpochs(metaEntries, block.epoch)
-        const decision = decideRebalance(
-          groupMetrics,
-          currentPoolId,
-          DEFAULT_OPTIMIZER_THRESHOLDS,
-          { currentEpoch: block.epoch, lastMoveEpoch: lastMoves.get(matched.account.scriptHash) ?? null },
-        )
-        const advice: Advice =
-          decision.action === 'stay'
-            ? { action: 'stay', epoch: block.epoch, reason: formatDecision(decision) }
-            : {
-                action: 'move',
-                to: poolIndex.get(decision.poolId) ?? pool,
-                epoch: block.epoch,
-                reason: formatDecision(decision),
+            let pool: Pool | undefined = currentPoolId ? poolIndex.get(currentPoolId) : undefined
+            if (!pool && currentPoolId) {
+              const source = getPoolSource(config)
+              if (source) {
+                try {
+                  const [m] = await source.fetchPools([currentPoolId])
+                  if (m) pool = mapPoolMetrics(m, deployment.network)
+                } catch {
+                  // Fall back to minimal placeholder if pool lookup fails.
+                }
+              } else {
+                pool = mapPoolMetrics(syntheticDevnetMetrics(currentPoolId, block.epoch), deployment.network)
               }
+            }
+            if (!pool) {
+              pool =
+                group.pools[0] ??
+                mapPoolMetrics(
+                  syntheticDevnetMetrics(
+                    currentPoolId ?? serializePoolId('00'.repeat(28)),
+                    block.epoch,
+                  ),
+                  deployment.network,
+                )
+            }
 
-        const tickerFor = (poolId: string) => poolIndex.get(poolId)?.ticker ?? shortPoolId(poolId)
-        const rewardHistory = await fetchRewardHistory(
-          config,
-          deployment.network,
-          matched.account.rewardAddress,
-          tickerFor,
-          fetchImpl,
+            const minFeeLovelace = minCoin(
+              output({
+                address: deployment.treasury,
+                value: { lovelace: 1n },
+                datum: {
+                  type: 'inline',
+                  data: credentialToData({ kind: 'script', hash: matched.account.scriptHash }),
+                },
+              }),
+              protoParams,
+            )
+
+            const lastMoves = extractLastMoveEpochs(metaEntries, block.epoch)
+            const decision = decideRebalance(
+              groupMetrics,
+              currentPoolId,
+              DEFAULT_OPTIMIZER_THRESHOLDS,
+              { currentEpoch: block.epoch, lastMoveEpoch: lastMoves.get(matched.account.scriptHash) ?? null },
+            )
+            const advice: Advice =
+              decision.action === 'stay'
+                ? { action: 'stay', epoch: block.epoch, reason: formatDecision(decision) }
+                : {
+                    action: 'move',
+                    to: poolIndex.get(decision.poolId) ?? pool,
+                    epoch: block.epoch,
+                    reason: formatDecision(decision),
+                  }
+
+            const tickerFor = (poolId: string) => poolIndex.get(poolId)?.ticker ?? shortPoolId(poolId)
+            const rewardHistory = await cached(`acct:rewards:${matched.account.rewardAddress}`, () =>
+              fetchRewardHistory(
+                config,
+                deployment.network,
+                matched.account.rewardAddress,
+                tickerFor,
+                fetchImpl,
+              ),
+            )
+
+            return {
+              status: matched.closed ? 'closed' : 'open',
+              address: matched.account.baseAddress,
+              group,
+              pool,
+              lovelace: matched.baseLovelace,
+              stakedLovelace: matched.baseLovelace + matched.status.withdrawableRewards,
+              rewardsLovelace: matched.status.withdrawableRewards,
+              feeBps: matched.params.feeBps,
+              minFeeLovelace,
+              depositLovelace: BigInt(protoParams.keyDeposit ?? '2000000'),
+              operatorPaused: settings.paused,
+              advice,
+              currentEpoch: block.epoch,
+              rewardHistory,
+            }
+          }),
+          loadTimeoutMs,
+          'Loading account',
         )
-
-        return {
-          status: matched.closed ? 'closed' : 'open',
-          address: matched.account.baseAddress,
-          group,
-          pool,
-          lovelace: matched.baseLovelace,
-          stakedLovelace: matched.baseLovelace + matched.status.withdrawableRewards,
-          rewardsLovelace: matched.status.withdrawableRewards,
-          feeBps: matched.params.feeBps,
-          minFeeLovelace,
-          depositLovelace: BigInt(protoParams.keyDeposit ?? '2000000'),
-          operatorPaused: settings.paused,
-          advice,
-          currentEpoch: block.epoch,
-          rewardHistory,
-        }
       } catch (err) {
         throw formatBrowserProviderError(err, config)
       }
@@ -877,58 +1040,71 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     async getActivity(session) {
       const { config, provider } = requireReady()
       try {
-        const settings = await readSettings(provider, config)
-        const matched = lastMatched ?? (await findUserAccount(provider, settings, session))
-        if (!matched) return []
+        return await withDeadline(
+          cached(`acct:activity:${session.address}`, async () => {
+            const [settings, block] = await Promise.all([
+              readSettings(provider, config),
+              readLatestBlock(provider),
+            ])
+            const matched = lastMatched ?? (await findUserAccount(provider, settings, session))
+            if (!matched) return []
 
-        const block = await fetchLatestBlock(provider)
-        const [{ poolIndex }, entries] = await Promise.all([
-          fetchGroupMetrics(config, settings, block.epoch),
-          safeMetadataEntries(config),
-        ])
-        const tickerFor = (poolId: string) => {
-          try {
-            const norm = canonicalPoolId(poolId)
-            return poolIndex.get(norm)?.ticker ?? shortPoolId(norm)
-          } catch {
-            return shortPoolId(poolId)
-          }
-        }
+            const [{ poolIndex }, entries] = await Promise.all([
+              fetchGroupMetrics(config, settings, block.epoch),
+              safeMetadataEntries(config),
+            ])
+            const tickerFor = (poolId: string) => {
+              try {
+                const norm = canonicalPoolId(poolId)
+                return poolIndex.get(norm)?.ticker ?? shortPoolId(norm)
+              } catch {
+                return shortPoolId(poolId)
+              }
+            }
 
-        const items: ActivityItem[] = []
-        for (const raw of entries) {
-          try {
-            const parsed = decodeVigilMetadata(raw.metadata)
-            if (parsed.type !== 'rebalance') continue
-            if (parsed.accountHash !== matched.account.scriptHash) continue
-            items.push({
-              txHash: raw.txHash,
-              epoch: parsed.epoch ?? 0,
-              from: parsed.fromPool ? tickerFor(parsed.fromPool) : 'None',
-              to: tickerFor(parsed.toPool),
-              reason: formatDecision({
-                action: 'move',
-                poolId: tickerFor(parsed.toPool),
-                reason: parsed.reason,
-              }),
-            })
-          } catch {
-            continue
-          }
-        }
-        return items.sort((a, b) => b.epoch - a.epoch)
+            const items: ActivityItem[] = []
+            for (const raw of entries) {
+              try {
+                const parsed = decodeVigilMetadata(raw.metadata)
+                if (parsed.type !== 'rebalance') continue
+                if (parsed.accountHash !== matched.account.scriptHash) continue
+                items.push({
+                  txHash: raw.txHash,
+                  epoch: parsed.epoch ?? 0,
+                  from: parsed.fromPool ? tickerFor(parsed.fromPool) : 'None',
+                  to: tickerFor(parsed.toPool),
+                  reason: formatDecision({
+                    action: 'move',
+                    poolId: tickerFor(parsed.toPool),
+                    reason: parsed.reason,
+                  }),
+                })
+              } catch {
+                continue
+              }
+            }
+            return items.sort((a, b) => b.epoch - a.epoch)
+          }),
+          loadTimeoutMs,
+          'Loading activity',
+        )
       } catch (err) {
         throw formatBrowserProviderError(err, config)
       }
     },
 
     async buildTx(kind, options): Promise<BuiltTx> {
+      const { config } = requireReady()
       const opts = normalizeBuildOptions(options)
-      const built = await buildForKind(kind, opts)
-      const feeOut = built.outputs.find((o) => o.label === 'treasuryFee')
-      return {
-        networkFeeLovelace: built.fee,
-        vigilFeeLovelace: feeOut ? feeOut.value.lovelace : 0n,
+      try {
+        const built = await withDeadline(buildForKind(kind, opts), loadTimeoutMs, 'Building transaction')
+        const feeOut = built.outputs.find((o) => o.label === 'treasuryFee')
+        return {
+          networkFeeLovelace: built.fee,
+          vigilFeeLovelace: feeOut ? feeOut.value.lovelace : 0n,
+        }
+      } catch (err) {
+        throw formatBrowserProviderError(err, config)
       }
     },
 
@@ -968,6 +1144,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     },
 
     async awaitConfirmation(txHash) {
+      if (confirmedTxs.has(txHash)) return
       const { provider } = requireReady()
       const walletAddr = activeWallet ? await activeWallet.wallet.getChangeAddress().catch(() => undefined) : undefined
       const spent = spentByTx.get(txHash)
@@ -978,8 +1155,8 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
           const txUtxos = await provider.fetchUTxOs(txHash)
           if (txUtxos.length > 0) {
             if (!walletAddr) {
-              spentByTx.delete(txHash)
-              storage?.removeItem(PENDING_STORAGE_KEY)
+              markConfirmed(txHash)
+              clearCache()
               return
             }
             const addrUtxos = await provider.fetchAddressUTxOs(walletAddr)
@@ -988,8 +1165,8 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
             const spentCleared =
               !spent || !addrUtxos.some((u) => spent.has(`${u.input.txHash}#${u.input.outputIndex}`))
             if (hasNewOutput && spentCleared) {
-              spentByTx.delete(txHash)
-              storage?.removeItem(PENDING_STORAGE_KEY)
+              markConfirmed(txHash)
+              clearCache()
               return
             }
           }

@@ -161,4 +161,6 @@ export interface VigilApi {
   reclaim(lovelace: bigint | 'all'): Promise<TxResult>
   close(): Promise<TxResult>
   awaitConfirmation(txHash: string): Promise<void>
+  /** Drop cached reads so the next call fetches fresh chain state (e.g. on Retry or provider change). */
+  invalidateCache?(): void
 }

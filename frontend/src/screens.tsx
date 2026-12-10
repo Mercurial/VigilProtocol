@@ -35,7 +35,7 @@ export function PoolsTable({ pools, currentId }: { pools: Pool[]; currentId?: st
             <th className="num col-pledge">Pledge</th>
             <th className="num col-blocks">Blocks, last epoch</th>
             <th className="num">Return, last {span} epochs</th>
-            <th>Status</th>
+            <th className="col-status">Status</th>
           </tr>
         </thead>
         <tbody>
@@ -53,7 +53,7 @@ export function PoolsTable({ pools, currentId }: { pools: Pool[]; currentId?: st
                     {mine && <Chip tone="accent">Your pool</Chip>}
                     {p.id === nextId && <Chip>Next in line</Chip>}
                   </span>
-                  <span className="pool-name">{p.name}</span>
+                  <span className="pool-name" title={p.name}>{p.name}</span>
                 </td>
                 <td data-label="Saturation">
                   <span className="satcell"><Meter value={p.saturation} /><span className="num">{percent(p.saturation)}%</span></span>
@@ -68,7 +68,7 @@ export function PoolsTable({ pools, currentId }: { pools: Pool[]; currentId?: st
                     <span>{rateText(recentReturn(p, span))}</span>
                   </span>
                 </td>
-                <td data-label="Status">
+                <td className="col-status" data-label="Status">
                   <HealthChip pool={p} />
                   {p.retiringEpoch && <span className="cell-sub">epoch {p.retiringEpoch}</span>}
                   {!p.retiringEpoch && p.ineligibleReason && <span className="cell-sub">{p.ineligibleReason}</span>}
@@ -153,7 +153,7 @@ function rewardsFoot(account: Account, f: ReturnType<typeof useFigures>) {
 }
 
 function earnedLabel(n: number) {
-  return n === 0 ? 'Earned' : n === 1 ? 'Earned, last epoch' : `Earned, last ${n} epochs`
+  return n === 0 ? 'Earned, last 6 epochs' : n === 1 ? 'Earned, last epoch' : `Earned, last ${n} epochs`
 }
 
 function ActivityList({ items, network = 'preprod' }: { items: ActivityItem[]; network?: Network }) {
@@ -401,8 +401,8 @@ export function RewardsPage({ account, activity, actions }: { account: Account; 
           }>
           <Ada lovelace={f.earned} className="ada-lg" />
         </Stat>
-        <Stat label={hist.length ? `Earned, epochs ${hist[0].epoch} to ${hist[hist.length - 1].epoch}` : 'Earned since opening'}
-          foot={hist.length ? `Before the fee, over ${hist.length} ${hist.length === 1 ? 'epoch' : 'epochs'}.` : 'No completed epochs yet.'}>
+        <Stat label={hist.length ? `Earned, epochs ${hist[0].epoch} to ${hist[hist.length - 1].epoch}` : 'Total earned'}
+          foot={hist.length ? `Before the fee, over ${hist.length} ${hist.length === 1 ? 'epoch' : 'epochs'}.` : 'Since opening, before the fee.'}>
           <Ada lovelace={f.total} className="ada-lg" />
         </Stat>
       </div>
@@ -536,7 +536,9 @@ const CONNECT_TEXT: Record<string, [string, string]> = {
   account: ['Connect a wallet to see your account', 'Your account address, what Vigil is allowed to do with it, and how to leave.'],
 }
 
-export function ConnectPanel({ page, groups, actions }: { page: string; groups: PoolGroup[] | null; actions: Actions }) {
+export function ConnectPanel({ page, groups, groupsError, onRetryGroups, actions }: {
+  page: string; groups: PoolGroup[] | null; groupsError?: string | null; onRetryGroups?: () => void; actions: Actions
+}) {
   const [title, text] = CONNECT_TEXT[page] ?? CONNECT_TEXT.overview
   return (
     <div className={page === 'overview' ? 'row row-7-5' : 'narrow'}>
@@ -560,6 +562,15 @@ export function ConnectPanel({ page, groups, actions }: { page: string; groups: 
                 </li>
               ))}
             </ul>
+          ) : groupsError ? (
+            <div className="empty">
+              <p>{groupsError}</p>
+              {onRetryGroups && (
+                <div className="cardactions" style={{ marginTop: 12 }}>
+                  <Button size="sm" onClick={onRetryGroups}>Try again</Button>
+                </div>
+              )}
+            </div>
           ) : <TableSkeleton />}
         </Card>
       )}
@@ -775,12 +786,15 @@ export function Loading() {
   )
 }
 
-export function LoadError({ message, onRetry }: { message: string; onRetry: () => void }) {
+export function LoadError({ title = 'Vigil could not load your account', message, onRetry }: {
+  title?: string; message: string; onRetry: () => void
+}) {
+  const clean = message.endsWith('.') ? message : `${message}.`
   return (
     <div className="narrow">
-      <Card title="Vigil could not load your account">
+      <Card title={title}>
         <p className="lead">Your ADA is not affected. It is on chain at your own address whether or not this page loads.</p>
-        <p className="muted">Reason given: {message}.</p>
+        <p className="muted">Reason given: {clean}</p>
         <div className="closed-actions"><Button variant="primary" onClick={onRetry}>Try again</Button></div>
       </Card>
     </div>

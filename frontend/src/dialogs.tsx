@@ -35,7 +35,7 @@ export function ProviderDialog({
 }) {
   const existing = loadStoredProvider()
   const [kind, setKind] = useState<'blockfrost' | 'koios'>(
-    existing?.kind === 'koios' ? 'koios' : 'blockfrost',
+    existing?.kind === 'blockfrost' ? 'blockfrost' : 'koios',
   )
   const [projectId, setProjectId] = useState(
     existing?.kind === 'blockfrost' ? existing.projectId : '',
@@ -291,6 +291,7 @@ export function TxDialog({ kind, ctx, forced, confirmed, onSubmitted, onClose, o
   const [rejected, setRejected] = useState(forced === 'rejected')
   const [error, setError] = useState<string | null>(null)
   const [buildError, setBuildError] = useState<string | null>(null)
+  const [buildRev, setBuildRev] = useState(0)
   const [nf, setNf] = useState<bigint | null>(null)
   const [builtFee, setBuiltFee] = useState<bigint | undefined>(undefined)
   const [text, setText] = useState(() => {
@@ -346,7 +347,7 @@ export function TxDialog({ kind, ctx, forced, confirmed, onSubmitted, onClose, o
       )
     }, needsAmount ? 350 : 0)
     return () => { live = false; clearTimeout(timer) }
-  }, [kind, needsAmount, amount, account, ctx.group?.id, ctx.startPool?.id])
+  }, [kind, needsAmount, amount, account, ctx.group?.id, ctx.startPool?.id, buildRev])
 
   let quote: Quote
   if (kind === 'open' || !account) quote = openQuote(nf)
@@ -566,7 +567,12 @@ export function TxDialog({ kind, ctx, forced, confirmed, onSubmitted, onClose, o
       {step === 'review' && (
         <>
           {rejected && <Notice tone="warn" title="You declined in your wallet">Nothing was sent. You can try again or close this.</Notice>}
-          {buildError && <Notice tone="bad" title="Could not build transaction">{buildError}</Notice>}
+          {buildError && (
+            <Notice tone="bad" title="Could not build transaction"
+              action={<Button size="sm" onClick={() => setBuildRev((n) => n + 1)}>Try again</Button>}>
+              {buildError}
+            </Notice>
+          )}
           {error && <Notice tone="bad" title="The transaction could not be sent">{error} Your ADA is not affected.</Notice>}
           {review}
         </>

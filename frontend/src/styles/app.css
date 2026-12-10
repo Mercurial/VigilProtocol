@@ -330,13 +330,13 @@ strong { font-weight: 600; }
 /* ---------- pools table ---------- */
 
 .tablewrap { overflow-x: auto; }
-.pools { width: 100%; min-width: 760px; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+.pools { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
 .pools th {
-  padding: 10px 12px; border-bottom: 1px solid var(--border); background: var(--surface-1);
-  font-size: 11.5px; font-weight: 500; letter-spacing: .05em; text-transform: uppercase; text-align: left; white-space: nowrap; color: var(--faint);
+  padding: 10px 9px; border-bottom: 1px solid var(--border); background: var(--surface-1);
+  font-size: 11.5px; font-weight: 500; letter-spacing: .04em; text-transform: uppercase; text-align: left; white-space: nowrap; color: var(--faint);
 }
 .pools th.num { text-align: right; }
-.pools td { padding: 13px 12px; border-bottom: 1px solid var(--border); vertical-align: middle; white-space: nowrap; }
+.pools td { padding: 13px 9px; border-bottom: 1px solid var(--border); vertical-align: middle; white-space: nowrap; }
 .pools tbody tr:last-child td { border-bottom: 0; }
 .pools th:first-child, .pools td:first-child { padding-left: 20px; }
 .pools th:last-child, .pools td:last-child { padding-right: 20px; }
@@ -344,13 +344,18 @@ strong { font-weight: 600; }
 .pools tr.is-current { background: color-mix(in srgb, var(--accent) 5%, transparent); }
 .pools tr.is-current:hover { background: color-mix(in srgb, var(--accent) 7%, transparent); }
 .pools tr.is-current td:first-child { box-shadow: inset 2px 0 0 var(--accent); }
-.col-order { width: 64px; }
+.col-order { width: 48px; }
 .order-n { color: var(--faint); }
 .current-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-tint); }
 .pool-top { display: flex; align-items: center; gap: 8px; }
 .pool-ticker { font-family: var(--mono); font-size: 14px; font-weight: 500; }
-.pool-name { display: block; margin-top: 1px; font-size: 13px; color: var(--muted); }
-.returncell { display: inline-flex; align-items: center; justify-content: flex-end; gap: 12px; }
+.pool-name { display: block; margin-top: 1px; max-width: 175px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--muted); }
+.pools .meter { width: 72px; }
+.pools .satcell { gap: 8px; }
+.pools .satcell .num { min-width: 34px; }
+.returncell { display: inline-flex; align-items: center; justify-content: flex-end; gap: 10px; }
+.col-status { white-space: normal; }
+.col-status .cell-sub { max-width: 155px; white-space: normal; line-height: 1.3; }
 .cell-sub { display: block; margin-top: 3px; font-size: 12px; color: var(--faint); }
 
 .tableskel > div { display: flex; align-items: center; gap: 28px; padding: 19px 20px; border-bottom: 1px solid var(--border); }
@@ -855,7 +860,7 @@ a.btn { text-decoration: none; }
 }
 
 @media (max-width: 760px) {
-  .epoch, .walletbtn-bal { display: none; }
+  .epoch, .walletbtn-bal, .mainbar-provider { display: none; }
   .page { padding: 16px 16px 56px; gap: 14px; }
   .page > [aria-busy] { gap: 14px; }
   .row, .col { gap: 14px; }
@@ -897,10 +902,11 @@ a.btn { text-decoration: none; }
   .pools tr.is-current td:first-child { box-shadow: none; }
   .pools tr.is-current { box-shadow: inset 2px 0 0 var(--accent); }
   .pools td.col-pool { grid-column: 1 / -1; padding-left: 26px; order: 0; }
+  .pools td.col-pool .pool-name { max-width: none; white-space: normal; }
   .pools td[data-label='Saturation'] { order: 1; }
   .pools td[data-label='Status'] { order: 2; grid-column: span 2; }
   .pools td[data-label='Saturation'] .meter { width: 44px; }
-  .pools td[data-label='Status'] .cell-sub { display: inline; }
+  .pools td[data-label='Status'] .cell-sub { display: block; max-width: none; margin-top: 2px; }
   .pools td.col-return { grid-column: span 2; order: 4; }
   .returncell { flex-direction: row-reverse; }
   .cell-sub { margin-top: 0; }
@@ -968,12 +974,12 @@ a.btn { text-decoration: none; }
   .shell { display: block; }
   .side { display: none; }
   .main { padding-bottom: calc(60px + env(safe-area-inset-bottom, 0px)); }
-  .mainbar { height: 56px; padding: 0 16px; gap: 10px; }
+  .mainbar { height: 56px; padding: 0 12px; gap: 8px; }
   .mainbar-brand { display: inline-flex; }
-  .mainbar-title { font-size: 18px; }
-  .mainbar-right { gap: 8px; }
-  .walletbtn-addr { padding: 0 8px 0 10px; gap: 4px; font-size: 12px; }
-  .netbadge { padding: 0 8px; gap: 6px; }
+  .mainbar-title { font-size: 17px; }
+  .mainbar-right { gap: 6px; }
+  .walletbtn-addr { padding: 0 8px 0 9px; gap: 4px; font-size: 12px; }
+  .netbadge { padding: 0 7px; gap: 5px; font-size: 11px; }
   .walletwrap { flex-shrink: 0; }
   .appfoot { padding: 14px 16px; gap: 10px 16px; }
   .appfoot .proto { margin-left: 0; flex-wrap: wrap; }
@@ -1056,7 +1062,7 @@ a.btn { text-decoration: none; }
 .lnav { position: fixed; inset: 0 0 auto 0; z-index: 30; background: var(--bg); border-bottom: 1px solid var(--border); }
 .lnav-in { max-width: 1184px; height: 60px; margin: 0 auto; padding: 0 32px; display: flex; align-items: center; gap: 16px; }
 .lnav-in .brand { margin-right: auto; }
-.lnav-link { padding: 6px 10px; border-radius: 8px; font-size: 14px; color: var(--muted); text-decoration: none; transition: color .12s, background-color .12s; }
+.lnav-link { padding: 6px 10px; border-radius: 8px; font-size: 14px; color: var(--muted); text-decoration: none; white-space: nowrap; transition: color .12s, background-color .12s; }
 .lnav-link:hover { color: var(--text); background: var(--surface-1); }
 
 /* --p is the scene's scroll progress, written by landing.tsx. --s1 to --s4 are four beats cut from it. */
@@ -1228,7 +1234,8 @@ a.btn { text-decoration: none; }
   .land h1 { font-size: 50px; }
 }
 @media (max-width: 760px) {
-  .lnav-in { height: 56px; padding: 0 16px; gap: 6px; }
+  .lnav-in { height: 56px; padding: 0 14px; gap: 4px; }
+  .lnav-link { padding: 6px 7px; font-size: 13px; }
   .lhero { align-items: flex-start; }
   .lhero-in { grid-template-columns: minmax(0, 1fr); padding: 92px 20px 0; gap: 0; }
   .land h1 { font-size: 40px; line-height: 1.05; }

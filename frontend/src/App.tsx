@@ -20,6 +20,7 @@ interface Data {
   activity: ActivityItem[]
 }
 type Load = { state: 'loading' } | { state: 'ready'; data: Data } | { state: 'error'; message: string }
+type GroupsLoad = { state: 'loading' } | { state: 'ready'; groups: PoolGroup[] } | { state: 'error'; message: string }
 interface OpenDialog { kind: TxKind; ctx: TxCtx; forced?: TxStep | 'rejected'; key: number }
 
 const url = new URLSearchParams(window.location.search)
@@ -52,7 +53,7 @@ export default function App() {
   const path = usePath()
   const [session, setSession] = useState<WalletSession | null | undefined>(undefined)
   const [load, setLoad] = useState<Load>({ state: 'loading' })
-  const [publicGroups, setPublicGroups] = useState<PoolGroup[] | null>(null)
+  const [groupsLoad, setGroupsLoad] = useState<GroupsLoad>({ state: 'loading' })
   const [connecting, setConnecting] = useState(url.get('dialog') === 'connect')
   const [providerOpen, setProviderOpen] = useState(false)
   const [providerRev, setProviderRev] = useState(0)
@@ -62,6 +63,7 @@ export default function App() {
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const [menu, setMenu] = useState(false)
   const dialogOpen = useRef(false)
+  const confirmedRef = useRef<Set<string>>(new Set())
   const forcedOnce = useRef(false)
   const counter = useRef(0)
   dialogOpen.current = dialog !== null
@@ -72,12 +74,25 @@ export default function App() {
     setTimeout(() => setToasts((all) => all.filter((x) => x.id !== id)), 7000)
   }, [])
 
-  const refresh = useCallback(async (s: WalletSession, quiet = false) => {
+  const loadGroups = useCallback(async (force = false) => {
+    if (force) api.invalidateCache?.()
+    setGroupsLoad({ state: 'loading' })
+    try {
+      const groups = await api.getGroups()
+      setGroupsLoad({ state: 'ready', groups })
+    } catch (e) {
+      setGroupsLoad({ state: 'error', message: e instanceof Error ? e.message : String(e) })
+    }
+  }, [])
+
+  const refresh = useCallback(async (s: WalletSession, quiet = false, force = false) => {
+    if (force) api.invalidateCache?.()
     if (!quiet) setLoad({ state: 'loading' })
     try {
       const [delegation, groups, account, activity] = await Promise.all([
         api.getDelegation(s), api.getGroups(), api.getAccount(s), api.getActivity(s),
       ])
+      setGroupsLoad({ state: 'ready', groups })
       setLoad({ state: 'ready', data: { delegation, groups, account, activity } })
     } catch (e) {
       setLoad({ state: 'error', message: e instanceof Error ? e.message : String(e) })
@@ -90,18 +105,30 @@ export default function App() {
   const liveBlocked = !isDemo && (!setup.deployed || !setup.hasProvider)
 
   const track = useCallback((tx: PendingTx) => {
+    if (confirmedRef.current.has(tx.txHash)) return
     setPending(tx)
-    void api.awaitConfirmation(tx.txHash).then(async () => {
-      const s = await api.getSession()
-      if (s) { setSession(s); await refresh(s, true) }
-      setConfirmed((all) => new Set(all).add(tx.txHash))
-      setPending((p) => (p?.txHash === tx.txHash ? null : p))
-      setToasts((all) => all.filter((t) => t.tone !== 'info'))
-      if (!dialogOpen.current) toast({ text: DONE_TEXT[tx.kind], href: explorerTxUrl(tx.txHash, targetNetwork) })
-    })
+    void api.awaitConfirmation(tx.txHash).then(
+      async () => {
+        confirmedRef.current.add(tx.txHash)
+        setConfirmed((all) => new Set(all).add(tx.txHash))
+        setPending((p) => (p?.txHash === tx.txHash ? null : p))
+        setToasts((all) => all.filter((t) => t.tone !== 'info'))
+        if (!dialogOpen.current) toast({ text: DONE_TEXT[tx.kind], href: explorerTxUrl(tx.txHash, targetNetwork) })
+        try {
+          const s = await api.getSession()
+          if (s) { setSession(s); await refresh(s, true) }
+        } catch {
+          // A lagging provider read after confirmation must never flip the tx back to pending.
+        }
+      },
+      (e) => {
+        setPending((p) => (p?.txHash === tx.txHash ? null : p))
+        toast({ tone: 'info', text: e instanceof Error ? e.message : String(e), href: explorerTxUrl(tx.txHash, targetNetwork) })
+      },
+    )
   }, [refresh, toast, targetNetwork])
 
-  // Restore the wallet session and any transaction still waiting for the network.
+  // Restore the wallet session and load public pool groups independently so Pools never waits for the account.
   useEffect(() => {
     let live = true
     void (async () => {
@@ -110,15 +137,16 @@ export default function App() {
         setSession(null)
         return
       }
+      const groupsPromise = loadGroups()
       const [s, p] = await Promise.all([api.getSession(), api.getPendingTx()])
       if (!live) return
       setSession(s)
-      if (p) track(p)
+      if (p && !confirmedRef.current.has(p.txHash)) track(p)
       if (s && s.network === st.network) void refresh(s)
-      else void api.getGroups().then((g) => { if (live) setPublicGroups(g) }).catch(() => {})
+      await groupsPromise
     })()
     return () => { live = false }
-  }, [refresh, track, isDemo, providerRev])
+  }, [loadGroups, refresh, track, isDemo, providerRev])
 
   const ready = load.state === 'ready' ? load.data : null
 
@@ -151,7 +179,7 @@ export default function App() {
     setMenu(false)
     setSession(null)
     setLoad({ state: 'loading' })
-    void api.getGroups().then(setPublicGroups).catch(() => {})
+    void loadGroups()
   }
 
   const actions: Actions = {
@@ -176,27 +204,35 @@ export default function App() {
   const title = NAV.find((n) => n.id === pageId)!.label
   const wrongNetwork = session != null && session.network !== targetNetwork
 
+  const publicGroups = groupsLoad.state === 'ready' ? groupsLoad.groups : null
+  const groupsError = groupsLoad.state === 'error' ? groupsLoad.message : null
+
   let screen
   if (!isDemo && !setup.deployed) screen = <NotDeployed network={targetNetwork} />
   else if (!isDemo && !setup.hasProvider) screen = <MissingProvider network={targetNetwork} onConfigure={() => setProviderOpen(true)} />
-  else if (session === undefined) screen = <Loading />
-  else if (session === null) {
-    screen = pageId === 'pools'
-      ? <PoolsPage groups={publicGroups} />
-      : <ConnectPanel page={pageId} groups={publicGroups} actions={actions} />
-  }
-  else if (wrongNetwork) screen = <WrongNetwork session={session} expectedNetwork={targetNetwork} onDisconnect={() => void disconnect()} />
-  else if (load.state === 'loading') screen = <Loading />
-  else if (load.state === 'error') screen = <LoadError message={load.message} onRetry={() => void refresh(session)} />
-  else {
-    const { account, delegation, groups, activity } = load.data
-    if (pageId === 'pools') {
+  else if (pageId === 'pools' && !wrongNetwork) {
+    if (ready) {
+      const { account, delegation, groups } = ready
       screen = account
         ? <PoolsPage groups={groups.map((g) => (g.id === account.group.id ? account.group : g))}
             currentId={account.status === 'closed' ? undefined : account.pool.id} myGroupId={account.status === 'closed' ? undefined : account.group.id} />
         : <PoolsPage groups={groups} currentId={delegation.pool?.id} walletPool />
+    } else if (groupsError) {
+      screen = <LoadError title="Vigil could not load the pools" message={groupsError} onRetry={() => void loadGroups(true)} />
+    } else {
+      screen = <PoolsPage groups={publicGroups} />
     }
-    else if (!account) {
+  }
+  else if (session === undefined) screen = <Loading />
+  else if (session === null) {
+    screen = <ConnectPanel page={pageId} groups={publicGroups} groupsError={groupsError} onRetryGroups={() => void loadGroups(true)} actions={actions} />
+  }
+  else if (wrongNetwork) screen = <WrongNetwork session={session} expectedNetwork={targetNetwork} onDisconnect={() => void disconnect()} />
+  else if (load.state === 'loading') screen = <Loading />
+  else if (load.state === 'error') screen = <LoadError message={load.message} onRetry={() => void refresh(session, false, true)} />
+  else {
+    const { account, delegation, groups, activity } = load.data
+    if (!account) {
       screen = pageId === 'overview'
         ? <NoAccount session={session} delegation={delegation} groups={groups} actions={actions} />
         : <NeedAccount page={pageId} />
@@ -260,9 +296,11 @@ export default function App() {
               <span className="chip-dot" />{isDemo ? `Demo · ${session ? networkName(session.network) : networkName(targetNetwork)}` : (session ? networkName(session.network) : networkName(targetNetwork))}
             </span>
             {!isDemo && (
-              <Button size="sm" variant="ghost" onClick={() => setProviderOpen(true)}>
-                {setup.providerLabel ?? 'Provider'}
-              </Button>
+              <span className="mainbar-provider">
+                <Button size="sm" variant="ghost" onClick={() => setProviderOpen(true)}>
+                  {setup.providerLabel ?? 'Provider'}
+                </Button>
+              </span>
             )}
             {session && ready && !wrongNetwork && <span className="epoch">Epoch {ready.delegation.currentEpoch}</span>}
             {session ? (
@@ -328,6 +366,7 @@ export default function App() {
           network={targetNetwork}
           onClose={() => setProviderOpen(false)}
           onSaved={() => {
+            api.invalidateCache?.()
             setProviderOpen(false)
             setProviderRev((n) => n + 1)
           }}

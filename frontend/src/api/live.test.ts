@@ -36,9 +36,15 @@ import { type ConnectedWallet, createLiveApi, type WalletBridge } from './live'
 import { getAppMode } from './mode'
 import {
   clearStoredProvider,
+  createBrowserMetadataSource,
+  createBrowserPoolSource,
+  createChainProvider,
   formatBrowserProviderError,
+  KOIOS_PUBLIC_URLS,
+  koiosBaseUrl,
   loadEnvProvider,
   loadStoredProvider,
+  PROVIDER_TROUBLE_MESSAGE,
   saveStoredProvider,
   type StorageLike,
 } from './provider'
@@ -268,18 +274,47 @@ async function setupFakeChain(options: {
   }
 
   const storage = makeMemoryStorage()
+  let poolFetches = 0
+  let blockFetches = 0
+  let settingsFetches = 0
+  const origFetchLatestBlock = provider.fetchLatestBlock!.bind(provider)
+  provider.fetchLatestBlock = async () => {
+    blockFetches++
+    return origFetchLatestBlock()
+  }
+  const origFetchAddressUTxOs = provider.fetchAddressUTxOs.bind(provider)
+  provider.fetchAddressUTxOs = async (addr, asset) => {
+    if (addr === settingsRef.address) settingsFetches++
+    return origFetchAddressUTxOs(addr, asset)
+  }
+  const countedPoolSource: PoolSource = {
+    fetchPools: async (ids) => {
+      poolFetches++
+      return poolSource.fetchPools(ids)
+    },
+  }
   const api = createLiveApi({
     deployment: DEPLOYMENT,
     getProviderConfig: () => ({ kind: 'blockfrost', projectId: 'preprod_test_key' }),
     createProvider: () => provider,
-    createPoolSource: () => poolSource,
+    createPoolSource: () => countedPoolSource,
     walletBridge,
     storage,
     fetch: stubFetch,
     confirmIntervalMs: 1,
   })
 
-  return { api, fetcher, provider, ownerPkh, walletAddress, settingsRef, accountInfos, storage }
+  return {
+    api,
+    fetcher,
+    provider,
+    ownerPkh,
+    walletAddress,
+    settingsRef,
+    accountInfos,
+    storage,
+    counts: () => ({ poolFetches, blockFetches, settingsFetches }),
+  }
 }
 
 describe('Mode, provider storage, and setup guards', () => {
@@ -306,6 +341,76 @@ describe('Mode, provider storage, and setup guards', () => {
     })
     expect(err.message).toContain('Could not reach Blockfrost (URL) provider')
     expect(err.message).not.toContain('private-secret-key')
+  })
+
+  it('routes public Koios URLs through the local browser proxy and leaves custom URLs and Node runs untouched', () => {
+    const origin = 'http://localhost:5180'
+    expect(koiosBaseUrl({ kind: 'koios' }, 'preprod', origin)).toBe(`${origin}/koios/preprod`)
+    expect(koiosBaseUrl({ kind: 'koios', url: `${KOIOS_PUBLIC_URLS.preprod}/` }, 'preprod', origin)).toBe(
+      `${origin}/koios/preprod`,
+    )
+    expect(koiosBaseUrl({ kind: 'koios' }, 'mainnet', origin)).toBe(`${origin}/koios/mainnet`)
+    expect(koiosBaseUrl({ kind: 'koios' }, 'preview', origin)).toBe(`${origin}/koios/preview`)
+    expect(koiosBaseUrl({ kind: 'koios', url: 'https://my-koios.example/api/v1/' }, 'preprod', origin)).toBe(
+      'https://my-koios.example/api/v1',
+    )
+    // Outside a browser (Vitest / Node), public URLs stay direct.
+    expect(koiosBaseUrl({ kind: 'koios' }, 'preprod', undefined)).toBe(KOIOS_PUBLIC_URLS.preprod)
+
+    // Metadata source uses the proxied URL and keeps bearer token when supplied.
+    expect(createBrowserMetadataSource({ kind: 'koios', token: 'jwt-tok' }, 'preprod', origin)).toEqual({
+      kind: 'koios',
+      url: `${origin}/koios/preprod`,
+      token: 'jwt-tok',
+    })
+
+    // Chain provider strips MeshJS 2.0.1's `Bearer undefined` when no token is given, and keeps real tokens.
+    const noTok = createChainProvider({ kind: 'koios' }, 'preprod', origin) as unknown as {
+      _axiosInstance?: { defaults?: { baseURL?: string; timeout?: number; headers?: Record<string, unknown> } }
+    }
+    expect(noTok._axiosInstance?.defaults?.baseURL).toBe(`${origin}/koios/preprod`)
+    expect(noTok._axiosInstance?.defaults?.headers?.Authorization).toBeUndefined()
+    expect(noTok._axiosInstance?.defaults?.timeout).toBeGreaterThan(0)
+
+    const withTok = createChainProvider({ kind: 'koios', token: 'jwt-tok' }, 'preprod', origin) as unknown as {
+      _axiosInstance?: { defaults?: { baseURL?: string; headers?: Record<string, unknown> } }
+    }
+    expect(withTok._axiosInstance?.defaults?.baseURL).toBe(`${origin}/koios/preprod`)
+    expect(withTok._axiosInstance?.defaults?.headers?.Authorization).toBe('Bearer jwt-tok')
+
+    // Pool source uses proxied URL in browser.
+    let requestedUrl = ''
+    const src = createBrowserPoolSource(
+      { kind: 'koios' },
+      'preprod',
+      async (input) => {
+        requestedUrl = String(input)
+        return new Response(JSON.stringify([]), { status: 200 })
+      },
+      origin,
+    )
+    expect(src).not.toBeNull()
+    void src!.fetchPools([POOL_A]).catch(() => {})
+    expect(requestedUrl).toBe(`${origin}/koios/preprod/pool_info`)
+  })
+
+  it('maps stale or broken provider responses to one plain message without hiding normal errors', () => {
+    const cfg = { kind: 'koios' as const }
+    const cases: unknown[] = [
+      new Error('Transaction rejected: All inputs are spent. Transaction has probably already been included'),
+      new Error('TxSubmitFail ... Network.Socket.connect: <socket: 11>: does not exist (No such file or directory)'),
+      new Error('Vigil Settings UTxO not found on preprod.'),
+      new Error('no UTxOs are given for the payer addr_test1...; a provider may answer a failed request with an empty list'),
+      '{}',
+      new Error('{}'),
+      new Error('Koios /pool_info failed with HTTP 503: Service Unavailable'),
+      new Error('wrapper', { cause: new Error('All inputs are spent') }),
+    ]
+    for (const c of cases) {
+      expect(formatBrowserProviderError(c, cfg).message).toBe(PROVIDER_TROUBLE_MESSAGE)
+    }
+    const normal = formatBrowserProviderError(new Error('Minimum deposit is 5 ADA.'), cfg)
+    expect(normal.message).toBe('Minimum deposit is 5 ADA.')
   })
 
   it('reports a missing deployment cleanly without crashing', async () => {
@@ -397,6 +502,7 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
       rewards: '0',
       withdrawals: '0',
     })
+    env.api.invalidateCache?.()
     const closedAcc = await env.api.getAccount(session)
     expect(closedAcc).not.toBeNull()
     expect(closedAcc!.status).toBe('closed')
@@ -620,5 +726,70 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
     const session = await wrongNet.api.connect('lace')
     expect(session.network).toBe('mainnet')
     expect(session.network).not.toBe(wrongNet.api.getSetupStatus().network)
+  })
+
+  it('deduplicates concurrent reads, caches for 60s, drops cache on invalidateCache, and bounds hung loads', async () => {
+    const env = await setupFakeChain({})
+    const session = await env.api.connect('lace')
+
+    // Parallel load across all four API calls must fetch settings, block, and group pools once.
+    await Promise.all([
+      env.api.getDelegation(session),
+      env.api.getGroups(),
+      env.api.getAccount(session),
+      env.api.getActivity(session),
+    ])
+    expect(env.counts()).toEqual({ poolFetches: 1, blockFetches: 1, settingsFetches: 1 })
+
+    // Repeating within TTL hits cache with zero extra requests.
+    await env.api.getGroups()
+    await env.api.getAccount(session)
+    expect(env.counts()).toEqual({ poolFetches: 1, blockFetches: 1, settingsFetches: 1 })
+
+    // Explicit invalidation (Retry / provider change) forces a fresh fetch.
+    env.api.invalidateCache?.()
+    await env.api.getGroups()
+    expect(env.counts()).toEqual({ poolFetches: 2, blockFetches: 2, settingsFetches: 2 })
+
+    // A hung provider call ends at loadTimeoutMs rather than loading forever.
+    const hungProvider = Object.assign(Object.create(env.provider), env.provider, {
+      fetchLatestBlock: () => new Promise<never>(() => {}),
+    })
+    const hungApi = createLiveApi({
+      deployment: DEPLOYMENT,
+      getProviderConfig: () => ({ kind: 'koios' }),
+      createProvider: () => hungProvider,
+      storage: makeMemoryStorage(),
+      loadTimeoutMs: 40,
+    })
+    await expect(hungApi.getGroups()).rejects.toThrow(/Could not reach Koios provider/i)
+  })
+
+  it('maps stale-provider submit errors to PROVIDER_TROUBLE_MESSAGE and never flips a confirmed tx back to pending', async () => {
+    const staleSubmit = await setupFakeChain({
+      submitError: new Error(
+        'ConwayMempoolFailure "All inputs are spent. Transaction has probably already been included"',
+      ),
+    })
+    await staleSubmit.api.connect('lace')
+    await expect(staleSubmit.api.open('core', POOL_A)).rejects.toThrow(PROVIDER_TROUBLE_MESSAGE)
+
+    // After confirmation, a stale storage read or lagging provider never returns the tx as pending.
+    const env = await setupFakeChain({})
+    await env.api.connect('lace')
+    const txHash = 'fe'.repeat(32)
+    env.fetcher.addUTxOs([
+      {
+        input: { txHash, outputIndex: 0 },
+        output: { address: env.walletAddress, amount: [{ unit: 'lovelace', quantity: '10000000' }] },
+      },
+    ])
+    env.storage.setItem('vigil.pending.v1', JSON.stringify({ kind: 'deposit', txHash }))
+    await env.api.awaitConfirmation(txHash)
+    // Simulate a stale storage/re-read containing the already-confirmed tx hash.
+    env.storage.setItem('vigil.pending.v1', JSON.stringify({ kind: 'deposit', txHash }))
+    expect(await env.api.getPendingTx()).toBeNull()
+    // Calling awaitConfirmation again returns immediately without polling.
+    await env.api.awaitConfirmation(txHash)
   })
 })

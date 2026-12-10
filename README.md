@@ -184,6 +184,13 @@ dialog (stored only in browser `localStorage`), or copy `frontend/.env.example`
 to `frontend/.env.local` and set `VITE_BLOCKFROST_PROJECT_ID`, `VITE_KOIOS_URL`,
 or `VITE_KOIOS_TOKEN`.
 
+Public Koios (`preprod.koios.rest`, `api.koios.rest`, `preview.koios.rest`)
+currently omits the `Access-Control-Allow-Origin` header on data responses
+(checked 10 Dec 2026), so browsers block direct requests to it. `just frontend`
+proxies `/koios/<network>` through the local Vite server so Koios works out of
+the box; a static deployment needs Blockfrost, a Koios instance that allows the
+origin, or its own proxy.
+
 To explore the interface with sample data and a scenario switcher — without a
 wallet, provider key, or deployment — open `/app?demo` or follow the **Demo**
 link from the landing page.
