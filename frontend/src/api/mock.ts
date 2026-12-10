@@ -197,7 +197,7 @@ interface World {
   hang: boolean
 }
 
-const params = new URLSearchParams(window.location.search)
+const params = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '')
 const scenario = params.get('s') ?? 'disconnected'
 let rejectNext = params.get('reject') === '1'
 
@@ -366,6 +366,16 @@ export const mockApi: VigilApi = {
 
   async buildTx(kind): Promise<BuiltTx> {
     await wait(700)
+    if ((kind === 'withdraw' || kind === 'close') && world.account) {
+      const q = kind === 'withdraw'
+        ? withdrawQuote(world.account, NETWORK_FEE[kind])
+        : closeQuote(world.account, NETWORK_FEE[kind])
+      return {
+        networkFeeLovelace: NETWORK_FEE[kind],
+        vigilFeeLovelace: q.feeLovelace,
+        withdrawnLovelace: world.account.rewardsLovelace,
+      }
+    }
     return { networkFeeLovelace: NETWORK_FEE[kind] }
   },
   open: (groupId, poolId) =>

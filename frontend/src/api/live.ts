@@ -8,7 +8,6 @@ import {
   minCoin,
   type NetworkInput,
   output,
-  serializePoolId,
   serializeRewardAddress,
   type TxWallet,
 } from '@meshsdk/core'
@@ -38,7 +37,6 @@ import {
   type RawMetadataEntry,
   scorePool,
   settingsRefFor,
-  toPoolKeyHash,
   type VigilConfig,
   type VigilProvider,
 } from 'vigil-off-chain'
@@ -52,7 +50,9 @@ import {
   createBrowserMetadataSource,
   createBrowserPoolSource,
   createChainProvider,
+  EPOCH_REWARD_CHANGED_MESSAGE,
   formatBrowserProviderError,
+  isEpochRewardSubmitError,
   koiosBaseUrl,
   type ProviderConfig,
   providerLabel,
@@ -64,6 +64,7 @@ import {
   type Advice,
   type BuiltTx,
   type BuildTxOptions,
+  EPOCH_REWARD_CHANGED,
   type Network,
   type PendingTx,
   type Pool,
@@ -236,12 +237,29 @@ export function mapPoolMetrics(metrics: PoolMetrics, network: Network): Pool {
     pledge: metrics.pledge,
     retiringEpoch: metrics.retiringEpoch ?? undefined,
     ineligibleReason,
+    annualisedReturn: scorePool(metrics),
     history: [...metrics.recent].reverse().map((e) => ({
       epoch: e.epoch,
       blocks: e.blocks,
       activeStake: 0n,
       returnRate: e.delegatorReturn / epochsPerYear,
     })),
+  }
+}
+
+function outsideGroupPool(poolId: string | null): Pool {
+  return {
+    id: poolId ?? '',
+    ticker: poolId ? shortPoolId(poolId) : 'None',
+    name: poolId ?? 'Not delegated',
+    health: 'ineligible',
+    outsideGroup: true,
+    saturation: Number.NaN,
+    margin: Number.NaN,
+    fixedCost: 0n,
+    pledge: 0n,
+    ineligibleReason: poolId ? 'not in this group' : 'not delegated',
+    history: [],
   }
 }
 
@@ -400,12 +418,21 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
   let cachedProvider: VigilProvider | null = null
   let lastMatched: MatchedAccount | null = null
   let lastSession: WalletSession | null = null
+  let preparedTx: { key: string; built: MeshBuiltTx; gen: number } | null = null
+  let buildSeq = 0
   const spentByTx = new Map<string, Set<string>>()
   const confirmedTxs = loadConfirmedTxs(storage)
 
   // Shared in-flight deduplication and short-lived cache for chain reads.
+  // Generation counters prevent an in-flight read started before invalidation from caching stale data.
   const cacheValues = new Map<string, { value: unknown; expiresAt: number }>()
   const inFlight = new Map<string, Promise<unknown>>()
+  let globalCacheGen = 0
+  let acctCacheGen = 0
+
+  function genFor(key: string): number {
+    return key.startsWith('acct:') ? globalCacheGen + acctCacheGen : globalCacheGen
+  }
 
   function cached<T>(key: string, fn: () => Promise<T>): Promise<T> {
     if (cacheTtlMs > 0) {
@@ -414,16 +441,17 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     }
     const existing = inFlight.get(key)
     if (existing) return existing as Promise<T>
-    const promise = fn().then(
+    const startGen = genFor(key)
+    const promise: Promise<T> = fn().then(
       (value) => {
-        inFlight.delete(key)
-        if (cacheTtlMs > 0) {
+        if (inFlight.get(key) === promise) inFlight.delete(key)
+        if (cacheTtlMs > 0 && genFor(key) === startGen) {
           cacheValues.set(key, { value, expiresAt: now() + cacheTtlMs })
         }
         return value
       },
       (err) => {
-        inFlight.delete(key)
+        if (inFlight.get(key) === promise) inFlight.delete(key)
         throw err
       },
     )
@@ -432,12 +460,15 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
   }
 
   function clearCache(): void {
+    globalCacheGen++
     cacheValues.clear()
     inFlight.clear()
     lastMatched = null
+    preparedTx = null
   }
 
   function clearAccountCache(): void {
+    acctCacheGen++
     for (const k of cacheValues.keys()) {
       if (k.startsWith('acct:')) cacheValues.delete(k)
     }
@@ -445,6 +476,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       if (k.startsWith('acct:')) inFlight.delete(k)
     }
     lastMatched = null
+    preparedTx = null
   }
 
   function markConfirmed(txHash: string): void {
@@ -647,6 +679,21 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     return options ?? {}
   }
 
+  function preparedKey(kind: TxKind, opts: BuildTxOptions): string {
+    if (kind === 'open') return `open:${opts.groupId ?? ''}:${opts.poolId ?? ''}`
+    if (kind === 'deposit') return `deposit:${opts.lovelace?.toString() ?? ''}`
+    if (kind === 'reclaim') return `reclaim:${opts.lovelace === 'all' ? 'all' : (opts.lovelace?.toString() ?? '')}`
+    return kind
+  }
+
+  async function takePreparedOrBuild(kind: TxKind, opts: BuildTxOptions): Promise<MeshBuiltTx> {
+    const key = preparedKey(kind, opts)
+    if (preparedTx && preparedTx.key === key && preparedTx.gen === genFor('acct:')) {
+      return preparedTx.built
+    }
+    return buildForKind(kind, opts)
+  }
+
   async function buildForKind(kind: TxKind, opts: BuildTxOptions): Promise<MeshBuiltTx> {
     const { config, provider } = requireReady()
     if (!activeWallet) throw new Error('Connect a wallet first.')
@@ -718,6 +765,12 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     try {
       await built.submit()
     } catch (err) {
+      if ((kind === 'withdraw' || kind === 'close') && isEpochRewardSubmitError(err)) {
+        clearAccountCache()
+        const e = new Error(EPOCH_REWARD_CHANGED_MESSAGE, { cause: err })
+        e.name = EPOCH_REWARD_CHANGED
+        throw e
+      }
       const { config } = requireReady()
       const mapped = formatBrowserProviderError(err, config)
       if (mapped !== err) throw mapped
@@ -740,6 +793,8 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       const mappedDetail = formatBrowserProviderError(detail, config)
       if (mappedDetail.message !== detail) throw mappedDetail
       throw new Error(`Transaction rejected: ${detail}`, { cause: err })
+    } finally {
+      if (preparedTx?.built === built) preparedTx = null
     }
 
     spentByTx.set(
@@ -800,6 +855,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       const name = info?.name ?? walletId
       activeWallet = { id: walletId, name, wallet }
       lastMatched = null
+      preparedTx = null
       storage?.setItem(WALLET_STORAGE_KEY, JSON.stringify({ id: walletId, name }))
       return readWalletSession(walletId, name, wallet)
     },
@@ -928,12 +984,13 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       try {
         return await withDeadline(
           cached(`acct:account:${session.address}`, async () => {
+            const startAcctGen = genFor('acct:')
             const [settings, block] = await Promise.all([
               readSettings(provider, config),
               readLatestBlock(provider),
             ])
             const matched = await findUserAccount(provider, settings, session)
-            lastMatched = matched
+            if (genFor('acct:') === startAcctGen) lastMatched = matched
             if (!matched) return null
 
             const [{ groups, metricsByGroup, poolIndex }, protoParams, metaEntries] = await Promise.all([
@@ -946,31 +1003,10 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
             const groupMetrics = metricsByGroup.get(matched.groupId) ?? []
             const currentPoolId = matched.status.poolId ? canonicalPoolId(matched.status.poolId) : null
 
-            let pool: Pool | undefined = currentPoolId ? poolIndex.get(currentPoolId) : undefined
-            if (!pool && currentPoolId) {
-              const source = getPoolSource(config)
-              if (source) {
-                try {
-                  const [m] = await source.fetchPools([currentPoolId])
-                  if (m) pool = mapPoolMetrics(m, deployment.network)
-                } catch {
-                  // Fall back to minimal placeholder if pool lookup fails.
-                }
-              } else {
-                pool = mapPoolMetrics(syntheticDevnetMetrics(currentPoolId, block.epoch), deployment.network)
-              }
-            }
-            if (!pool) {
-              pool =
-                group.pools[0] ??
-                mapPoolMetrics(
-                  syntheticDevnetMetrics(
-                    currentPoolId ?? serializePoolId('00'.repeat(28)),
-                    block.epoch,
-                  ),
-                  deployment.network,
-                )
-            }
+            // Never invent metrics or substitute another pool when the account's pool is not in its group.
+            const pool: Pool =
+              (currentPoolId ? group.pools.find((p) => p.id === currentPoolId) : undefined) ??
+              outsideGroupPool(currentPoolId)
 
             const minFeeLovelace = minCoin(
               output({
@@ -1096,12 +1132,27 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     async buildTx(kind, options): Promise<BuiltTx> {
       const { config } = requireReady()
       const opts = normalizeBuildOptions(options)
+      const key = preparedKey(kind, opts)
+      const seq = ++buildSeq
+      const gen = genFor('acct:')
+      preparedTx = null
       try {
         const built = await withDeadline(buildForKind(kind, opts), loadTimeoutMs, 'Building transaction')
+        if (seq === buildSeq && gen === genFor('acct:')) {
+          preparedTx = { key, built, gen }
+        }
         const feeOut = built.outputs.find((o) => o.label === 'treasuryFee')
+        const withdrawnLovelace =
+          kind === 'withdraw' || kind === 'close'
+            ? built.parts.reduce(
+                (sum, p) => (p.kind === 'withdrawal' && p.amount !== undefined ? sum + BigInt(p.amount) : sum),
+                0n,
+              )
+            : undefined
         return {
           networkFeeLovelace: built.fee,
           vigilFeeLovelace: feeOut ? feeOut.value.lovelace : 0n,
+          withdrawnLovelace,
         }
       } catch (err) {
         throw formatBrowserProviderError(err, config)
@@ -1109,18 +1160,19 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     },
 
     async open(groupId, poolId) {
-      const built = await buildForKind('open', { groupId, poolId })
+      const built = await takePreparedOrBuild('open', { groupId, poolId })
+      const res = await signAndSubmit('open', built)
       lastMatched = null
-      return signAndSubmit('open', built)
+      return res
     },
 
     async deposit(lovelace) {
-      const built = await buildForKind('deposit', { lovelace })
+      const built = await takePreparedOrBuild('deposit', { lovelace })
       return signAndSubmit('deposit', built, lovelace)
     },
 
     async withdraw() {
-      const built = await buildForKind('withdraw', {})
+      const built = await takePreparedOrBuild('withdraw', {})
       const withdrawn = built.parts.reduce(
         (sum, p) => (p.kind === 'withdrawal' && p.amount !== undefined ? sum + BigInt(p.amount) : sum),
         0n,
@@ -1132,15 +1184,16 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     },
 
     async reclaim(lovelace) {
-      const built = await buildForKind('reclaim', { lovelace })
+      const built = await takePreparedOrBuild('reclaim', { lovelace })
       const shown = lovelace === 'all' ? undefined : lovelace
       return signAndSubmit('reclaim', built, shown)
     },
 
     async close() {
-      const built = await buildForKind('close', {})
+      const built = await takePreparedOrBuild('close', {})
+      const res = await signAndSubmit('close', built)
       lastMatched = null
-      return signAndSubmit('close', built)
+      return res
     },
 
     async awaitConfirmation(txHash) {
@@ -1181,5 +1234,3 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
 }
 
 export const liveApi: VigilApi = createLiveApi()
-
-export { toPoolKeyHash }

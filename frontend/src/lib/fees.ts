@@ -1,15 +1,30 @@
 // Receipt builders backed by vigil-off-chain's fee functions (zero duplicated fee math).
-import { calculateFee, DEFAULT_FEE_BPS, feeOutputLovelace } from 'vigil-off-chain'
+import {
+  calculateFee,
+  DEFAULT_FEE_BPS,
+  DEFAULT_MIN_STAKE_LOVELACE,
+  feeOutputLovelace,
+} from 'vigil-off-chain'
 import type { Account } from '../api/types'
+import {
+  DEPOSIT_LOVELACE,
+  KEEP_IN_WALLET,
+  LOVELACE_PER_ADA,
+  MIN_DEPOSIT,
+  MIN_WALLET_TO_OPEN,
+  MIN_WITHDRAWAL_FEE,
+} from './constants'
 
-export const LOVELACE_PER_ADA = 1_000_000n
+export {
+  DEPOSIT_LOVELACE,
+  KEEP_IN_WALLET,
+  LOVELACE_PER_ADA,
+  MIN_DEPOSIT,
+  MIN_WALLET_TO_OPEN,
+  MIN_WITHDRAWAL_FEE,
+}
 export const FEE_BPS = DEFAULT_FEE_BPS
-export const DEPOSIT_LOVELACE = 2_000_000n
-/** Illustrative fallback minimum for static examples and demo mode; live accounts supply computed `minFeeLovelace`. */
-export const MIN_WITHDRAWAL_FEE = 1_000_000n
-export const MIN_DEPOSIT = 5_000_000n
-export const KEEP_IN_WALLET = 5_000_000n
-export const MIN_WALLET_TO_OPEN = 3_000_000n
+export const MIN_STAKE_LOVELACE = DEFAULT_MIN_STAKE_LOVELACE
 
 export type Sign = '+' | '−'
 export interface QuoteLine {
@@ -79,8 +94,9 @@ export function withdrawQuote(
   account: Account,
   nf: bigint | null,
   builtFee?: bigint,
+  builtRewards?: bigint,
 ): Quote & { feeLovelace: bigint } {
-  const r = account.rewardsLovelace
+  const r = builtRewards ?? account.rewardsLovelace
   const minFee = account.minFeeLovelace
   const fee = builtFee ?? vigilFee(r, account.feeBps, minFee)
   const floor = fee > 0n && calculateFee(r, account.feeBps) < fee
@@ -119,8 +135,9 @@ export function closeQuote(
   account: Account,
   nf: bigint | null,
   builtFee?: bigint,
+  builtRewards?: bigint,
 ): Quote & { feeLovelace: bigint } {
-  const r = account.rewardsLovelace
+  const r = builtRewards ?? account.rewardsLovelace
   const minFee = account.minFeeLovelace
   const fee = builtFee ?? vigilFee(r, account.feeBps, minFee)
   const floor = fee > 0n && calculateFee(r, account.feeBps) < fee

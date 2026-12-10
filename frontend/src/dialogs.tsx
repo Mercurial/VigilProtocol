@@ -10,10 +10,10 @@ import {
   type ProviderConfig,
   saveStoredProvider,
 } from './api/provider'
-import type { Account, Network, PendingTx, Pool, PoolGroup, TxKind, WalletInfo, WalletSession } from './api/types'
-import { isTxRejected } from './api/types'
+import type { Account, BuiltTx, Network, PendingTx, Pool, PoolGroup, TxKind, WalletInfo, WalletSession } from './api/types'
+import { isEpochRewardChanged, isTxRejected } from './api/types'
 import {
-  KEEP_IN_WALLET, LOVELACE_PER_ADA, MIN_DEPOSIT, closeQuote, depositQuote, maxDeposit, openQuote, reclaimQuote,
+  KEEP_IN_WALLET, LOVELACE_PER_ADA, MIN_DEPOSIT, MIN_STAKE_LOVELACE, closeQuote, depositQuote, maxDeposit, openQuote, reclaimQuote,
   wholeAdaText, withdrawQuote,
 } from './lib/fees'
 import type { Quote } from './lib/fees'
@@ -273,27 +273,41 @@ function TxState({ icon, title, children }: { icon: ReactNode; title: string; ch
   )
 }
 
-export function TxDialog({ kind, ctx, forced, confirmed, onSubmitted, onClose, onNext }: {
+export function TxDialog({
+  kind,
+  ctx,
+  liveAccount,
+  forced,
+  confirmed,
+  onSubmitted,
+  onRefreshAccount,
+  onClose,
+  onNext,
+}: {
   kind: TxKind
   ctx: TxCtx
-  /** render one state as a still, for screenshots */
+  /** latest refreshed account while still in review; frozen once signing starts */
+  liveAccount?: Account | null
+  /** render one state as a still, for screenshots (demo mode only) */
   forced?: TxStep | 'rejected'
   /** hashes of transactions the network has confirmed */
   confirmed: ReadonlySet<string>
   onSubmitted: (tx: PendingTx) => void
+  onRefreshAccount?: () => Promise<void> | void
   onClose: () => void
   onNext: (kind: TxKind) => void
 }) {
-  const { session, account } = ctx
+  const { session } = ctx
+  const [lockedAccount, setLockedAccount] = useState<Account | null>(null)
+  const account = lockedAccount ?? liveAccount ?? ctx.account
   const closed = account?.status === 'closed'
   const [signing, setSigning] = useState(forced === 'signing')
   const [tx, setTx] = useState<PendingTx | null>(forced === 'pending' || forced === 'confirmed' ? { kind, txHash: DEMO_HASH } : null)
   const [rejected, setRejected] = useState(forced === 'rejected')
+  const [epochChanged, setEpochChanged] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [buildError, setBuildError] = useState<string | null>(null)
   const [buildRev, setBuildRev] = useState(0)
-  const [nf, setNf] = useState<bigint | null>(null)
-  const [builtFee, setBuiltFee] = useState<bigint | undefined>(undefined)
+  const [buildState, setBuildState] = useState<{ key: string; built?: BuiltTx; error?: string } | null>(null)
   const [text, setText] = useState(() => {
     if (kind === 'reclaim' && account && (closed || forced)) return adaInputValue(account.lovelace)
     if (kind === 'deposit' && forced) return session.lovelace >= 600_000_000n ? '500' : '25'
@@ -315,17 +329,17 @@ export function TxDialog({ kind, ctx, forced, confirmed, onSubmitted, onClose, o
       amountError = 'An address cannot hold less than about 1 ADA. Move everything, or leave at least 1 ADA.'
   }
   const amount = needsAmount && parsed !== null && !amountError ? parsed : null
+  const accountRev = account
+    ? `${account.status}:${account.lovelace}:${account.rewardsLovelace}:${account.currentEpoch}`
+    : ''
+  const reqKey = `${kind}:${amount ?? ''}:${ctx.group?.id ?? ''}:${ctx.startPool?.id ?? ''}:${accountRev}:${buildRev}`
 
-  // Build the transaction to learn the exact network fee (and exact Vigil fee for withdraw/close).
+  // Build the transaction once for review; the exact built tx is what gets signed.
+  // Matching against `reqKey` disables submission the moment inputs or account state change.
   useEffect(() => {
-    if (needsAmount && amount === null) {
-      setBuildError(null)
-      return
-    }
+    if (tx !== null || signing) return
+    if (needsAmount && amount === null) return
     let live = true
-    setNf(null)
-    setBuiltFee(undefined)
-    setBuildError(null)
     const timer = setTimeout(() => {
       const opts =
         kind === 'open'
@@ -336,27 +350,33 @@ export function TxDialog({ kind, ctx, forced, confirmed, onSubmitted, onClose, o
               ? { lovelace: amount }
               : undefined
       void api.buildTx(kind, opts).then(
-        (b) => {
-          if (!live) return
-          setNf(b.networkFeeLovelace)
-          setBuiltFee(b.vigilFeeLovelace)
+        (built) => {
+          if (live) setBuildState({ key: reqKey, built })
         },
         (e) => {
-          if (live) setBuildError(e instanceof Error ? e.message : String(e))
+          if (live) setBuildState({ key: reqKey, error: e instanceof Error ? e.message : String(e) })
         },
       )
     }, needsAmount ? 350 : 0)
     return () => { live = false; clearTimeout(timer) }
-  }, [kind, needsAmount, amount, account, ctx.group?.id, ctx.startPool?.id, buildRev])
+  }, [kind, needsAmount, amount, account, ctx.group?.id, ctx.startPool?.id, reqKey, tx, signing])
+
+  const readyToBuild = !needsAmount || amount !== null
+  const currentBuild = readyToBuild && buildState?.key === reqKey ? buildState : null
+  const built = currentBuild?.built ?? null
+  const buildError = currentBuild?.error ?? null
+  const nf = built?.networkFeeLovelace ?? null
+  const builtFee = built?.vigilFeeLovelace
+  const builtRewards = built?.withdrawnLovelace
 
   let quote: Quote
   if (kind === 'open' || !account) quote = openQuote(nf)
   else if (kind === 'deposit') quote = depositQuote(account, amount, nf)
-  else if (kind === 'withdraw') quote = withdrawQuote(account, nf, builtFee)
+  else if (kind === 'withdraw') quote = withdrawQuote(account, nf, builtFee, builtRewards)
   else if (kind === 'reclaim') quote = reclaimQuote(account, amount, nf)
-  else quote = closeQuote(account, nf, builtFee)
+  else quote = closeQuote(account, nf, builtFee, builtRewards)
 
-  const rewards = account?.rewardsLovelace ?? 0n
+  const rewards = builtRewards ?? account?.rewardsLovelace ?? 0n
   const nothingArrives = kind === 'withdraw' && quote.totalLovelace === 0n
   const ready =
     nf !== null &&
@@ -370,7 +390,9 @@ export function TxDialog({ kind, ctx, forced, confirmed, onSubmitted, onClose, o
 
   const submit = async () => {
     setRejected(false)
+    setEpochChanged(false)
     setError(null)
+    setLockedAccount(account)
     setSigning(true)
     try {
       let res
@@ -386,8 +408,16 @@ export function TxDialog({ kind, ctx, forced, confirmed, onSubmitted, onClose, o
       setTx(sent)
       onSubmitted(sent)
     } catch (e) {
+      setLockedAccount(null)
       if (isTxRejected(e)) setRejected(true)
-      else setError(e instanceof Error ? e.message : String(e))
+      else if (isEpochRewardChanged(e)) {
+        setEpochChanged(true)
+        setError(null)
+        void onRefreshAccount?.()
+        setBuildRev((n) => n + 1)
+      } else {
+        setError(e instanceof Error ? e.message : String(e))
+      }
     } finally {
       setSigning(false)
     }
@@ -424,7 +454,9 @@ export function TxDialog({ kind, ctx, forced, confirmed, onSubmitted, onClose, o
         </p>
         <Permissions compact />
         <Receipt quote={quote} />
-        <p className="dialog-note">Opening moves none of your ADA. You choose how much to deposit in the next step, and you get the {wholeAdaText(openQuote(0n).lines[0].lovelace!)} ADA deposit back when you close.</p>
+        <p className="dialog-note">
+          Opening moves none of your ADA. You choose how much to deposit in the next step (Vigil&apos;s operator moves accounts with at least {wholeAdaText(MIN_STAKE_LOVELACE)} ADA), and you get the {wholeAdaText(openQuote(0n).lines[0].lovelace!)} ADA deposit back when you close.
+        </p>
       </>
     )
   } else if (kind === 'deposit' && account) {
@@ -434,9 +466,12 @@ export function TxDialog({ kind, ctx, forced, confirmed, onSubmitted, onClose, o
           hint={<>In your wallet: <Ada lovelace={session.lovelace} /></>}
           chip="Max" onChip={() => setText(adaInputValue(most))} />
         <Receipt quote={quote} idle={amount === null} />
+        <p className="dialog-note">
+          Vigil&apos;s operator moves accounts with at least {wholeAdaText(MIN_STAKE_LOVELACE)} ADA. Smaller balances still earn with their current pool.
+        </p>
         <div className="dialog-block">
           <h4>Where it goes</h4>
-          <AddressAnatomy address={account.address} compact />
+          <AddressAnatomy address={account.address} network={session.network} compact />
         </div>
         <Notice tone="info" title="Your wallet may not show this ADA">
           Some wallets only list ADA at their own stake key. It is still yours: this page and any explorer show it, and only your wallet can move it.
@@ -567,6 +602,11 @@ export function TxDialog({ kind, ctx, forced, confirmed, onSubmitted, onClose, o
       {step === 'review' && (
         <>
           {rejected && <Notice tone="warn" title="You declined in your wallet">Nothing was sent. You can try again or close this.</Notice>}
+          {epochChanged && (
+            <Notice tone="warn" title="New rewards arrived while you were reviewing. Nothing was sent.">
+              Review the updated amounts below before signing again.
+            </Notice>
+          )}
           {buildError && (
             <Notice tone="bad" title="Could not build transaction"
               action={<Button size="sm" onClick={() => setBuildRev((n) => n + 1)}>Try again</Button>}>

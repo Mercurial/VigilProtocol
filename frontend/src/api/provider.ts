@@ -118,6 +118,16 @@ const PROVIDER_HTTP_TIMEOUT_MS = 15_000
 export const PROVIDER_TROUBLE_MESSAGE =
   'The provider answered with stale or broken data. Nothing was sent. Try again in a few seconds.'
 
+export const EPOCH_REWARD_CHANGED_MESSAGE =
+  'New rewards arrived while you were reviewing. Nothing was sent.'
+
+// Ledger errors when a reward withdrawal or deregistration is submitted after an epoch boundary added rewards.
+const EPOCH_REWARD_PATTERNS: readonly RegExp[] = [
+  /ConwayIncompleteWithdrawals/i,
+  /WithdrawalsNotInRewards/i,
+  /StakeKeyHasNonZeroAccountBalanceDELEG/i,
+]
+
 // Patterns indicating a lagging, broken, or rate-limited provider node rather than a user error.
 const PROVIDER_TROUBLE_PATTERNS: readonly RegExp[] = [
   /^\s*\{\s*\}\s*$/,
@@ -285,6 +295,11 @@ function collectErrorTexts(err: unknown): string[] {
     break
   }
   return texts
+}
+
+/** True when a withdraw or close submit error came from new epoch rewards arriving after the tx was built. */
+export function isEpochRewardSubmitError(err: unknown): boolean {
+  return collectErrorTexts(err).some((t) => EPOCH_REWARD_PATTERNS.some((re) => re.test(t)))
 }
 
 /** Map stale/broken/unreachable provider errors to plain user messages (never exposing URLs or keys). */

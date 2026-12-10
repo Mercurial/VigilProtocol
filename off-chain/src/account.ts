@@ -55,6 +55,9 @@ export const MAX_FEE_BPS = 1_000;
 /** Default protocol reward fee rate in basis points (5%). */
 export const DEFAULT_FEE_BPS = 500;
 
+/** Default minimum controlled stake for the operator to serve an account (100 ADA). */
+export const DEFAULT_MIN_STAKE_LOVELACE = 100_000_000n;
+
 const BPS_DENOMINATOR = 10_000n;
 const HEX_28_BYTES = /^[0-9a-fA-F]{56}$/;
 const UNIT_REDEEMER = { data: mConStr0([]) };

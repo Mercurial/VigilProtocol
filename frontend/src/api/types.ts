@@ -28,6 +28,10 @@ export interface Pool {
   retiringEpoch?: number
   /** reason when ineligible for non-saturation/retirement causes (e.g. pledge not met, no blocks) */
   ineligibleReason?: string
+  /** annualised mean delegator return over recent completed epochs, matching optimizer / CLI */
+  annualisedReturn?: number
+  /** true when the pool is not in the account's group and no pool metrics are shown */
+  outsideGroup?: boolean
   /** oldest first, up to the last completed epoch */
   history: PoolEpoch[]
 }
@@ -109,6 +113,8 @@ export interface BuiltTx {
   networkFeeLovelace: bigint
   /** Exact Vigil fee output lovelace from the built tx (for withdraw / close). */
   vigilFeeLovelace?: bigint
+  /** Exact rewards withdrawn by the built tx (for withdraw / close). */
+  withdrawnLovelace?: bigint
 }
 
 export interface BuildTxOptions {
@@ -136,6 +142,13 @@ export const TX_REJECTED = 'TxRejected'
 /** True when the user declined to sign in the wallet. */
 export function isTxRejected(e: unknown): boolean {
   return e instanceof Error && e.name === TX_REJECTED
+}
+
+export const EPOCH_REWARD_CHANGED = 'EpochRewardChanged'
+
+/** True when a withdraw/close submit failed because new epoch rewards arrived after building. */
+export function isEpochRewardChanged(e: unknown): boolean {
+  return e instanceof Error && e.name === EPOCH_REWARD_CHANGED
 }
 
 export interface VigilApi {
