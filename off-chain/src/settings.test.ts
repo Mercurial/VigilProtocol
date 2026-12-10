@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   configsEqual,
   decodeSettings,
+  launchSettings,
   settingsAddressFor,
   type SettingsDeployment,
   settingsRefFor,
@@ -184,6 +185,15 @@ describe("Vigil Settings off-chain", () => {
       "ffffff";
     const datumCbor = "d8799f" + duplicateGroupsCbor + "d87a80d87a80ff";
     expect(() => decodeSettings(datumCbor)).toThrow(/duplicate group key "core"/);
+  });
+
+  it("refuses to launch Settings with a delay that is not a non-negative integer", async () => {
+    const unused = {} as never;
+    for (const applyDelay of [-1, 1.5, Number.NaN]) {
+      await expect(
+        launchSettings({ provider: unused, wallet: unused, network: "preview", applyDelay }),
+      ).rejects.toThrow(/Invalid applyDelay/);
+    }
   });
 
   it("normalizes pool ids from bech32 and hex", () => {

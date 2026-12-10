@@ -51,7 +51,8 @@ and documented in `spec/vigil.md`:
   every operator pass stops for every user until discovery is updated to read
   incrementally (only what is new since the last pass); `--accounts <file>` does
   not lift the limit because the cool-down reads the same label history. Nobody
-  loses ADA or rewards: existing accounts simply stay on their current pools.
+  loses ADA or rewards already earned: existing accounts stay on their current
+  pools, whatever becomes of those pools.
 - **Rules out:** Discovering accounts that were opened without attaching the
   label `84445` announcement unless supplied explicitly.
 

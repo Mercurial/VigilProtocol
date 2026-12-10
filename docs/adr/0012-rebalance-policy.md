@@ -59,7 +59,10 @@ Deliberately not implemented yet:
 - No per-epoch move budget: enforcing a move budget per account would have to
   trust unauthenticated label `84445` rebalance records, which would let any
   third party freeze a victim's account out of rebalancing for an epoch with one
-  cheap forged metadata transaction.
+  cheap forged metadata transaction. So one drain stays open: an admitted
+  account whose owner keeps delegating it out of its group makes the operator
+  pay for one transaction per pass, at about the same cost to the owner each
+  time. A counter kept by the operator itself would bound it.
 - No account-size-aware saturation check (moving a very large account could push
   the target pool past `maxSaturation`).
 - One transaction per moved account (multi-account batching is the next step).

@@ -90,14 +90,13 @@ test fail_read_settings_wrong_nft() fail {
 test fail_read_settings_non_script_address() fail {
   let current: Data = VigilSettings { config: sample_config() }
   let ref_in = settings_ref(policy, token_name, current)
-  let moved =
-    Input {
-      ..ref_in,
-      output: Output {
-        ..ref_in.output,
-        address: from_verification_key(operator_vkh),
-      },
-    }
+  let moved = Input {
+    ..ref_in,
+    output: Output {
+      ..ref_in.output,
+      address: from_verification_key(operator_vkh),
+    },
+  }
   let tx = Transaction { ..placeholder, reference_inputs: [moved] }
   settings.read(tx, policy, token_name) == sample_config()
 }
@@ -248,12 +247,11 @@ fn cl_launch_tx(out: Output, mint: assets.Assets) -> Transaction {
 }
 
 test success_settings_valid_launch_update_close() {
-  let close_tx =
-    cl_tx(
-      [cl_settings_input(cl_cur(cl_val_a()))],
-      [],
-      from_asset(policy, token_name, -1),
-    )
+  let close_tx = cl_tx(
+    [cl_settings_input(cl_cur(cl_val_a()))],
+    [],
+    from_asset(policy, token_name, -1),
+  )
   and {
     cl_mint(
       Mint { out_ix: 0 },
@@ -278,16 +276,19 @@ test success_settings_valid_launch_update_close() {
 }
 
 test fail_settings_close_without_burn() fail {
-  cl_spend_to(Close, cl_cur(cl_val_a()), cl_out_at(cl_key_address(), cl_cur(cl_val_next())))
+  cl_spend_to(
+    Close,
+    cl_cur(cl_val_a()),
+    cl_out_at(cl_key_address(), cl_cur(cl_val_next())),
+  )
 }
 
 test fail_settings_close_with_positive_mint() fail {
-  let tx =
-    cl_tx(
-      [cl_settings_input(cl_cur(cl_val_a()))],
-      [cl_out_at(cl_key_address(), cl_cur(cl_val_next()))],
-      from_asset(policy, "other", 1),
-    )
+  let tx = cl_tx(
+    [cl_settings_input(cl_cur(cl_val_a()))],
+    [cl_out_at(cl_key_address(), cl_cur(cl_val_next()))],
+    from_asset(policy, "other", 1),
+  )
   cl_spend(Close, cl_cur(cl_val_a()), tx)
 }
 
@@ -316,11 +317,10 @@ test fail_settings_propose_to_other_script() fail {
 }
 
 test fail_settings_propose_detaches_nft() fail {
-  let cont =
-    Output {
-      ..cl_out_at(from_script(policy), cl_proposed()),
-      value: from_lovelace(2_000_000),
-    }
+  let cont = Output {
+    ..cl_out_at(from_script(policy), cl_proposed()),
+    value: from_lovelace(2_000_000),
+  }
   cl_spend(
     Propose { out_ix: 0 },
     cl_cur(cl_val_a()),
@@ -371,4 +371,8 @@ test fail_settings_mint_to_key_address() fail {
       from_asset(policy, token_name, 1),
     ),
   )
+}
+
+test fail_settings_burn_redeemer_cannot_mint() fail {
+  cl_mint(Burn, cl_tx([], [], from_asset(policy, token_name, 1)))
 }

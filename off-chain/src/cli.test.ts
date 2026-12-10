@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { MeshWallet } from "@meshsdk/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { runCli } from "./cli.js";
+import { describeCliError, runCli } from "./cli.js";
 import blockfrostFixture from "./fixtures/blockfrost-pools.json" with { type: "json" };
 import koiosFixture from "./fixtures/koios-pools.json" with { type: "json" };
 
@@ -238,5 +238,13 @@ describe("CLI wiring: pools and unreachable providers", () => {
       process.chdir(origCwd);
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+});
+
+describe("describeCliError", () => {
+  it("gives MeshJS's empty provider error a message and leaves other errors alone", () => {
+    expect(describeCliError("{}")).toMatch(/empty error/);
+    expect(describeCliError(new Error("{}"))).toMatch(/empty error/);
+    expect(describeCliError(new Error("Missing --delay"))).toBe("Missing --delay");
   });
 });

@@ -691,6 +691,21 @@ describe.runIf(hasBundledBlueprint())("runOperatorPass (offline with fakes)", ()
     expect(submit).toHaveBeenCalledTimes(1);
   });
 
+  it("refuses to run without a treasury to admit accounts against", async () => {
+    const env = await setupEnv({});
+    await expect(
+      runOperatorPass({
+        provider: env.provider,
+        wallet: env.operator.wallet,
+        network: "preview",
+        deployment: DEPLOYMENT,
+        poolSource: { fetchPools: vi.fn(async () => []) },
+        accounts: [],
+        admission: { ...ADMISSION, treasury: " " },
+      }),
+    ).rejects.toThrow(/treasury/);
+  });
+
   it("enforces admission: skips other treasury, low fee, and low stake while serving matching accounts", async () => {
     const env = await setupEnv({});
     const otherTreasuryAcc = env.makeAccount("71", "core", { treasury: OTHER_TREASURY });

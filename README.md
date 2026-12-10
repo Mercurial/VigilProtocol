@@ -49,14 +49,15 @@ validator.
   own operator, put a hostile pool (e.g. 100% margin) in every group, and
   redirect future staking rewards until each owner leaves. Already-earned
   rewards and principal stay untouched. An owner cannot stay and opt out (the
-  hostile operator can move them back), but can always leave immediately: run
-  `close`, then `reclaim` to move the ADA off the account address (delegation
-  changes take about two epochs to settle).
+  hostile operator can move them back), but can always leave: run `close`,
+  which also pays out any rewards, then `reclaim` to move the ADA off the
+  account address (delegation changes take about two epochs to settle).
 - **Closing Settings:** the admin can close Settings at once with no delay,
   permanently ending automatic re-delegation for existing accounts with no
   funds lost.
 - **Mainnet and operator limits:** mainnet needs a multisig or script admin and
-  a delay of at least one epoch (`432,000,000` ms, enforced by `settings-init`).
+  a delay of at least one epoch (`432,000,000` ms; the `settings-init` command
+  refuses less on mainnet).
   The operator serves only accounts using its treasury, at least its minimum
   fee (5% default), and at least its stake floor (100 ADA default).
 

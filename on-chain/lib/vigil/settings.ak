@@ -29,20 +29,15 @@ pub fn read(
   settings_policy: PolicyId,
   settings_token_name: AssetName,
 ) -> Config {
-  let settings_input =
-    list.expect_find(
-      tx.reference_inputs,
-      fn(input) {
-        and {
-          input.output.address.payment_credential == Script(settings_policy),
-          has_nft_strict(
-            input.output.value,
-            settings_policy,
-            settings_token_name,
-          ),
-        }
-      },
-    )
+  let settings_input = list.expect_find(
+    tx.reference_inputs,
+    fn(input) {
+      and {
+        input.output.address.payment_credential == Script(settings_policy),
+        has_nft_strict(input.output.value, settings_policy, settings_token_name),
+      }
+    },
+  )
   expect InlineDatum(datum) = settings_input.output.datum
   expect settings_datum: SettingsDatum = datum
   expect wrapped: VigilSettings = settings_datum.current

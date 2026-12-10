@@ -1059,9 +1059,17 @@ const isDirectRun =
   process.argv[1] !== undefined &&
   import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
 
+/** What the CLI prints for a failure. MeshJS turns an internal provider error into the string "{}". */
+export function describeCliError(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  return message === "{}"
+    ? "The provider returned an empty error. Try again in a few seconds."
+    : message;
+}
+
 if (isDirectRun) {
   runCli(process.argv.slice(2)).catch((err) => {
-    console.error(err instanceof Error ? err.message : err);
+    console.error(describeCliError(err));
     process.exit(1);
   });
 }

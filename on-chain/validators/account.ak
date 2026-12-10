@@ -319,31 +319,32 @@ test success_owner_publish_when_paused() {
 
 test success_owner_register_drep_without_settings() {
   let tx = Transaction { ..placeholder, extra_signatories: [owner_vkh] }
-  let cert =
-    certificate.RegisterDelegateRepresentative {
-      delegate_representative: test_account(),
-      deposit: 500_000_000,
-    }
+  let cert = certificate.RegisterDelegateRepresentative {
+    delegate_representative: test_account(),
+    deposit: 500_000_000,
+  }
   run_publish(key_owner(), group_a, cert, tx)
 }
 
 fn settings_ref_raw(datum: Datum) -> Input {
-  let real =
-    mock_settings_ref(settings_policy_id, settings_token, default_config(False))
+  let real = mock_settings_ref(
+    settings_policy_id,
+    settings_token,
+    default_config(False),
+  )
   Input { ..real, output: Output { ..real.output, datum } }
 }
 
 test success_owner_publish_ignores_malformed_settings() {
   let garbage: Data = [1, 2, 3]
-  let tx =
-    Transaction {
-      ..placeholder,
-      extra_signatories: [owner_vkh],
-      reference_inputs: [
-        settings_ref_raw(InlineDatum(garbage)),
-        settings_ref_raw(NoDatum),
-      ],
-    }
+  let tx = Transaction {
+    ..placeholder,
+    extra_signatories: [owner_vkh],
+    reference_inputs: [
+      settings_ref_raw(InlineDatum(garbage)),
+      settings_ref_raw(NoDatum),
+    ],
+  }
   and {
     run_publish(key_owner(), group_a, pool_cert(pool_outside), tx),
     run_publish(
@@ -356,24 +357,25 @@ test success_owner_publish_ignores_malformed_settings() {
 }
 
 test success_owner_paths_ignore_settings_at_non_script_address() {
-  let real =
-    mock_settings_ref(settings_policy_id, settings_token, default_config(False))
-  let moved =
-    Input {
-      ..real,
-      output: Output {
-        ..real.output,
-        address: address.from_verification_key(stranger_vkh),
-      },
-    }
-  let tx =
-    Transaction {
-      ..placeholder,
-      extra_signatories: [owner_vkh],
-      withdrawals: [Pair(test_account(), 100_000_000)],
-      outputs: [fee_output(5_000_000, test_account())],
-      reference_inputs: [moved],
-    }
+  let real = mock_settings_ref(
+    settings_policy_id,
+    settings_token,
+    default_config(False),
+  )
+  let moved = Input {
+    ..real,
+    output: Output {
+      ..real.output,
+      address: address.from_verification_key(stranger_vkh),
+    },
+  }
+  let tx = Transaction {
+    ..placeholder,
+    extra_signatories: [owner_vkh],
+    withdrawals: [Pair(test_account(), 100_000_000)],
+    outputs: [fee_output(5_000_000, test_account())],
+    reference_inputs: [moved],
+  }
   and {
     run_publish(key_owner(), group_a, pool_cert(pool_outside), tx),
     run_withdraw(key_owner(), default_fee_bps, test_account(), tx),
@@ -381,7 +383,10 @@ test success_owner_paths_ignore_settings_at_non_script_address() {
 }
 
 test fail_key_owner_rejected_with_script_withdrawal_same_bytes() fail {
-  let tx = Transaction { ..placeholder, withdrawals: [Pair(Script(owner_vkh), 0)] }
+  let tx = Transaction {
+    ..placeholder,
+    withdrawals: [Pair(Script(owner_vkh), 0)],
+  }
   run_publish(key_owner(), group_a, pool_cert(pool_outside), tx)
 }
 
@@ -402,10 +407,15 @@ test success_script_operator_delegate_in_group() {
 }
 
 test fail_script_operator_rejected_with_key_signature_same_bytes() fail {
-  let cfg = Config { ..default_config(False), operator: Script(operator_script_hash) }
-  let tx =
-    Transaction { ..placeholder, extra_signatories: [operator_script_hash] }
-      |> with_vigil_settings(cfg)
+  let cfg = Config {
+    ..default_config(False),
+    operator: Script(operator_script_hash),
+  }
+  let tx = Transaction {
+    ..placeholder,
+    extra_signatories: [operator_script_hash],
+  }
+    |> with_vigil_settings(cfg)
   run_publish(key_owner(), group_a, pool_cert(pool_a1), tx)
 }
 
@@ -429,22 +439,19 @@ test fail_operator_delegate_unknown_group() fail {
 
 test fail_operator_empty_group_list() fail {
   let cfg = Config { ..default_config(False), groups: [Pair(group_a, [])] }
-  let tx =
-    Transaction { ..placeholder, extra_signatories: [operator_vkh] }
-      |> with_vigil_settings(cfg)
+  let tx = Transaction { ..placeholder, extra_signatories: [operator_vkh] }
+    |> with_vigil_settings(cfg)
   run_publish(key_owner(), group_a, pool_cert(pool_a1), tx)
 }
 
 // Pins current behaviour: `pairs.get_first` reads the first matching group entry.
 test success_operator_duplicate_group_key_uses_first_entry() {
-  let cfg =
-    Config {
-      ..default_config(False),
-      groups: [Pair(group_a, [pool_outside]), Pair(group_a, [pool_a1])],
-    }
-  let tx =
-    Transaction { ..placeholder, extra_signatories: [operator_vkh] }
-      |> with_vigil_settings(cfg)
+  let cfg = Config {
+    ..default_config(False),
+    groups: [Pair(group_a, [pool_outside]), Pair(group_a, [pool_a1])],
+  }
+  let tx = Transaction { ..placeholder, extra_signatories: [operator_vkh] }
+    |> with_vigil_settings(cfg)
   and {
     run_publish(key_owner(), group_a, pool_cert(pool_outside), tx),
     !run_publish(key_owner(), group_a, pool_cert(pool_a1), tx),
@@ -491,7 +498,10 @@ test fail_operator_wrong_settings_token_name() fail {
 
 fn ada_only_ref() -> Input {
   Input {
-    output_reference: OutputReference { transaction_id: mock_tx_id, output_index: 1 },
+    output_reference: OutputReference {
+      transaction_id: mock_tx_id,
+      output_index: 1,
+    },
     output: Output {
       address: address.from_script(settings_policy_id),
       value: assets.from_lovelace(5_000_000),
@@ -502,137 +512,177 @@ fn ada_only_ref() -> Input {
 }
 
 test success_operator_settings_found_after_other_refs() {
-  let tx =
-    Transaction {
-      ..placeholder,
-      extra_signatories: [operator_vkh],
-      reference_inputs: [
-        ada_only_ref(),
-        mock_settings_ref(
-          other_policy_id,
-          settings_token,
-          Config {
-            ..default_config(False),
-            operator: VerificationKey(stranger_vkh),
-          },
-        ),
-        mock_settings_ref(
-          settings_policy_id,
-          settings_token,
-          default_config(False),
-        ),
-      ],
-    }
+  let tx = Transaction {
+    ..placeholder,
+    extra_signatories: [operator_vkh],
+    reference_inputs: [
+      ada_only_ref(),
+      mock_settings_ref(
+        other_policy_id,
+        settings_token,
+        Config {
+          ..default_config(False),
+          operator: VerificationKey(stranger_vkh),
+        },
+      ),
+      mock_settings_ref(
+        settings_policy_id,
+        settings_token,
+        default_config(False),
+      ),
+    ],
+  }
   run_publish(key_owner(), group_a, pool_cert(pool_a1), tx)
 }
 
 test fail_operator_lookalike_settings_before_real() fail {
-  let tx =
-    Transaction {
-      ..placeholder,
-      extra_signatories: [stranger_vkh],
-      reference_inputs: [
-        mock_settings_ref(
-          other_policy_id,
-          settings_token,
-          Config {
-            ..default_config(False),
-            operator: VerificationKey(stranger_vkh),
-          },
-        ),
-        mock_settings_ref(
-          settings_policy_id,
-          settings_token,
-          default_config(False),
-        ),
-      ],
-    }
+  let tx = Transaction {
+    ..placeholder,
+    extra_signatories: [stranger_vkh],
+    reference_inputs: [
+      mock_settings_ref(
+        other_policy_id,
+        settings_token,
+        Config {
+          ..default_config(False),
+          operator: VerificationKey(stranger_vkh),
+        },
+      ),
+      mock_settings_ref(
+        settings_policy_id,
+        settings_token,
+        default_config(False),
+      ),
+    ],
+  }
   run_publish(key_owner(), group_a, pool_cert(pool_a1), tx)
 }
 
 test fail_operator_settings_nft_with_extra_token() fail {
-  let real =
-    mock_settings_ref(settings_policy_id, settings_token, default_config(False))
-  let polluted =
-    Input {
-      ..real,
-      output: Output {
-        ..real.output,
-        value: real.output.value |> assets.add(other_policy_id, "x", 1),
-      },
-    }
-  let tx =
-    Transaction {
-      ..placeholder,
-      extra_signatories: [operator_vkh],
-      reference_inputs: [polluted],
-    }
+  let real = mock_settings_ref(
+    settings_policy_id,
+    settings_token,
+    default_config(False),
+  )
+  let polluted = Input {
+    ..real,
+    output: Output {
+      ..real.output,
+      value: real.output.value |> assets.add(other_policy_id, "x", 1),
+    },
+  }
+  let tx = Transaction {
+    ..placeholder,
+    extra_signatories: [operator_vkh],
+    reference_inputs: [polluted],
+  }
   run_publish(key_owner(), group_a, pool_cert(pool_a1), tx)
 }
 
 test fail_operator_settings_at_non_script_address() fail {
-  let real =
-    mock_settings_ref(settings_policy_id, settings_token, default_config(False))
-  let moved =
-    Input {
-      ..real,
-      output: Output {
-        ..real.output,
-        address: address.from_verification_key(stranger_vkh),
-      },
-    }
-  let tx =
-    Transaction {
-      ..placeholder,
-      extra_signatories: [operator_vkh],
-      reference_inputs: [moved],
-    }
+  let real = mock_settings_ref(
+    settings_policy_id,
+    settings_token,
+    default_config(False),
+  )
+  let moved = Input {
+    ..real,
+    output: Output {
+      ..real.output,
+      address: address.from_verification_key(stranger_vkh),
+    },
+  }
+  let tx = Transaction {
+    ..placeholder,
+    extra_signatories: [operator_vkh],
+    reference_inputs: [moved],
+  }
+  run_publish(key_owner(), group_a, pool_cert(pool_a1), tx)
+}
+
+test fail_operator_settings_at_other_script_address() fail {
+  let real = mock_settings_ref(
+    settings_policy_id,
+    settings_token,
+    default_config(False),
+  )
+  let moved = Input {
+    ..real,
+    output: Output {
+      ..real.output,
+      address: address.from_script(other_policy_id),
+    },
+  }
+  let tx = Transaction {
+    ..placeholder,
+    extra_signatories: [operator_vkh],
+    reference_inputs: [moved],
+  }
+  run_publish(key_owner(), group_a, pool_cert(pool_a1), tx)
+}
+
+test fail_operator_settings_at_key_address_with_policy_bytes() fail {
+  let real = mock_settings_ref(
+    settings_policy_id,
+    settings_token,
+    default_config(False),
+  )
+  let moved = Input {
+    ..real,
+    output: Output {
+      ..real.output,
+      address: address.from_verification_key(settings_policy_id),
+    },
+  }
+  let tx = Transaction {
+    ..placeholder,
+    extra_signatories: [operator_vkh],
+    reference_inputs: [moved],
+  }
   run_publish(key_owner(), group_a, pool_cert(pool_a1), tx)
 }
 
 test fail_operator_malformed_settings_datum() fail {
   let garbage: Data = [1, 2, 3]
-  let tx =
-    Transaction {
-      ..placeholder,
-      extra_signatories: [operator_vkh],
-      reference_inputs: [settings_ref_raw(InlineDatum(garbage))],
-    }
+  let tx = Transaction {
+    ..placeholder,
+    extra_signatories: [operator_vkh],
+    reference_inputs: [settings_ref_raw(InlineDatum(garbage))],
+  }
   run_publish(key_owner(), group_a, pool_cert(pool_a1), tx)
 }
 
 fn pending_ref() -> Input {
   let current: Data = VigilSettings { config: default_config(False) }
-  let next: Data =
-    VigilSettings {
-      config: Config {
-        operator: VerificationKey(stranger_vkh),
-        paused: False,
-        groups: [Pair(group_a, [pool_outside])],
-      },
-    }
+  let next: Data = VigilSettings {
+    config: Config {
+      operator: VerificationKey(stranger_vkh),
+      paused: False,
+      groups: [Pair(group_a, [pool_outside])],
+    },
+  }
   settings_ref_raw(
-    InlineDatum(SettingsDatum { current, next: Some(next), next_apply: Some(0) }),
+    InlineDatum(
+      SettingsDatum { current, next: Some(next), next_apply: Some(0) },
+    ),
   )
 }
 
 test fail_operator_pending_next_settings_not_active() fail {
-  let tx =
-    Transaction {
-      ..placeholder,
-      extra_signatories: [stranger_vkh],
-      reference_inputs: [pending_ref()],
-    }
+  let tx = Transaction {
+    ..placeholder,
+    extra_signatories: [stranger_vkh],
+    reference_inputs: [pending_ref()],
+  }
   run_publish(key_owner(), group_a, pool_cert(pool_outside), tx)
 }
 
 test success_operator_current_settings_active_while_pending() {
-  let tx =
-    Transaction {
-      ..placeholder,
-      extra_signatories: [operator_vkh],
-      reference_inputs: [pending_ref()],
-    }
+  let tx = Transaction {
+    ..placeholder,
+    extra_signatories: [operator_vkh],
+    reference_inputs: [pending_ref()],
+  }
   run_publish(key_owner(), group_a, pool_cert(pool_a1), tx)
 }
 
@@ -768,15 +818,13 @@ test fail_operator_retire_committee() fail {
 test success_operator_delegate_with_large_settings_datum() {
   let pools = list.repeat(pool_outside, 39) |> list.concat([pool_a1])
   let filler = list.repeat(Pair("filler", pools), 9)
-  let big_config =
-    Config {
-      operator: VerificationKey(operator_vkh),
-      paused: False,
-      groups: list.concat(filler, [Pair(group_a, pools)]),
-    }
-  let tx =
-    Transaction { ..placeholder, extra_signatories: [operator_vkh] }
-      |> with_vigil_settings(big_config)
+  let big_config = Config {
+    operator: VerificationKey(operator_vkh),
+    paused: False,
+    groups: list.concat(filler, [Pair(group_a, pools)]),
+  }
+  let tx = Transaction { ..placeholder, extra_signatories: [operator_vkh] }
+    |> with_vigil_settings(big_config)
   run_publish(key_owner(), group_a, pool_cert(pool_a1), tx)
 }
 
@@ -834,14 +882,13 @@ test fail_stranger_withdraw() fail {
 }
 
 test fail_operator_and_stranger_cannot_withdraw() fail {
-  let tx =
-    Transaction {
-      ..placeholder,
-      extra_signatories: [operator_vkh, stranger_vkh],
-      withdrawals: [Pair(test_account(), 1_000_000)],
-      outputs: [fee_output(50_000, test_account())],
-    }
-      |> with_vigil_settings(default_config(False))
+  let tx = Transaction {
+    ..placeholder,
+    extra_signatories: [operator_vkh, stranger_vkh],
+    withdrawals: [Pair(test_account(), 1_000_000)],
+    outputs: [fee_output(50_000, test_account())],
+  }
+    |> with_vigil_settings(default_config(False))
   run_withdraw(key_owner(), default_fee_bps, test_account(), tx)
 }
 
@@ -866,10 +913,7 @@ test success_calculate_fee_large_and_negative_inputs() {
     calculate_fee(1, 1) == 1,
     calculate_fee(19, 500) == 1,
     calculate_fee(45_000_000_000_000_000, 500) == 2_250_000_000_000_000,
-    calculate_fee(
-      45_000_000_000_000_000,
-      99_999_999_999_999_999_999_999,
-    ) == 4_500_000_000_000_000,
+    calculate_fee(45_000_000_000_000_000, 99_999_999_999_999_999_999_999) == 4_500_000_000_000_000,
     calculate_fee(-5, 500) == 0,
     calculate_fee(1_000_000, -1) == 0,
   }
@@ -905,34 +949,31 @@ test fail_withdraw_underpaid_fee() fail {
 }
 
 test fail_withdraw_fee_split_across_two_outputs() fail {
-  let tx =
-    Transaction {
-      ..placeholder,
-      extra_signatories: [owner_vkh],
-      withdrawals: [Pair(test_account(), 1_000_000)],
-      outputs: [
-        fee_output(25_000, test_account()),
-        fee_output(25_000, test_account()),
-      ],
-    }
+  let tx = Transaction {
+    ..placeholder,
+    extra_signatories: [owner_vkh],
+    withdrawals: [Pair(test_account(), 1_000_000)],
+    outputs: [
+      fee_output(25_000, test_account()),
+      fee_output(25_000, test_account()),
+    ],
+  }
   run_withdraw(key_owner(), default_fee_bps, test_account(), tx)
 }
 
 test success_withdraw_fee_output_with_extra_token_and_ref_script() {
   let base = fee_output(50_000, test_account())
-  let extra =
-    Output {
-      ..base,
-      value: base.value |> assets.add(other_policy_id, "junk", 1_000),
-      reference_script: Some(account_hash),
-    }
-  let tx =
-    Transaction {
-      ..placeholder,
-      extra_signatories: [owner_vkh],
-      withdrawals: [Pair(test_account(), 1_000_000)],
-      outputs: [extra],
-    }
+  let extra = Output {
+    ..base,
+    value: base.value |> assets.add(other_policy_id, "junk", 1_000),
+    reference_script: Some(account_hash),
+  }
+  let tx = Transaction {
+    ..placeholder,
+    extra_signatories: [owner_vkh],
+    withdrawals: [Pair(test_account(), 1_000_000)],
+    outputs: [extra],
+  }
   run_withdraw(key_owner(), default_fee_bps, test_account(), tx)
 }
 
@@ -999,16 +1040,15 @@ test fail_withdraw_fee_wrong_account_tag() fail {
 }
 
 test fail_two_key_owner_accounts_cannot_share_fee_output() fail {
-  let tx =
-    Transaction {
-      ..placeholder,
-      extra_signatories: [owner_vkh],
-      withdrawals: [
-        Pair(test_account(), 1_000_000),
-        Pair(other_account(), 1_000_000),
-      ],
-      outputs: [fee_output(100_000, test_account())],
-    }
+  let tx = Transaction {
+    ..placeholder,
+    extra_signatories: [owner_vkh],
+    withdrawals: [
+      Pair(test_account(), 1_000_000),
+      Pair(other_account(), 1_000_000),
+    ],
+    outputs: [fee_output(100_000, test_account())],
+  }
   run_withdraw(key_owner(), default_fee_bps, other_account(), tx)
 }
 
@@ -1041,23 +1081,21 @@ test success_withdraw_zero_without_fee_output() {
 }
 
 test success_withdraw_zero_fee_bps_without_fee_output() {
-  let tx =
-    Transaction {
-      ..placeholder,
-      extra_signatories: [owner_vkh],
-      withdrawals: [Pair(test_account(), 1_000_000_000_000)],
-    }
+  let tx = Transaction {
+    ..placeholder,
+    extra_signatories: [owner_vkh],
+    withdrawals: [Pair(test_account(), 1_000_000_000_000)],
+  }
   run_withdraw(key_owner(), 0, test_account(), tx)
 }
 
 // Pins current behaviour: negative fee_bps clamps to zero and needs no fee output.
 test success_withdraw_negative_fee_bps_without_fee_output() {
-  let tx =
-    Transaction {
-      ..placeholder,
-      extra_signatories: [owner_vkh],
-      withdrawals: [Pair(test_account(), 1_000_000_000_000)],
-    }
+  let tx = Transaction {
+    ..placeholder,
+    extra_signatories: [owner_vkh],
+    withdrawals: [Pair(test_account(), 1_000_000_000_000)],
+  }
   run_withdraw(key_owner(), -500, test_account(), tx)
 }
 
@@ -1101,13 +1139,12 @@ test fail_script_owner_rejected_with_key_signature_same_bytes() fail {
 
 test success_script_owner_publish_and_withdraw_ignore_malformed_settings() {
   let garbage: Data = [1, 2, 3]
-  let tx =
-    Transaction {
-      ..placeholder,
-      withdrawals: [Pair(script_owner(), 0), Pair(test_account(), 1_000_000)],
-      outputs: [fee_output(50_000, test_account())],
-      reference_inputs: [settings_ref_raw(InlineDatum(garbage))],
-    }
+  let tx = Transaction {
+    ..placeholder,
+    withdrawals: [Pair(script_owner(), 0), Pair(test_account(), 1_000_000)],
+    outputs: [fee_output(50_000, test_account())],
+    reference_inputs: [settings_ref_raw(InlineDatum(garbage))],
+  }
   and {
     run_publish(
       script_owner(),
@@ -1235,20 +1272,18 @@ test fail_other_purpose() fail {
 }
 
 test fail_voting_purpose_even_with_owner_and_operator() fail {
-  let tx =
-    Transaction {
-      ..placeholder,
-      extra_signatories: [owner_vkh, operator_vkh],
-    }
-      |> with_vigil_settings(default_config(False))
-  let ctx =
-    ScriptContext {
-      transaction: tx,
-      redeemer: Void,
-      info: script_context.Voting(
-        governance.DelegateRepresentative(test_account()),
-      ),
-    }
+  let tx = Transaction {
+    ..placeholder,
+    extra_signatories: [owner_vkh, operator_vkh],
+  }
+    |> with_vigil_settings(default_config(False))
+  let ctx = ScriptContext {
+    transaction: tx,
+    redeemer: Void,
+    info: script_context.Voting(
+      governance.DelegateRepresentative(test_account()),
+    ),
+  }
   account.else(
     key_owner(),
     settings_policy_id,
