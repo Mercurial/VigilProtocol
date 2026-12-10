@@ -985,13 +985,15 @@ export function formatRewardTxError(
   txHash?: string,
 ): Error {
   const text = errorChainText(err);
-  if (stage === "submit" && EPOCH_REWARD_ERROR_PATTERNS.some((p) => text.includes(p))) {
+  const rule = EPOCH_REWARD_ERROR_PATTERNS.find((p) => text.includes(p));
+  if (stage === "submit" && rule !== undefined) {
     const what =
       command === "withdraw"
         ? "Withdrawal was rejected because the account's reward balance changed"
         : "Close was rejected because new staking rewards arrived";
     return new Error(
-      `${what} (likely across an epoch boundary) between building and submitting. ` +
+      `${what} (likely across an epoch boundary) between building and submitting ` +
+        `(ledger rule ${rule}). ` +
         `Nothing was sent; running \`${command}\` again is safe.`,
       { cause: err },
     );

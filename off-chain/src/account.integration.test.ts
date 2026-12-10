@@ -664,6 +664,8 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
             txHash = await submit(withdrawBuilt);
           } catch (err) {
             if (!isRetryableRewardSubmitError(err)) throw err;
+            // Kept for the step's timeout error, so a rejection that never stops is named.
+            ctx.last = `last submit rejected: ${errorChainText(err).slice(0, 300)}`;
             console.log(
               `[withdraw retry] submit rejected at ep=${buildTip?.epoch}:${buildTip?.epochSlot} (${errorChainText(err).slice(0, 140)})`,
             );
@@ -762,6 +764,8 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
           afterWithdraw.tip.epoch === confirmedBuildTip.epoch
         ) {
           expect(afterWithdraw.status.withdrawableRewards).toBe(0n);
+        } else {
+          console.log("[withdraw] a new epoch paid rewards before the zero-balance check; skipped");
         }
 
         // Wait for owner change output to settle before measuring close refund delta.
@@ -945,6 +949,8 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
             closeTx = await submit(closeBuilt);
           } catch (err) {
             if (!isRetryableRewardSubmitError(err)) throw err;
+            // Kept for the step's timeout error, so a rejection that never stops is named.
+            ctx.last = `last submit rejected: ${errorChainText(err).slice(0, 300)}`;
             console.log(
               `[close retry] submit rejected at ep=${buildTip?.epoch}:${buildTip?.epochSlot} (${errorChainText(err).slice(0, 140)})`,
             );

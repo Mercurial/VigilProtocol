@@ -248,6 +248,11 @@ describe("CLI wiring: pools and unreachable providers", () => {
     );
     expect(withdrawSubmit.message).toContain("reward balance changed");
     expect(withdrawSubmit.message).toContain("running `withdraw` again is safe");
+    expect(withdrawSubmit.message).toContain("ledger rule ConwayIncompleteWithdrawals");
+    expect(
+      formatRewardTxError("withdraw", "submit", new Error("WithdrawalsNotInRewards (fromList [])"))
+        .message,
+    ).toContain("ledger rule WithdrawalsNotInRewards");
 
     const closeSubmit = formatRewardTxError(
       "close",
@@ -279,6 +284,9 @@ describe("CLI wiring: pools and unreachable providers", () => {
     // Unrelated errors pass through unchanged.
     const unrelated = new Error("Insufficient funds");
     expect(formatRewardTxError("withdraw", "submit", unrelated)).toBe(unrelated);
+    // A confirmation failure that is not a timeout is not explained away either.
+    const refused = new Error("connect ECONNREFUSED");
+    expect(formatRewardTxError("close", "confirm", refused, "def456")).toBe(refused);
   });
 });
 
