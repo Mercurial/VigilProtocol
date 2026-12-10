@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { MeshWallet } from "@meshsdk/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { describeCliError, runCli } from "./cli.js";
+import { describeCliError, formatRewardTxError, runCli } from "./cli.js";
 import blockfrostFixture from "./fixtures/blockfrost-pools.json" with { type: "json" };
 import koiosFixture from "./fixtures/koios-pools.json" with { type: "json" };
 
@@ -238,6 +238,47 @@ describe("CLI wiring: pools and unreachable providers", () => {
       process.chdir(origCwd);
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it("explains epoch-boundary reward rejections and timeouts for `withdraw` and `close`", () => {
+    const withdrawSubmit = formatRewardTxError(
+      "withdraw",
+      "submit",
+      new Error('Transaction rejected: ConwayIncompleteWithdrawals {supplied: 1, expected: 2}'),
+    );
+    expect(withdrawSubmit.message).toContain("reward balance changed");
+    expect(withdrawSubmit.message).toContain("running `withdraw` again is safe");
+
+    const closeSubmit = formatRewardTxError(
+      "close",
+      "submit",
+      new Error("Transaction rejected: StakeKeyHasNonZeroAccountBalanceDELEG (Coin 84867387)"),
+    );
+    expect(closeSubmit.message).toContain("new staking rewards arrived");
+    expect(closeSubmit.message).toContain("running `close` again is safe");
+
+    const withdrawTimeout = formatRewardTxError(
+      "withdraw",
+      "confirm",
+      new Error("tx abc123: timed out after 180000ms (lastError=404)"),
+      "abc123",
+    );
+    expect(withdrawTimeout.message).toContain("abc123");
+    expect(withdrawTimeout.message).toContain("epoch boundary");
+    expect(withdrawTimeout.message).toContain("running `withdraw` again is safe");
+
+    const closeTimeout = formatRewardTxError(
+      "close",
+      "confirm",
+      new Error("tx def456: timed out after 180000ms (lastError=404)"),
+      "def456",
+    );
+    expect(closeTimeout.message).toContain("def456");
+    expect(closeTimeout.message).toContain("running `close` again is safe");
+
+    // Unrelated errors pass through unchanged.
+    const unrelated = new Error("Insufficient funds");
+    expect(formatRewardTxError("withdraw", "submit", unrelated)).toBe(unrelated);
   });
 });
 

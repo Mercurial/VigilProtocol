@@ -31,6 +31,7 @@ import {
   pollUntil,
   resolveNetwork,
   signAndSubmit,
+  wait,
   waitForTx,
   waitUntil,
   type WaitOptions,
@@ -83,11 +84,11 @@ const STEP_TIMEOUTS = {
   unpauseSettings: 75_000,
   resumedRebalance: 35_000,
   waitForRewards: 300_000,
-  withdrawWithFee: 35_000,
+  withdrawWithFee: 75_000,
   registerSecondPool: 45_000,
   addSecondPoolSettings: 75_000,
   operatorMovePass: 60_000,
-  closeAccount: 35_000,
+  closeAccount: 75_000,
   reclaimDeposit: 45_000,
 } as const;
 
@@ -257,6 +258,70 @@ async function addressLovelace(provider: YaciProvider, address: string): Promise
   }, 0n);
 }
 
+type DevnetTip = { epoch: number; epochSlot: number; height: number };
+
+async function readDevnetTip(provider: YaciProvider): Promise<DevnetTip | null> {
+  try {
+    const b = (await provider.get("blocks/latest")) as {
+      epoch?: number;
+      epoch_slot?: number;
+      height?: number;
+    };
+    if (typeof b?.epoch === "number" && typeof b?.height === "number") {
+      return { epoch: b.epoch, epochSlot: b.epoch_slot ?? -1, height: b.height };
+    }
+  } catch {
+    // best-effort diagnostic
+  }
+  return null;
+}
+
+function errorChainText(err: unknown): string {
+  const parts: string[] = [];
+  let cur: unknown = err;
+  for (let i = 0; i < 4 && cur !== undefined && cur !== null; i++) {
+    if (typeof cur === "string") {
+      parts.push(cur);
+      break;
+    }
+    if (cur instanceof Error) {
+      parts.push(cur.message);
+      cur = cur.cause;
+    } else {
+      parts.push(String(cur));
+      break;
+    }
+  }
+  return parts.join(" ");
+}
+
+function isRetryableRewardSubmitError(err: unknown): boolean {
+  const text = errorChainText(err);
+  return (
+    text.includes("ConwayIncompleteWithdrawals") ||
+    text.includes("WithdrawalsNotInRewards") ||
+    text.includes("StakeKeyHasNonZeroAccountBalanceDELEG") ||
+    text.includes("BadInputsUTxO") ||
+    text.includes("StakeKeyNotRegisteredDELEG")
+  );
+}
+
+async function isTxIndexedForAddress(
+  provider: YaciProvider,
+  txHash: string,
+  address: string,
+): Promise<boolean> {
+  try {
+    const [txUtxos, addrUtxos] = await Promise.all([
+      provider.fetchUTxOs(txHash),
+      provider.fetchAddressUTxOs(address),
+    ]);
+    return txUtxos.length > 0 && addrUtxos.some((u) => u.input.txHash === txHash);
+  } catch {
+    return false;
+  }
+}
+
 async function discoverDevnetPool(provider: YaciProvider): Promise<{
   poolHash: string;
   poolBech32: string;
@@ -392,7 +457,7 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
       });
 
       const depositLovelace = 10_000_000_000n;
-      await step("2b. deposit", STEP_TIMEOUTS.deposit, async () => {
+      const depositTip = await step("2b. deposit", STEP_TIMEOUTS.deposit, async () => {
         const depositTx = await submit(await account.deposit(depositLovelace));
         await waitForTx(provider, depositTx, owner.address, ...stepWait());
 
@@ -401,6 +466,7 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
           (s) => s.controlledStake >= depositLovelace,
         );
         expect(funded.controlledStake).toBeGreaterThanOrEqual(depositLovelace);
+        return readDevnetTip(provider);
       });
 
       const operatorAdmission = {
@@ -515,46 +581,159 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
       });
 
       // 7. Wait for staking rewards to arrive (~4 one-minute epochs on devnet).
-      await step(
-        "7. wait for staking rewards",
-        STEP_TIMEOUTS.waitForRewards,
-        () =>
-          poll(
-            () => account.status(),
-            (s) => s.withdrawableRewards > 0n,
+      //    Wait on `blocks/latest` until the reward epoch arrives before calling
+      //    `account.status()` (Yaci Store's N2C local-state query can error or
+      //    stall across intermediate epoch boundaries where rewards are still 0).
+      await step("7. wait for staking rewards", STEP_TIMEOUTS.waitForRewards, async () => {
+        if (depositTip !== null) {
+          const targetEpoch = depositTip.epoch + 4;
+          await poll(
+            () => readDevnetTip(provider),
+            (t) => t !== null && t.epoch >= targetEpoch,
             5_000,
-          ),
-      );
+          );
+        }
+        await poll(
+          () => account.status(),
+          (s) => s.withdrawableRewards > 0n,
+          2_000,
+        );
+      });
 
       // 8. Owner withdraws with fee; treasury receives exact tagged fee output,
       //    and withdrawable rewards drop to zero.
+      //    Rebuilds and resubmits if an epoch boundary invalidates the tx (or
+      //    if blocks advance without including it), while recognising when an
+      //    earlier submission already landed on chain and the indexer is lagging.
       await step("8. withdraw with fee", STEP_TIMEOUTS.withdrawWithFee, async () => {
-        const withdrawBuilt = await poll(() => account.withdraw());
-        const withdrawnAmount = withdrawBuilt.parts.reduce(
-          (sum, p) => (p.kind === "withdrawal" && p.amount !== undefined ? sum + BigInt(p.amount) : sum),
-          0n,
-        );
-        expect(withdrawnAmount).toBeGreaterThan(0n);
+        const ctx = requireStep("withdraw");
+        type Attempt = {
+          txHash: string;
+          built: BuiltTx;
+          withdrawnAmount: bigint;
+          expectedFeePaid: bigint;
+          buildTip: DevnetTip | null;
+        };
+        const submitted: Attempt[] = [];
+        let confirmed: Attempt | null = null;
+        let landedOnNode = false;
+        const protoParams = await poll(() => provider.fetchProtocolParameters());
 
-        const expectedFee = calculateFee(withdrawnAmount, DEFAULT_FEE_BPS);
-        expect(expectedFee).toBeGreaterThan(0n);
-        const protoParams = await provider.fetchProtocolParameters();
-        const minFeeUtxo = minCoin(
-          output({
-            address: treasury.address,
-            value: { lovelace: expectedFee },
-            datum: {
-              type: "inline",
-              data: credentialToData({ kind: "script", hash: account.scriptHash }),
-            },
-          }),
-          protoParams,
-        );
-        const expectedFeePaid = feeOutputLovelace(withdrawnAmount, DEFAULT_FEE_BPS, minFeeUtxo);
+        const findIndexed = async (): Promise<Attempt | null> => {
+          for (const a of submitted) {
+            if (await isTxIndexedForAddress(provider, a.txHash, treasury.address)) return a;
+          }
+          return null;
+        };
 
-        const withdrawTx = await submit(withdrawBuilt);
-        await waitForTx(provider, withdrawTx, treasury.address, ...stepWait());
+        while (confirmed === null) {
+          if (ctx.signal.aborted) throw abortError(ctx.signal, `${ctx.name}: step ended`);
+          const buildTip = await readDevnetTip(provider);
+          const withdrawBuilt = await poll(() => account.withdraw());
+          const withdrawnAmount = withdrawBuilt.parts.reduce(
+            (sum, p) =>
+              p.kind === "withdrawal" && p.amount !== undefined ? sum + BigInt(p.amount) : sum,
+            0n,
+          );
+          if (withdrawnAmount === 0n) {
+            // Only possible on a retry after a prior submission already landed on node.
+            if (submitted.length > 0) {
+              confirmed = (await poll(findIndexed, (a) => a !== null))!;
+              break;
+            }
+            throw new Error("Expected positive withdrawable rewards before withdrawing");
+          }
 
+          const expectedFee = calculateFee(withdrawnAmount, DEFAULT_FEE_BPS);
+          expect(expectedFee).toBeGreaterThan(0n);
+          const minFeeUtxo = minCoin(
+            output({
+              address: treasury.address,
+              value: { lovelace: expectedFee },
+              datum: {
+                type: "inline",
+                data: credentialToData({ kind: "script", hash: account.scriptHash }),
+              },
+            }),
+            protoParams,
+          );
+          const expectedFeePaid = feeOutputLovelace(withdrawnAmount, DEFAULT_FEE_BPS, minFeeUtxo);
+
+          let txHash: string;
+          try {
+            txHash = await submit(withdrawBuilt);
+          } catch (err) {
+            if (!isRetryableRewardSubmitError(err)) throw err;
+            console.log(
+              `[withdraw retry] submit rejected at ep=${buildTip?.epoch}:${buildTip?.epochSlot} (${errorChainText(err).slice(0, 140)})`,
+            );
+            const found = await findIndexed();
+            if (found) {
+              confirmed = found;
+              break;
+            }
+            await wait(1_500, ctx.signal);
+            continue;
+          }
+
+          const attempt: Attempt = {
+            txHash,
+            built: withdrawBuilt,
+            withdrawnAmount,
+            expectedFeePaid,
+            buildTip,
+          };
+          submitted.push(attempt);
+
+          // Wait in 12s windows so we distinguish indexer lag from an evicted/dropped tx.
+          while (confirmed === null) {
+            const [remaining, waitOpts] = stepWait();
+            const windowMs = Math.min(12_000, remaining);
+            try {
+              await waitForTx(provider, txHash, treasury.address, windowMs, waitOpts);
+              confirmed = attempt;
+              break;
+            } catch (err) {
+              if (ctx.signal.aborted) throw err;
+              const found = await findIndexed();
+              if (found) {
+                confirmed = found;
+                break;
+              }
+              const nowTip = await readDevnetTip(provider);
+              const nowStatus = await poll(() => account.status());
+              ctx.last =
+                `tx=${txHash.slice(0, 12)} build=${buildTip?.epoch}:${buildTip?.epochSlot}@h${buildTip?.height} ` +
+                `now=${nowTip?.epoch}:${nowTip?.epochSlot}@h${nowTip?.height} rewards=${nowStatus.withdrawableRewards}`;
+
+              // Prior tx already landed on cardano-node; indexer is catching up — keep waiting.
+              // Remember `landedOnNode` so a later epoch boundary crediting fresh rewards never
+              // tricks us into rebuilding a withdrawal that already spent the owner's inputs.
+              if (nowStatus.withdrawableRewards === 0n) landedOnNode = true;
+              if (landedOnNode) {
+                ctx.last =
+                  `tx=${txHash.slice(0, 12)} landed on node but Yaci Store indexer stuck at ` +
+                  `${nowTip?.epoch}:${nowTip?.epochSlot}@h${nowTip?.height} (rewards=${nowStatus.withdrawableRewards})`;
+                console.log(`[withdraw wait] ${ctx.last}`);
+                continue;
+              }
+
+              // Epoch boundary changed reward balance, or 5+ blocks passed without mining tx:
+              // rebuild and resubmit.
+              const rewardChanged = nowStatus.withdrawableRewards !== withdrawnAmount;
+              const blocksMoved =
+                buildTip !== null && nowTip !== null && nowTip.height >= buildTip.height + 5;
+              if (rewardChanged || blocksMoved) {
+                console.log(`[withdraw retry] ${ctx.last} (rebuilding)`);
+                break;
+              }
+              // Indexer tip has not moved yet — keep waiting for it to catch up.
+              console.log(`[withdraw wait] ${ctx.last} (indexer tip unchanged)`);
+            }
+          }
+        }
+
+        const { txHash: withdrawTx, expectedFeePaid, buildTip: confirmedBuildTip } = confirmed;
         const treasuryUtxos = await provider.fetchAddressUTxOs(treasury.address);
         const feeUtxo = treasuryUtxos.find((u) => u.input.txHash === withdrawTx);
         expect(feeUtxo, "treasury must receive a fee UTxO").toBeDefined();
@@ -571,11 +750,19 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
         expect(feeUtxo!.output.plutusData).toBe(expectedDatumHex);
 
         const afterWithdraw = await poll(
-          () => account.status(),
-          (s) => s.withdrawableRewards === 0n,
+          async () => ({ status: await account.status(), tip: await readDevnetTip(provider) }),
+          ({ status, tip }) =>
+            status.withdrawableRewards === 0n ||
+            (confirmedBuildTip !== null && tip !== null && tip.epoch > confirmedBuildTip.epoch),
           1_000,
         );
-        expect(afterWithdraw.withdrawableRewards).toBe(0n);
+        if (
+          confirmedBuildTip === null ||
+          afterWithdraw.tip === null ||
+          afterWithdraw.tip.epoch === confirmedBuildTip.epoch
+        ) {
+          expect(afterWithdraw.status.withdrawableRewards).toBe(0n);
+        }
 
         // Wait for owner change output to settle before measuring close refund delta.
         await waitForTx(provider, withdrawTx, owner.address, ...stepWait());
@@ -711,24 +898,123 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
       });
 
       // 9. Owner closes the account and receives the 2 ADA stake deposit refund.
+      //    Close also withdraws any rewards present, so it uses the same
+      //    epoch-boundary rebuild/resubmit logic as step 8.
       await step("9. close account", STEP_TIMEOUTS.closeAccount, async () => {
+        const ctx = requireStep("close");
         const ownerBeforeClose = await addressLovelace(provider, owner.address);
-        const closeBuilt = await poll(() => account.close());
 
-        // Account for any extra rewards if an epoch boundary ticked right before close.
-        const closeWithdrawn = closeBuilt.parts.reduce((sum, p) => {
-          if (p.kind === "withdrawal" && p.amount !== undefined) return sum + BigInt(p.amount);
-          return sum;
-        }, 0n);
-        const closeFeeUtxo = closeBuilt.outputs.find((o) => o.label === "treasuryFee");
-        const closeFeePaid = closeFeeUtxo ? closeFeeUtxo.value.lovelace : 0n;
+        type CloseAttempt = {
+          txHash: string;
+          built: BuiltTx;
+          withdrawn: bigint;
+          feePaid: bigint;
+          buildTip: DevnetTip | null;
+        };
+        const submitted: CloseAttempt[] = [];
+        let confirmed: CloseAttempt | null = null;
+        let landedOnNode = false;
 
-        const closeTx = await submit(closeBuilt);
-        await waitForTx(provider, closeTx, owner.address, ...stepWait());
+        const findIndexed = async (): Promise<CloseAttempt | null> => {
+          for (const a of submitted) {
+            if (await isTxIndexedForAddress(provider, a.txHash, owner.address)) return a;
+          }
+          return null;
+        };
+
+        while (confirmed === null) {
+          if (ctx.signal.aborted) throw abortError(ctx.signal, `${ctx.name}: step ended`);
+          const buildTip = await readDevnetTip(provider);
+          const preStatus = await poll(() => account.status());
+          if (!preStatus.active && submitted.length > 0) {
+            confirmed = (await poll(findIndexed, (a) => a !== null))!;
+            break;
+          }
+
+          const closeBuilt = await poll(() => account.close());
+          // Account for any extra rewards if an epoch boundary ticked right before close.
+          const closeWithdrawn = closeBuilt.parts.reduce((sum, p) => {
+            if (p.kind === "withdrawal" && p.amount !== undefined) return sum + BigInt(p.amount);
+            return sum;
+          }, 0n);
+          const closeFeeUtxo = closeBuilt.outputs.find((o) => o.label === "treasuryFee");
+          const closeFeePaid = closeFeeUtxo ? closeFeeUtxo.value.lovelace : 0n;
+
+          let closeTx: string;
+          try {
+            closeTx = await submit(closeBuilt);
+          } catch (err) {
+            if (!isRetryableRewardSubmitError(err)) throw err;
+            console.log(
+              `[close retry] submit rejected at ep=${buildTip?.epoch}:${buildTip?.epochSlot} (${errorChainText(err).slice(0, 140)})`,
+            );
+            const found = await findIndexed();
+            if (found) {
+              confirmed = found;
+              break;
+            }
+            await wait(1_500, ctx.signal);
+            continue;
+          }
+
+          const attempt: CloseAttempt = {
+            txHash: closeTx,
+            built: closeBuilt,
+            withdrawn: closeWithdrawn,
+            feePaid: closeFeePaid,
+            buildTip,
+          };
+          submitted.push(attempt);
+
+          while (confirmed === null) {
+            const [remaining, waitOpts] = stepWait();
+            const windowMs = Math.min(12_000, remaining);
+            try {
+              await waitForTx(provider, closeTx, owner.address, windowMs, waitOpts);
+              confirmed = attempt;
+              break;
+            } catch (err) {
+              if (ctx.signal.aborted) throw err;
+              const found = await findIndexed();
+              if (found) {
+                confirmed = found;
+                break;
+              }
+              const nowTip = await readDevnetTip(provider);
+              const nowStatus = await poll(() => account.status());
+              ctx.last =
+                `tx=${closeTx.slice(0, 12)} build=${buildTip?.epoch}:${buildTip?.epochSlot}@h${buildTip?.height} ` +
+                `now=${nowTip?.epoch}:${nowTip?.epochSlot}@h${nowTip?.height} active=${nowStatus.active} rewards=${nowStatus.withdrawableRewards}`;
+
+              // Deregistration already landed on node; indexer is catching up.
+              if (!nowStatus.active) landedOnNode = true;
+              if (landedOnNode) {
+                ctx.last =
+                  `tx=${closeTx.slice(0, 12)} landed on node but Yaci Store indexer stuck at ` +
+                  `${nowTip?.epoch}:${nowTip?.epochSlot}@h${nowTip?.height}`;
+                console.log(`[close wait] ${ctx.last}`);
+                continue;
+              }
+
+              const rewardChanged = nowStatus.withdrawableRewards !== closeWithdrawn;
+              const blocksMoved =
+                buildTip !== null && nowTip !== null && nowTip.height >= buildTip.height + 5;
+              if (rewardChanged || blocksMoved) {
+                console.log(`[close retry] ${ctx.last} (rebuilding)`);
+                break;
+              }
+              console.log(`[close wait] ${ctx.last} (indexer tip unchanged)`);
+            }
+          }
+        }
 
         const ownerAfterClose = await addressLovelace(provider, owner.address);
         const depositRefund =
-          ownerAfterClose - ownerBeforeClose + closeBuilt.fee + closeFeePaid - closeWithdrawn;
+          ownerAfterClose -
+          ownerBeforeClose +
+          confirmed.built.fee +
+          confirmed.feePaid -
+          confirmed.withdrawn;
         expect(depositRefund).toBe(2_000_000n);
 
         const closed = await poll(

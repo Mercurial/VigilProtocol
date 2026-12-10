@@ -949,6 +949,69 @@ async function runOperator(args: string[], signal?: AbortSignal): Promise<void> 
   }
 }
 
+const EPOCH_REWARD_ERROR_PATTERNS = [
+  "ConwayIncompleteWithdrawals",
+  "WithdrawalsNotInRewards",
+  "StakeKeyHasNonZeroAccountBalanceDELEG",
+];
+
+function errorChainText(err: unknown): string {
+  const parts: string[] = [];
+  let cur: unknown = err;
+  for (let i = 0; i < 4 && cur !== undefined && cur !== null; i++) {
+    if (typeof cur === "string") {
+      parts.push(cur);
+      break;
+    }
+    if (cur instanceof Error) {
+      parts.push(cur.message);
+      cur = cur.cause;
+    } else {
+      parts.push(String(cur));
+      break;
+    }
+  }
+  return parts.join(" ");
+}
+
+/**
+ * Explain epoch-boundary reward-change rejections or confirmation timeouts for
+ * `withdraw` / `close`, telling the user that running the command again is safe.
+ */
+export function formatRewardTxError(
+  command: "withdraw" | "close",
+  stage: "submit" | "confirm",
+  err: unknown,
+  txHash?: string,
+): Error {
+  const text = errorChainText(err);
+  if (stage === "submit" && EPOCH_REWARD_ERROR_PATTERNS.some((p) => text.includes(p))) {
+    const what =
+      command === "withdraw"
+        ? "Withdrawal was rejected because the account's reward balance changed"
+        : "Close was rejected because new staking rewards arrived";
+    return new Error(
+      `${what} (likely across an epoch boundary) between building and submitting. ` +
+        `Nothing was sent; running \`${command}\` again is safe.`,
+      { cause: err },
+    );
+  }
+  if (stage === "confirm" && text.includes("timed out")) {
+    const label = command === "withdraw" ? "Withdrawal" : "Close";
+    const checkHint =
+      command === "withdraw"
+        ? "if rewards are still non-zero"
+        : "if the account is still active";
+    return new Error(
+      `${label} tx ${txHash ?? ""} did not confirm in time. ` +
+        "If an epoch boundary passed while it was in the mempool, new rewards invalidated " +
+        `the transaction and it was dropped; check \`status\` — ${checkHint}, running \`${command}\` again is safe.`,
+      { cause: err },
+    );
+  }
+  return err instanceof Error ? err : new Error(String(err));
+}
+
 async function withdraw(args: string[]): Promise<void> {
   const flags = parseArgs(args, {
     usage: USAGE.withdraw,
@@ -976,8 +1039,17 @@ async function withdraw(args: string[]): Promise<void> {
   const feeOut = built.outputs.find((o) => o.label === "treasuryFee");
   const feePaid = feeOut ? feeOut.value.lovelace : 0n;
 
-  const txHash = await signAndSubmit(built);
-  await waitForTx(provider, txHash, address);
+  let txHash: string;
+  try {
+    txHash = await signAndSubmit(built);
+  } catch (err) {
+    throw formatRewardTxError("withdraw", "submit", err);
+  }
+  try {
+    await waitForTx(provider, txHash, address);
+  } catch (err) {
+    throw formatRewardTxError("withdraw", "confirm", err, txHash);
+  }
 
   console.log(`Withdrew ${withdrawn} lovelace for ${account.rewardAddress}.`);
   if (feePaid > calculatedFee) {
@@ -997,8 +1069,17 @@ async function closeAccount(args: string[]): Promise<void> {
   const { account, wallet, provider } = await createAccountFromEnv({ env, params });
   const address = await wallet.getChangeAddress();
 
-  const txHash = await signAndSubmit(await account.close());
-  await waitForTx(provider, txHash, address);
+  let txHash: string;
+  try {
+    txHash = await signAndSubmit(await account.close());
+  } catch (err) {
+    throw formatRewardTxError("close", "submit", err);
+  }
+  try {
+    await waitForTx(provider, txHash, address);
+  } catch (err) {
+    throw formatRewardTxError("close", "confirm", err, txHash);
+  }
   console.log(`Closed account ${account.rewardAddress}.`);
   console.log(`  tx: ${txHash}`);
   console.log("Your ADA is still at the account address; run `reclaim` to move it to your wallet.");
