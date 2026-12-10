@@ -1,11 +1,11 @@
 // Library entry point. Re-exports the framework-agnostic core so the package
 // can be imported from a backend or a frontend:
 //
-//   import { GiftCardContract, ProtocolSettings } from "cardano-devx-defi-off-chain";
+//   import { Account, ProtocolSettings, decideRebalance } from "cardano-devx-defi-off-chain";
 //
-// Node-only helpers (reading the blueprint from disk, building a wallet from
-// environment variables, persisting the Settings deployment) live behind the
-// "cardano-devx-defi-off-chain/node" subpath so they never reach a browser
-// bundle.
-export * from "./contract.js";
+// Node-only helpers (env loading, wallet setup, deployment persistence) live
+// behind the "cardano-devx-defi-off-chain/node" subpath so they never reach a
+// browser bundle.
+export * from "./account.js";
+export * from "./optimizer.js";
 export * from "./settings.js";

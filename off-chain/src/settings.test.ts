@@ -1,15 +1,18 @@
-import { mConStr0, serializeData } from "@meshsdk/core";
+import { mConStr0, serializeData, serializePoolId } from "@meshsdk/core";
 import { settingsDatumToData } from "@contracts-library/meshjs";
 import { describe, expect, it } from "vitest";
 
 import {
+  configsEqual,
   decodeSettings,
-  protocolSettingsData,
+  settingsAddressFor,
   type SettingsDeployment,
   settingsRefFor,
+  toPoolKeyHash,
+  type VigilConfig,
+  vigilSettingsData,
 } from "./settings.js";
 
-// Offline: Settings script derivation and datum encoding are pure.
 const DEPLOYMENT: SettingsDeployment = {
   seedUtxo: {
     txHash: "0000000000000000000000000000000000000000000000000000000000000000",
@@ -19,12 +22,32 @@ const DEPLOYMENT: SettingsDeployment = {
   applyDelay: 0,
 };
 
-describe("ProtocolSettings off-chain", () => {
+const OP_KEY = "22".repeat(28);
+const OP_SCRIPT = "66".repeat(28);
+const POOL_A = "aa".repeat(28);
+const POOL_B = "bb".repeat(28);
+const POOL_C = "cc".repeat(28);
+
+// Pinned CBOR hex for VigilSettings { config: Config { operator: VerificationKey(OP_KEY),
+// paused: False, groups: [Pair("core", [POOL_A])] } }, matching `sample_config()` in
+// on-chain/lib/vigil/settings.test.ak and the live devnet encoding.
+const PINNED_VIGIL_SETTINGS_CBOR =
+  "d8799fd8799fd8799f581c" +
+  OP_KEY +
+  "ffd87980a144636f72659f581c" +
+  POOL_A +
+  "ffffff";
+
+const PINNED_SETTINGS_DATUM_CBOR =
+  "d8799f" + PINNED_VIGIL_SETTINGS_CBOR + "d87a80d87a80ff";
+
+describe("Vigil Settings off-chain", () => {
   it("derives the settings NFT and address from a deployment", () => {
     const ref = settingsRefFor(DEPLOYMENT, 0);
     expect(ref.policyId).toMatch(/^[0-9a-f]{56}$/);
     expect(ref.tokenName).toBe("73657474696e6773"); // "settings"
     expect(ref.address.startsWith("addr_test")).toBe(true);
+    expect(settingsAddressFor(ref.policyId, 0)).toBe(ref.address);
   });
 
   it("binds the instance to its seed UTxO", () => {
@@ -34,38 +57,122 @@ describe("ProtocolSettings off-chain", () => {
     );
   });
 
-  it.each([true, false])("round-trips pause_protocol = %s through the datum", (paused) => {
-    const cbor = serializeData(
-      settingsDatumToData({
-        current: protocolSettingsData(paused),
-        next: protocolSettingsData(!paused),
-        nextApply: 1_700_000_000_000,
-      }),
-      "Mesh",
-    );
-    expect(decodeSettings(cbor).state).toEqual({
-      paused,
-      pending: { paused: !paused, applyAfter: 1_700_000_000_000 },
-    });
-  });
+  it("pins VigilSettings and SettingsDatum encoding to fixed CBOR hex", () => {
+    const config: VigilConfig = {
+      operator: { kind: "key", hash: OP_KEY },
+      paused: false,
+      groups: { core: [POOL_A] },
+    };
+    const encodedValue = serializeData(vigilSettingsData(config), "Mesh");
+    expect(encodedValue).toBe(PINNED_VIGIL_SETTINGS_CBOR);
 
-  it("decodes a datum with no pending proposal", () => {
-    const cbor = serializeData(
+    const encodedDatum = serializeData(
       settingsDatumToData({
-        current: protocolSettingsData(false),
+        current: vigilSettingsData(config),
         next: null,
         nextApply: null,
       }),
       "Mesh",
     );
-    expect(decodeSettings(cbor).state).toEqual({ paused: false, pending: null });
+    expect(encodedDatum).toBe(PINNED_SETTINGS_DATUM_CBOR);
+    expect(decodeSettings(PINNED_SETTINGS_DATUM_CBOR).state).toEqual({
+      config,
+      pending: null,
+    });
   });
 
-  it("rejects a value that is not a ProtocolSettings record", () => {
+  it("encodes VigilSettings with Constr 0 wrapper matching settings_typed", () => {
+    const config: VigilConfig = {
+      operator: { kind: "key", hash: OP_KEY },
+      paused: false,
+      groups: { core: [POOL_A] },
+    };
+    const encoded = vigilSettingsData(config) as { alternative: number; fields: unknown[] };
+    expect(encoded.alternative).toBe(0);
+    expect(encoded.fields).toHaveLength(1);
+    const inner = encoded.fields[0] as { alternative: number; fields: unknown[] };
+    expect(inner.alternative).toBe(0);
+    expect(inner.fields).toHaveLength(3);
+  });
+
+  it("round-trips VigilConfig with key/script operator, groups, and pending proposal", () => {
+    const current: VigilConfig = {
+      operator: { kind: "key", hash: OP_KEY },
+      paused: false,
+      groups: {
+        core: [serializePoolId(POOL_A), POOL_B.toUpperCase()],
+        eco: [POOL_C],
+      },
+    };
+    const next: VigilConfig = {
+      operator: { kind: "script", hash: OP_SCRIPT },
+      paused: true,
+      groups: {},
+    };
     const cbor = serializeData(
+      settingsDatumToData({
+        current: vigilSettingsData(current),
+        next: vigilSettingsData(next),
+        nextApply: 1_700_000_000_000,
+      }),
+      "Mesh",
+    );
+    const decoded = decodeSettings(cbor);
+    expect(decoded.state).toEqual({
+      config: {
+        operator: { kind: "key", hash: OP_KEY },
+        paused: false,
+        groups: { core: [POOL_A, POOL_B], eco: [POOL_C] },
+      },
+      pending: {
+        config: next,
+        applyAfter: 1_700_000_000_000,
+      },
+    });
+    expect(configsEqual(current, decoded.state.config)).toBe(true);
+    expect(configsEqual(current, next)).toBe(false);
+  });
+
+  it("decodes a datum with no pending proposal", () => {
+    const config: VigilConfig = {
+      operator: { kind: "key", hash: OP_KEY },
+      paused: false,
+      groups: { core: [POOL_A] },
+    };
+    const cbor = serializeData(
+      settingsDatumToData({
+        current: vigilSettingsData(config),
+        next: null,
+        nextApply: null,
+      }),
+      "Mesh",
+    );
+    expect(decodeSettings(cbor).state).toEqual({ config, pending: null });
+  });
+
+  it("rejects malformed or unwrapped Settings values", () => {
+    const bad = serializeData(
       settingsDatumToData({ current: mConStr0([5]), next: null, nextApply: null }),
       "Mesh",
     );
-    expect(() => decodeSettings(cbor)).toThrow(/not a ProtocolSettings record/);
+    expect(() => decodeSettings(bad)).toThrow(/VigilSettings/);
+
+    // Bare Config (3 fields directly under Constr 0, missing VigilSettings wrapper)
+    const unwrapped = serializeData(
+      settingsDatumToData({
+        current: mConStr0([mConStr0([OP_KEY]), mConStr0([]), new Map()]),
+        next: null,
+        nextApply: null,
+      }),
+      "Mesh",
+    );
+    expect(() => decodeSettings(unwrapped)).toThrow(/VigilSettings/);
+  });
+
+  it("normalizes pool ids from bech32 and hex", () => {
+    const bech32 = serializePoolId(POOL_A);
+    expect(toPoolKeyHash(bech32)).toBe(POOL_A);
+    expect(toPoolKeyHash(POOL_A.toUpperCase())).toBe(POOL_A);
+    expect(() => toPoolKeyHash("not-a-pool")).toThrow(/Invalid stake pool id/);
   });
 });

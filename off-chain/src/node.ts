@@ -3,20 +3,21 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { config as loadDotenv } from "dotenv";
 import {
   BlockfrostProvider,
+  type BuiltTx,
   customNetwork,
   MeshWallet,
   type NetworkInput,
   YaciProvider,
 } from "@meshsdk/core";
 
-import { GiftCardContract } from "./contract.js";
+import { Account, type AccountParams } from "./account.js";
 import { chainTime, ProtocolSettings, type SettingsDeployment } from "./settings.js";
 
 // Node-only helpers: reading configuration from the environment, persisting the
-// Settings deployment, and wiring up a provider + wallet. Importing this in a
-// browser bundle would pull in `node:fs` (via dotenv); frontends import the
-// package root ("." → ./contract + ./settings), which already carries the
-// bundled blueprint, and build their own BrowserWallet.
+// Settings deployment and account params, and wiring up a provider + wallet.
+// Importing this in a browser bundle would pull in `node:fs` (via dotenv);
+// frontends import the package root ("." → ./account + ./settings + ./optimizer),
+// which already carries the bundled blueprint, and build their own BrowserWallet.
 
 const NETWORK_IDS = { preview: 0, preprod: 0, mainnet: 1 } as const;
 export type Network = keyof typeof NETWORK_IDS;
@@ -40,7 +41,7 @@ export type ProviderConfig =
   | { kind: "yaci"; url: string; adminUrl?: string }
   | { kind: "blockfrost"; url: string };
 
-export type GiftCardEnv = {
+export type VigilEnv = {
   network: Network;
   networkId: 0 | 1;
   provider: ProviderConfig;
@@ -48,7 +49,7 @@ export type GiftCardEnv = {
 };
 
 export type EnvResult =
-  | { ok: true; env: GiftCardEnv }
+  | { ok: true; env: VigilEnv }
   | { ok: false; missing: string[] };
 
 /**
@@ -126,7 +127,7 @@ export function createProvider(config: ProviderConfig): ChainProvider {
  * the latest block's time and slot.
  */
 export async function resolveNetwork(
-  env: GiftCardEnv,
+  env: VigilEnv,
   provider: ChainProvider,
 ): Promise<NetworkInput> {
   if (env.provider.kind !== "yaci") return env.network;
@@ -164,6 +165,9 @@ export async function resolveNetwork(
  */
 export const DEPLOYMENT_FILE = "settings.json";
 
+/** Where the CLI persists the current account's public parameters. */
+export const ACCOUNT_FILE = "account.json";
+
 export function loadDeployment(path = DEPLOYMENT_FILE): SettingsDeployment | null {
   if (!existsSync(path)) return null;
   return JSON.parse(readFileSync(path, "utf-8")) as SettingsDeployment;
@@ -176,11 +180,23 @@ export function saveDeployment(
   writeFileSync(path, `${JSON.stringify(deployment, null, 2)}\n`);
 }
 
+export function loadAccountParams(path = ACCOUNT_FILE): AccountParams | null {
+  if (!existsSync(path)) return null;
+  return JSON.parse(readFileSync(path, "utf-8")) as AccountParams;
+}
+
+export function saveAccountParams(
+  params: AccountParams,
+  path = ACCOUNT_FILE,
+): void {
+  writeFileSync(path, `${JSON.stringify(params, null, 2)}\n`);
+}
+
 /**
  * Wire up a provider (Yaci devnet or Demeter, per the environment) and a
  * mnemonic-backed MeshWallet. The wallet is initialized and ready to use.
  */
-export async function createWalletFromEnv(env: GiftCardEnv): Promise<{
+export async function createWalletFromEnv(env: VigilEnv): Promise<{
   wallet: MeshWallet;
   provider: ChainProvider;
 }> {
@@ -200,32 +216,70 @@ export async function createWalletFromEnv(env: GiftCardEnv): Promise<{
 }
 
 /**
- * Wire up the provider, the wallet, the Settings instance in `deployment`, and
- * a GiftCardContract gated by it. Backend convenience; a frontend constructs
- * ProtocolSettings / GiftCardContract directly with its own wallet.
+ * Wire up the provider, the wallet, and the Settings instance in `deployment`.
+ * Backend convenience; a frontend constructs ProtocolSettings directly with
+ * its own wallet.
  */
-export async function createGiftCardContractFromEnv(options: {
-  env: GiftCardEnv;
+export async function createSettingsFromEnv(options: {
+  env: VigilEnv;
   deployment: SettingsDeployment;
 }): Promise<{
-  contract: GiftCardContract;
   settings: ProtocolSettings;
   wallet: MeshWallet;
   provider: ChainProvider;
+  network: NetworkInput;
 }> {
   const { env, deployment } = options;
   const { wallet, provider } = await createWalletFromEnv(env);
   const network = await resolveNetwork(env, provider);
-
   const settings = new ProtocolSettings({ provider, wallet, network, deployment });
-  const contract = new GiftCardContract({
-    provider,
-    network,
-    wallet,
-    settings: settings.ref,
-  });
+  return { settings, wallet, provider, network };
+}
 
-  return { contract, settings, wallet, provider };
+/**
+ * Wire up the provider, wallet, network, and a Vigil `Account`. Pass an
+ * existing `{ wallet, provider, network }` to reuse an active connection.
+ */
+export async function createAccountFromEnv(options: {
+  env: VigilEnv;
+  params: AccountParams;
+  wallet?: MeshWallet;
+  provider?: ChainProvider;
+  network?: NetworkInput;
+}): Promise<{
+  account: Account;
+  wallet: MeshWallet;
+  provider: ChainProvider;
+  network: NetworkInput;
+}> {
+  const conn =
+    options.wallet && options.provider
+      ? { wallet: options.wallet, provider: options.provider }
+      : await createWalletFromEnv(options.env);
+  const network = options.network ?? (await resolveNetwork(options.env, conn.provider));
+  const account = new Account({
+    params: options.params,
+    provider: conn.provider,
+    network,
+    wallet: conn.wallet,
+  });
+  return { account, wallet: conn.wallet, provider: conn.provider, network };
+}
+
+/** Sign with the payer and submit; surface any underlying ledger rejection reason. */
+export async function signAndSubmit(built: BuiltTx): Promise<string> {
+  await built.sign();
+  try {
+    await built.submit();
+  } catch (err) {
+    const cause = err instanceof Error ? err.cause : undefined;
+    if (cause !== undefined) {
+      const detail = cause instanceof Error ? cause.message : String(cause);
+      throw new Error(`Transaction rejected: ${detail}`, { cause: err });
+    }
+    throw err;
+  }
+  return built.txHash;
 }
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));

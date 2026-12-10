@@ -3,12 +3,18 @@ import {
   type Data,
   deserializeAddress,
   deserializeDatum,
+  deserializePoolId,
+  hexToString,
   type IFetcher,
+  type ISubmitter,
   mConStr0,
   mConStr1,
   networkConfig,
   type NetworkInput,
   resolveScriptHash,
+  scriptAddress,
+  serializeAddressObj,
+  stringToHex,
   toMeshUtxo,
   TxBuilder,
   type TxWallet,
@@ -16,6 +22,8 @@ import {
 } from "@meshsdk/core";
 import {
   applyParts,
+  type Credential,
+  credentialToData,
   launchParts,
   proposalTiming,
   proposeParts,
@@ -26,43 +34,34 @@ import {
   settingsTypedScript,
 } from "@contracts-library/meshjs";
 
-import { findSettingsUtxo, type GiftCardProvider, type SettingsRef } from "./contract.js";
-
-// Version note: @contracts-library/meshjs (package.json) ships the Settings
-// validator that the on-chain code reads through contracts-library-aiken
-// (../on-chain/aiken.toml). Bump the two together.
-//
-// The protocol's Settings instance, driven through @contracts-library/meshjs
-// (beta). It holds one value, `{ pause_protocol: Bool }`, that the gift card's
-// `redeem` validator reads. Changing it takes two transactions: `propose` writes
-// the new value as pending, and `apply` makes it current once `applyDelay` ms
-// have passed since the proposal's validity window closed. The library gives
-// each transaction as Mesh `TxBuilder` parts; this module builds them, the same
-// way ./contract.ts builds the gift-card transactions.
-//
-// Like ./contract.ts, this module has no Node-only dependencies.
+// Vigil's Settings instance, driven through @contracts-library/meshjs (beta).
+// Stores `VigilSettings { config: Config { operator, paused, groups } }` in the
+// contracts-library `settings_typed` UTxO. No Node-only imports.
 
 /**
- * How long a propose transaction stays valid. It must outlast block production
- * (about 20 s on public networks) plus submission; apply waits for it to end.
+ * How long a propose transaction stays valid. Must outlast block production
+ * plus submission; apply waits for this window (plus applyDelay) to close.
  */
-export const PROPOSE_TTL_MS = 180_000;
+export const PROPOSE_TTL_MS = 60_000;
 
 /**
- * The chain's "now": the latest block's time (POSIX ms). Validity ranges built
- * from it never start ahead of the slot the node checks them against, as the
- * local clock can while the next block is pending.
+ * Lovelace locked in the Settings UTxO at launch. Sized above the 1.5 ADA
+ * library default so `propose` (which stores both current and next configs in
+ * one inline datum) stays above the ledger min-UTxO requirement.
  */
-export async function chainTime(fetcher: IFetcher): Promise<number> {
-  const block = await fetcher.get("blocks/latest");
-  return Number(block.time) * 1000;
-}
+export const DEFAULT_SETTINGS_LOVELACE = 5_000_000n;
 
-/**
- * Everything needed to re-derive a Settings instance: its one-shot seed UTxO,
- * the key that may propose and apply changes, and the apply delay. Persist it
- * (see `saveDeployment` in ./node.ts); gift cards are bound to it.
- */
+/** Chain provider that can both read state and submit transactions. */
+export type VigilProvider = IFetcher & ISubmitter;
+
+/** Identifying NFT and script address of a launched Settings instance. */
+export type SettingsRef = {
+  policyId: string;
+  tokenName: string;
+  address: string;
+};
+
+/** Everything needed to re-derive a Settings instance (persist in settings.json). */
 export type SettingsDeployment = {
   seedUtxo: { txHash: string; outputIndex: number };
   /** Payment key hash allowed to propose and apply changes. */
@@ -71,11 +70,87 @@ export type SettingsDeployment = {
   applyDelay: number;
 };
 
-/** The current value and any pending proposal. */
-export type SettingsState = {
+/** Vigil protocol configuration stored inside `VigilSettings { config }`. */
+export type VigilConfig = {
+  operator: Credential;
   paused: boolean;
-  pending: { paused: boolean; applyAfter: number } | null;
+  /** Group id (UTF-8 string) -> stake pool key hashes (56 hex chars or bech32 pool1...). */
+  groups: Record<string, string[]>;
 };
+
+/** The current Vigil config and any pending proposal. */
+export type SettingsState = {
+  config: VigilConfig;
+  pending: { config: VigilConfig; applyAfter: number } | null;
+};
+
+const HEX_28_BYTES = /^[0-9a-fA-F]{56}$/;
+
+/** Normalize a stake pool id (bech32 `pool1...` or 56-char hex hash) to lowercase hex hash. */
+export function toPoolKeyHash(poolId: string): string {
+  const trimmed = poolId.trim();
+  if (HEX_28_BYTES.test(trimmed)) return trimmed.toLowerCase();
+  if (trimmed.startsWith("pool1")) {
+    const hash = deserializePoolId(trimmed).toLowerCase();
+    if (HEX_28_BYTES.test(hash)) return hash;
+  }
+  throw new Error(`Invalid stake pool id: "${poolId}"`);
+}
+
+function normalizeCredential(cred: Credential): Credential {
+  const hash = cred.hash.trim().toLowerCase();
+  if (!HEX_28_BYTES.test(hash)) {
+    throw new Error(`Invalid credential hash: "${cred.hash}"`);
+  }
+  return { kind: cred.kind, hash };
+}
+
+/** Return a canonical copy of `config` with lowercase hashes and hex pool ids. */
+export function normalizeConfig(config: VigilConfig): VigilConfig {
+  const groups: Record<string, string[]> = {};
+  for (const [groupId, pools] of Object.entries(config.groups)) {
+    groups[groupId] = pools.map(toPoolKeyHash);
+  }
+  return {
+    operator: normalizeCredential(config.operator),
+    paused: config.paused,
+    groups,
+  };
+}
+
+/** Structural equality on normalized Vigil configs. */
+export function configsEqual(a: VigilConfig, b: VigilConfig): boolean {
+  const na = normalizeConfig(a);
+  const nb = normalizeConfig(b);
+  if (
+    na.paused !== nb.paused ||
+    na.operator.kind !== nb.operator.kind ||
+    na.operator.hash !== nb.operator.hash
+  ) {
+    return false;
+  }
+  const keysA = Object.keys(na.groups);
+  const keysB = Object.keys(nb.groups);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    const pa = na.groups[key];
+    const pb = nb.groups[key];
+    if (!pa || !pb || pa.length !== pb.length) return false;
+    for (let i = 0; i < pa.length; i++) {
+      if (pa[i] !== pb[i]) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * The chain's "now": the latest block's time (POSIX ms). Validity ranges built
+ * from it never start ahead of the slot the node checks them against.
+ */
+export async function chainTime(fetcher: IFetcher): Promise<number> {
+  const block = await fetcher.get("blocks/latest");
+  return Number(block.time) * 1000;
+}
 
 /** The contracts-library parameters of a deployment. */
 export function settingsParams(deployment: SettingsDeployment): SettingsParams {
@@ -89,15 +164,17 @@ export function settingsParams(deployment: SettingsDeployment): SettingsParams {
   };
 }
 
-/**
- * The parameterised settings script. The typed variant only accepts values
- * shaped `Constr(0, [_])`, which `ProtocolSettings` is.
- */
+/** The parameterised `settings_typed` script (accepts `Constr(0, [_])`). */
 export function settingsScriptFor(deployment: SettingsDeployment) {
   return settingsTypedScript(settingsParams(deployment));
 }
 
-/** The settings NFT and address the gift card's `redeem` validator reads. */
+/** Enterprise script address of a Settings policy id on `networkId`. */
+export function settingsAddressFor(policyId: string, networkId: 0 | 1): string {
+  return serializeAddressObj(scriptAddress(policyId), networkId);
+}
+
+/** The settings NFT and address derived from a deployment. */
 export function settingsRefFor(
   deployment: SettingsDeployment,
   networkId: number,
@@ -110,35 +187,103 @@ export function settingsRefFor(
   };
 }
 
+/** Locate the Settings UTxO holding the NFT, or undefined if not on chain. */
+export async function findSettingsUtxo(
+  fetcher: IFetcher,
+  settings: SettingsRef,
+): Promise<UTxO | undefined> {
+  const utxos = await fetcher.fetchAddressUTxOs(
+    settings.address,
+    settings.policyId + settings.tokenName,
+  );
+  return utxos.find((u) => u.output.plutusData !== undefined);
+}
+
 /**
- * `ProtocolSettings { pause_protocol }` as Plutus data: `Constr 0 [Bool]`,
- * where `False` is `Constr 0 []` and `True` is `Constr 1 []`.
+ * Encode `VigilSettings { config: Config { operator, paused, groups } }` as
+ * Plutus Data: `Constr 0 [Constr 0 [operator, paused, Map<group, List<pool>>]]`.
  */
-export function protocolSettingsData(paused: boolean): Data {
-  return mConStr0([paused ? mConStr1([]) : mConStr0([])]);
+export function vigilSettingsData(config: VigilConfig): Data {
+  const norm = normalizeConfig(config);
+  const groupsMap = new Map<Data, Data>();
+  for (const [groupId, pools] of Object.entries(norm.groups)) {
+    groupsMap.set(stringToHex(groupId), pools);
+  }
+  return mConStr0([
+    mConStr0([
+      credentialToData(norm.operator),
+      norm.paused ? mConStr1([]) : mConStr0([]),
+      groupsMap,
+    ]),
+  ]);
 }
 
 type PlutusJson = {
   constructor?: number | bigint;
   fields?: PlutusJson[];
   int?: number | bigint;
+  bytes?: string;
+  list?: PlutusJson[];
+  map?: Array<{ k: PlutusJson; v: PlutusJson }>;
 };
 
-/**
- * A Plutus constructor index, or null for any other value. Every JS object
- * inherits a `constructor` property, so check its type, not its presence.
- */
 function constrIndex(value: PlutusJson | undefined): number | null {
   const index = value?.constructor;
   return typeof index === "number" || typeof index === "bigint" ? Number(index) : null;
 }
 
-function decodePaused(value: PlutusJson | undefined): boolean {
-  const flag = constrIndex(value?.fields?.[0]);
-  if (constrIndex(value) !== 0 || (flag !== 0 && flag !== 1)) {
-    throw new Error("Settings value is not a ProtocolSettings record");
+function decodeCredential(value: PlutusJson | undefined): Credential {
+  const tag = constrIndex(value);
+  const hash = value?.fields?.[0]?.bytes;
+  if ((tag !== 0 && tag !== 1) || typeof hash !== "string" || !HEX_28_BYTES.test(hash)) {
+    throw new Error("Settings value has invalid operator Credential");
   }
-  return flag === 1;
+  return { kind: tag === 0 ? "key" : "script", hash: hash.toLowerCase() };
+}
+
+function decodeBool(value: PlutusJson | undefined): boolean {
+  const tag = constrIndex(value);
+  if ((tag !== 0 && tag !== 1) || (value?.fields?.length ?? 0) !== 0) {
+    throw new Error("Settings value has invalid paused Bool");
+  }
+  return tag === 1;
+}
+
+function decodeGroups(value: PlutusJson | undefined): Record<string, string[]> {
+  if (!Array.isArray(value?.map)) {
+    throw new Error("Settings value has invalid groups Pairs");
+  }
+  const groups: Record<string, string[]> = {};
+  for (const entry of value.map) {
+    if (typeof entry.k?.bytes !== "string" || !Array.isArray(entry.v?.list)) {
+      throw new Error("Settings value has malformed group entry");
+    }
+    const groupId = hexToString(entry.k.bytes);
+    const pools: string[] = [];
+    for (const item of entry.v.list) {
+      if (typeof item?.bytes !== "string" || !HEX_28_BYTES.test(item.bytes)) {
+        throw new Error("Settings value has invalid stake pool id");
+      }
+      pools.push(item.bytes.toLowerCase());
+    }
+    groups[groupId] = pools;
+  }
+  return groups;
+}
+
+function decodeVigilSettings(value: PlutusJson | undefined): VigilConfig {
+  if (constrIndex(value) !== 0 || value?.fields?.length !== 1) {
+    throw new Error("Settings value is not a VigilSettings record");
+  }
+  const inner = value.fields[0];
+  if (constrIndex(inner) !== 0 || inner?.fields?.length !== 3) {
+    throw new Error("Settings value is not a VigilSettings Config record");
+  }
+  return {
+    operator: decodeCredential(inner.fields[0]),
+    paused: decodeBool(inner.fields[1]),
+    groups: decodeGroups(inner.fields[2]),
+  };
 }
 
 /** Plutus `Option`: `Constr 0 [x]` is Some(x), `Constr 1 []` is None. */
@@ -146,31 +291,30 @@ function decodeOption(value: PlutusJson | undefined): PlutusJson | null {
   return constrIndex(value) === 0 ? (value?.fields?.[0] ?? null) : null;
 }
 
-/** Decode the Settings UTxO's inline datum. */
+/** Decode the Settings UTxO's inline datum into Vigil config state + library datum. */
 export function decodeSettings(datumCbor: string): {
   state: SettingsState;
   datum: SettingsDatum;
 } {
   const json = deserializeDatum<PlutusJson>(datumCbor);
   const [current, next, nextApply] = json.fields ?? [];
-  const paused = decodePaused(current);
+  const config = decodeVigilSettings(current);
   const nextValue = decodeOption(next);
   const nextApplyValue = decodeOption(nextApply);
   const pending =
     nextValue && nextApplyValue?.int !== undefined
-      ? { paused: decodePaused(nextValue), applyAfter: Number(nextApplyValue.int) }
+      ? { config: decodeVigilSettings(nextValue), applyAfter: Number(nextApplyValue.int) }
       : null;
   return {
-    state: { paused, pending },
+    state: { config, pending },
     datum: {
-      current: protocolSettingsData(paused),
-      next: pending ? protocolSettingsData(pending.paused) : null,
+      current: vigilSettingsData(config),
+      next: pending ? vigilSettingsData(pending.config) : null,
       nextApply: pending ? pending.applyAfter : null,
     },
   };
 }
 
-/** The payment key hash behind a change address. */
 function paymentKeyHash(address: string): string {
   const { pubKeyHash } = deserializeAddress(address);
   if (!pubKeyHash) throw new Error("The wallet's change address has no payment key");
@@ -178,30 +322,24 @@ function paymentKeyHash(address: string): string {
 }
 
 export type SettingsInput = {
-  /**
-   * Reads chain state (UTxOs, protocol parameters, cost models) and submits.
-   * Give the wallet the same provider object (see `GiftCardProvider`).
-   */
-  provider: GiftCardProvider;
-  /** The wallet that pays, signs, and holds the key that may change Settings. */
+  /** Reads chain state and submits. Share the same provider instance with the wallet. */
+  provider: VigilProvider;
+  /** Admin wallet that pays, signs, and owns the Settings instance. */
   wallet: TxWallet;
-  /**
-   * "preview", "preprod", "mainnet", or a devnet's `customNetwork(...)` (see
-   * `resolveNetwork` in ./node.ts). Its slot clock turns the propose/apply
-   * validity ranges into slots, and the local evaluator runs the scripts on it.
-   */
+  /** "preview", "preprod", "mainnet", or a devnet `customNetwork(...)`. */
   network: NetworkInput;
 };
 
 /**
- * Build the transaction that launches a new Settings instance owned by the
- * wallet's key: it spends a wallet UTxO as the one-shot seed, mints the settings
- * NFT and locks it with `{ pause_protocol: paused }`. Returns the built, UNSIGNED
- * transaction (`await built.sign()` then `await built.submit()`) and the
- * deployment to persist once it is submitted.
+ * Launch a new Vigil Settings instance owned by the wallet's payment key.
+ * Defaults to operator = admin key, paused = false, groups = {}.
  */
 export async function launchSettings(
-  input: SettingsInput & { applyDelay?: number; paused?: boolean },
+  input: SettingsInput & {
+    config?: Partial<VigilConfig>;
+    applyDelay?: number;
+    minUtxoLovelace?: bigint;
+  },
 ): Promise<{ built: BuiltTx; deployment: SettingsDeployment }> {
   const builder = new TxBuilder({ network: input.network, provider: input.provider });
   const { utxos, changeAddress } = await builder.readPayer(input.wallet);
@@ -214,23 +352,29 @@ export async function launchSettings(
     authKeyHash,
     applyDelay: input.applyDelay ?? 0,
   };
+  const initialConfig: VigilConfig = normalizeConfig({
+    operator: input.config?.operator ?? { kind: "key", hash: authKeyHash },
+    paused: input.config?.paused ?? false,
+    groups: input.config?.groups ?? {},
+  });
 
   const parts = launchParts({
     script: settingsScriptFor(deployment),
     seedUtxo: toMeshUtxo(seed),
     datum: {
-      current: protocolSettingsData(input.paused ?? false),
+      current: vigilSettingsData(initialConfig),
       next: null,
       nextApply: null,
     },
     applyAuth: { kind: "key", hash: authKeyHash },
     networkId: networkConfig(input.network).networkId === 1 ? 1 : 0,
+    minUtxoLovelace: input.minUtxoLovelace ?? DEFAULT_SETTINGS_LOVELACE,
   });
   const built = await builder.build(parts, { payer: input.wallet });
   return { built, deployment };
 }
 
-/** A launched Settings instance: read it, propose a change, apply it. */
+/** A launched Vigil Settings instance: read config, propose updates, apply them. */
 export class ProtocolSettings {
   readonly ref: SettingsRef;
   private readonly input: SettingsInput;
@@ -244,7 +388,7 @@ export class ProtocolSettings {
     this.builder = new TxBuilder({ network: input.network, provider: input.provider });
   }
 
-  /** The Settings UTxO and its decoded datum. */
+  /** Fetch the Settings UTxO and its decoded state + datum. */
   async fetch(): Promise<{ utxo: UTxO; state: SettingsState; datum: SettingsDatum }> {
     const utxo = await findSettingsUtxo(this.input.provider, this.ref);
     if (utxo === undefined) {
@@ -256,44 +400,39 @@ export class ProtocolSettings {
     return { utxo, ...decodeSettings(utxo.output.plutusData!) };
   }
 
-  /** The current value and any pending proposal. */
+  /** Read the current Vigil config and any pending proposal. */
   async read(): Promise<SettingsState> {
     return (await this.fetch()).state;
   }
 
   /**
-   * Build the transaction that proposes `{ pause_protocol: paused }`, valid
-   * from `now` (default: the chain's). Returns the built, UNSIGNED transaction
-   * and the earliest time (POSIX ms) it can be applied.
+   * Propose a new Vigil config. Returns the unsigned tx and the earliest POSIX
+   * ms timestamp at which `apply` will be accepted.
    */
-  async proposePaused(
-    paused: boolean,
-    now?: number,
+  async propose(
+    config: VigilConfig,
+    options?: { now?: number; ttlMs?: number },
   ): Promise<{ built: BuiltTx; applyAfter: number }> {
-    const validFrom = now ?? (await chainTime(this.input.provider));
+    const validFrom = options?.now ?? (await chainTime(this.input.provider));
     const { utxo, datum } = await this.fetch();
     const timing = {
       validFrom,
       applyDelay: this.deployment.applyDelay,
-      ttlMs: PROPOSE_TTL_MS,
+      ttlMs: options?.ttlMs ?? PROPOSE_TTL_MS,
     };
     const parts = proposeParts({
       ...timing,
       script: settingsScriptFor(this.deployment),
       settingsUtxo: utxo,
       datum,
-      newValue: protocolSettingsData(paused),
+      newValue: vigilSettingsData(config),
       proposeAuth: { kind: "key", hash: this.deployment.authKeyHash },
     });
     const built = await this.builder.build(parts, { payer: this.input.wallet });
     return { built, applyAfter: proposalTiming(timing).nextApply };
   }
 
-  /**
-   * Build the transaction that makes the pending proposal current, valid from
-   * `now` (default: the chain's). Fails if there is none, or if that time has
-   * not reached its `applyAfter`. Returns the built, UNSIGNED transaction.
-   */
+  /** Apply the pending proposal once `now` reaches `applyAfter`. */
   async apply(now?: number): Promise<BuiltTx> {
     const validFrom = now ?? (await chainTime(this.input.provider));
     const { utxo, datum } = await this.fetch();
