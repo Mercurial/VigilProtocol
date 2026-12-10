@@ -4,6 +4,9 @@ build/
 dist/
 # Generated code (e.g. blueprint bundled into the off-chain library)
 *.generated.ts
+# Generated CIP-57 blueprints (rebuilt by `just build`, removed by `just clean`)
+/blueprint/plutus.json
+/on-chain/plutus.json
 
 # Dependencies
 node_modules/
@@ -23,3 +26,6 @@ off-chain/.env
 # OS
 .DS_Store
 Thumbs.db
+
+# Yaci devnet log (written by devnet/scripts/devnet-test.sh; holds devnet keys)
+.yaci-devnet.log
