@@ -7,6 +7,7 @@ import {
   type IFetcher,
   KoiosProvider,
   mConStr0,
+  metadata,
   minCoin,
   networkConfig,
   type NetworkInput,
@@ -14,6 +15,7 @@ import {
   pubKeyAddress,
   referenceInput,
   resolveScriptHash,
+  scriptAddress,
   serializeAddressObj,
   serializePoolId,
   serializeRewardAddress,
@@ -28,6 +30,12 @@ import {
 import { addressToData, credentialToData } from "@contracts-library/meshjs";
 
 import { bundledBlueprint } from "./blueprint.generated.js";
+import {
+  encodeOpenMetadata,
+  encodeRebalanceMetadata,
+  VIGIL_METADATA_LABEL,
+} from "./metadata.js";
+import type { MoveReason } from "./optimizer.js";
 import {
   findSettingsUtxo,
   settingsAddressFor,
@@ -121,8 +129,10 @@ export function feeOutputLovelace(
 
 /** Parameters identifying a single Vigil account (matching `account.ak`). */
 export type AccountParams = {
-  /** Owner payment verification key hash (56 hex chars). */
+  /** Owner credential hash (56 hex chars; payment key hash unless `ownerKind` is `"script"`). */
   ownerKeyHash: string;
+  /** Owner credential kind (default `"key"`). */
+  ownerKind?: "key" | "script";
   /** Settings NFT policy id (56 hex chars). */
   settingsPolicy: string;
   /** Settings NFT token name in hex (e.g. `SETTINGS_TOKEN_NAME`). */
@@ -171,6 +181,7 @@ export function deriveAccount(
   compiledCode?: string,
 ): DerivedAccount {
   const ownerKeyHash = assertHash28(params.ownerKeyHash, "ownerKeyHash");
+  const ownerKind = params.ownerKind ?? "key";
   const settingsPolicy = assertHash28(params.settingsPolicy, "settingsPolicy");
   if (!Number.isSafeInteger(params.feeBps)) {
     throw new Error(`Invalid feeBps: expected safe integer, got ${params.feeBps}`);
@@ -180,7 +191,7 @@ export function deriveAccount(
   const scriptCode = applyParamsToScript(
     baseCode,
     [
-      credentialToData({ kind: "key", hash: ownerKeyHash }),
+      credentialToData({ kind: ownerKind, hash: ownerKeyHash }),
       settingsPolicy,
       params.settingsTokenName.toLowerCase(),
       stringToHex(params.group),
@@ -190,12 +201,16 @@ export function deriveAccount(
     "Mesh",
   );
   const scriptHash = resolveScriptHash(scriptCode, LANGUAGE_VERSION);
+  const baseAddrObj =
+    ownerKind === "script"
+      ? scriptAddress(ownerKeyHash, scriptHash, true)
+      : pubKeyAddress(ownerKeyHash, scriptHash, true);
   return {
     scriptCode,
     script: { code: scriptCode, version: LANGUAGE_VERSION },
     scriptHash,
     rewardAddress: serializeRewardAddress(scriptHash, true, networkId),
-    baseAddress: serializeAddressObj(pubKeyAddress(ownerKeyHash, scriptHash, true), networkId),
+    baseAddress: serializeAddressObj(baseAddrObj, networkId),
   };
 }
 
@@ -379,12 +394,22 @@ export class Account {
 
   /**
    * Open the account in one owner-signed transaction: register the stake
-   * credential, delegate stake to `poolId`, and delegate vote to always-abstain.
+   * credential, delegate stake to `poolId`, delegate vote to always-abstain,
+   * and announce the account parameters under metadata label `84445`.
    */
   async open(poolId: string, wallet?: TxWallet): Promise<BuiltTx> {
     const payer = this.resolveWallet(wallet);
     const payerPkh = await this.payerKeyHash(payer);
     const pool = toPoolKeyHash(poolId);
+    const openMeta = encodeOpenMetadata({
+      owner: {
+        kind: this.params.ownerKind ?? "key",
+        hash: this.params.ownerKeyHash,
+      },
+      group: this.params.group,
+      treasury: this.params.treasury,
+      feeBps: this.params.feeBps,
+    });
     return this.builder.build(
       [
         certificate.stakeRegistration({ stake: this.rewardAddress, witness: this.witness() }),
@@ -394,6 +419,7 @@ export class Account {
           drep: "alwaysAbstain",
           witness: this.witness(),
         }),
+        metadata({ metadataLabel: VIGIL_METADATA_LABEL, value: openMeta }),
         guard.pubKey({ keyHash: payerPkh }),
       ],
       { payer },
@@ -510,9 +536,14 @@ export class Account {
 
   /**
    * Operator transaction: re-delegate the account to `poolId` with the live
-   * Settings UTxO as a reference input, signed only by the operator.
+   * Settings UTxO as a reference input, signed only by the operator. When
+   * `activity` is provided, attaches a metadata record under label `84445`.
    */
-  async rebalance(poolId: string, operatorWallet?: TxWallet): Promise<BuiltTx> {
+  async rebalance(
+    poolId: string,
+    operatorWallet?: TxWallet,
+    activity?: { fromPool: string | null; reason: MoveReason; epoch?: number },
+  ): Promise<BuiltTx> {
     const payer = this.resolveWallet(operatorWallet);
     const payerPkh = await this.payerKeyHash(payer);
     const settingsUtxo = await findSettingsUtxo(this.provider, this.settingsRef);
@@ -523,14 +554,26 @@ export class Account {
       );
     }
     const pool = toPoolKeyHash(poolId);
-    return this.builder.build(
-      [
-        certificate.stakeDelegation({ stake: this.rewardAddress, pool, witness: this.witness() }),
-        referenceInput({ utxo: settingsUtxo, label: "settings" }),
-        guard.pubKey({ keyHash: payerPkh }),
-      ],
-      { payer },
-    );
+    const parts: TxPart[] = [
+      certificate.stakeDelegation({ stake: this.rewardAddress, pool, witness: this.witness() }),
+      referenceInput({ utxo: settingsUtxo, label: "settings" }),
+      guard.pubKey({ keyHash: payerPkh }),
+    ];
+    if (activity !== undefined) {
+      parts.push(
+        metadata({
+          metadataLabel: VIGIL_METADATA_LABEL,
+          value: encodeRebalanceMetadata({
+            accountHash: this.scriptHash,
+            fromPool: activity.fromPool,
+            toPool: serializePoolId(pool),
+            reason: activity.reason,
+            epoch: activity.epoch,
+          }),
+        }),
+      );
+    }
+    return this.builder.build(parts, { payer });
   }
 
   /**

@@ -7,6 +7,8 @@
 // behind the "vigil-off-chain/node" subpath so they never reach a
 // browser bundle.
 export * from "./account.js";
+export * from "./discovery.js";
+export * from "./metadata.js";
 export * from "./optimizer.js";
 export * from "./pools.js";
 export * from "./settings.js";

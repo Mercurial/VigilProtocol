@@ -7,17 +7,22 @@ in [docs/adr/](adr/).
 
 ## Components
 
-The owner's wallet and the Vigil operator both build transactions through the
-off-chain library (`vigil-off-chain`) and CLI (`off-chain/src/cli.ts`), while
-the `account` staking validator enforces separate rules on chain. Normal ADA
-spends touch only the payment key of the account base address; only operator
-re-delegation reads the shared ContractsLibrary Settings UTxO (`settings_typed`).
+The owner's wallet builds transactions through the off-chain library
+(`vigil-off-chain`) and CLI (`off-chain/src/cli.ts`), and the operator service
+(`off-chain/src/operator.ts`) discovers accounts from metadata label `84445`,
+fetches live pool metrics, and submits re-delegations with reason metadata.
+Normal ADA spends touch only the payment key of the account base address; only
+operator re-delegation reads the shared ContractsLibrary Settings UTxO
+(`settings_typed`).
 
 ```mermaid
 flowchart LR
     OwnerWallet["Owner wallet"]
     Operator["Operator (config.operator)"]
     OffChain["Off-chain library and CLI (vigil-off-chain)"]
+    OperatorSvc["Operator service (operator.ts)"]
+    PoolData["Pool data (Koios / Blockfrost)"]
+    Metadata["Tx metadata (label 84445)"]
 
     subgraph BaseAddr["Account base address"]
         PayPart["Payment: owner key"]
@@ -30,7 +35,12 @@ flowchart LR
     Treasury["Treasury address"]
 
     OwnerWallet -->|"signs open, deposit, withdraw, close, reclaim"| OffChain
-    Operator -->|"signs rebalance"| OffChain
+    Operator -->|"signs rebalance"| OperatorSvc
+    OperatorSvc -->|"discovers open, writes rebalance reason"| Metadata
+    OperatorSvc -->|"fetches group pool metrics"| PoolData
+    OperatorSvc -->|"reads Settings once"| Settings
+    OperatorSvc -->|"builds rebalance tx"| OffChain
+    OffChain -->|"writes open announcement"| Metadata
     OffChain -->|"deposits and spends ADA"| PayPart
     OffChain -->|"submits certs and withdrawals"| AccountScript
     OffChain -->|"reads and updates (admin)"| Settings
@@ -72,9 +82,10 @@ stateDiagram-v2
 ### Opening an account and depositing
 
 `open` registers the account's stake credential, delegates stake to the chosen
-pool, and sets vote delegation to always-abstain in one owner-signed
-transaction; the owner branch succeeds without reading Settings. `deposit` then
-sends ADA to `account.baseAddress`, which never invokes the script.
+pool, sets vote delegation to always-abstain, and attaches an `open`
+announcement under metadata label `84445` in one owner-signed transaction; the
+owner branch succeeds without reading Settings. `deposit` then sends ADA to
+`account.baseAddress`, which never invokes the script.
 
 ```mermaid
 sequenceDiagram
@@ -85,7 +96,7 @@ sequenceDiagram
 
     Owner->>OffChain: open(group, pool)
     OffChain->>OffChain: deriveAccount(owner, settings NFT, group, fee_bps, treasury)
-    OffChain->>Owner: sign open tx (register, delegate pool, vote always-abstain)
+    OffChain->>Owner: sign open tx (certs + label 84445 open metadata)
     Owner->>Ledger: submit open tx
     Ledger->>Account: publish(certificate) for each cert
     Account-->>Ledger: is_authorized(owner) is True (Settings not read)
@@ -98,25 +109,29 @@ sequenceDiagram
 
 ### Operator re-delegation
 
-`rebalance` attaches the live Settings UTxO as a reference input and submits a
-block-production stake delegation signed only by the operator. The `account`
-validator verifies the certificate shape, reads `VigilSettings` via the fixed
-Settings NFT parameters, checks `!paused` and `is_authorized(config.operator)`,
-and confirms the target pool is in `groups[group]`.
+An operator pass discovers active accounts from metadata label `84445`, reads
+Settings once, fetches each group's pool metrics once, and runs
+`decideRebalance`. When an account should move, `rebalance` attaches the live
+Settings UTxO as a reference input and label `84445` reason metadata, signed
+only by the operator. The `account` validator verifies the certificate shape,
+reads `VigilSettings` via the fixed Settings NFT parameters, checks `!paused`
+and `is_authorized(config.operator)`, and confirms the target pool is in
+`groups[group]`.
 
 ```mermaid
 sequenceDiagram
-    actor Operator
-    participant OffChain as Off-chain CLI/lib
+    participant OpSvc as Operator service
+    participant Indexer as Indexer / PoolSource
     participant Settings as Settings UTxO
     participant Ledger as Cardano ledger
     participant Account as account validator
 
-    Operator->>OffChain: rebalance(pool)
-    OffChain->>Settings: findSettingsUtxo(provider, settingsRef)
-    Settings-->>OffChain: Settings UTxO (reference input)
-    OffChain->>Operator: sign tx (DelegateBlockProduction + Settings ref input)
-    Operator->>Ledger: submit rebalance tx
+    OpSvc->>Indexer: discoverAccounts (label 84445) + verify active
+    OpSvc->>Settings: read Settings UTxO once
+    Settings-->>OpSvc: Config(operator, paused, groups)
+    OpSvc->>Indexer: fetchPools(groups[group]) once per group
+    OpSvc->>OpSvc: decideRebalance(metrics, currentPool, thresholds)
+    OpSvc->>Ledger: submit rebalance tx (DelegateBlockProduction + Settings ref + label 84445 reason)
     Ledger->>Account: publish(DelegateCredential)
     Account->>Account: is_authorized(owner) is False
     Account->>Account: match DelegateCredential + DelegateBlockProduction

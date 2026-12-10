@@ -1,5 +1,16 @@
-import { describe, expect, it, vi } from "vitest";
-import { type ChainProvider, waitUntil } from "./node.js";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+
+import { BlockfrostProvider, KoiosProvider, YaciProvider } from "@meshsdk/core";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import {
+  type ChainProvider,
+  createProvider,
+  formatProviderError,
+  loadProviderEnv,
+  waitUntil,
+} from "./node.js";
 
 /** A provider whose latest block carries the given chain time (POSIX ms). */
 function providerAt(chainTime: () => number): ChainProvider {
@@ -37,5 +48,176 @@ describe("waitUntil", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+const PROVIDER_ENV_KEYS = [
+  "CARDANO_NETWORK",
+  "INDEXER_URL",
+  "YACI_ADMIN_URL",
+  "BLOCKFROST_PROJECT_ID",
+  "BLOCKFROST_URL",
+  "KOIOS_URL",
+  "KOIOS_TOKEN",
+  "DEMETER_API_KEY",
+] as const;
+
+describe("loadProviderEnv precedence & createProvider", () => {
+  const savedEnv = new Map<string, string | undefined>();
+  for (const key of PROVIDER_ENV_KEYS) savedEnv.set(key, process.env[key]);
+
+  function setEnv(vars: Partial<Record<(typeof PROVIDER_ENV_KEYS)[number], string>>) {
+    for (const key of PROVIDER_ENV_KEYS) delete process.env[key];
+    for (const [key, val] of Object.entries(vars)) {
+      if (val !== undefined) process.env[key] = val;
+    }
+  }
+
+  afterEach(() => {
+    for (const key of PROVIDER_ENV_KEYS) {
+      const orig = savedEnv.get(key);
+      if (orig === undefined) delete process.env[key];
+      else process.env[key] = orig;
+    }
+  });
+
+  it("follows strict precedence: INDEXER_URL > BLOCKFROST_PROJECT_ID > BLOCKFROST_URL > KOIOS > DEMETER", () => {
+    setEnv({
+      CARDANO_NETWORK: "preprod",
+      INDEXER_URL: "http://localhost:8080/api/v1",
+      BLOCKFROST_PROJECT_ID: "preprod123",
+      BLOCKFROST_URL: "https://bf.example",
+      KOIOS_URL: "https://koios.example/api/v1",
+      DEMETER_API_KEY: "dmtr123",
+    });
+    const r1 = loadProviderEnv([]);
+    expect(r1.ok && r1.env.provider).toEqual({ kind: "yaci", url: "http://localhost:8080/api/v1", adminUrl: undefined });
+
+    setEnv({
+      CARDANO_NETWORK: "preprod",
+      BLOCKFROST_PROJECT_ID: "preprod123",
+      BLOCKFROST_URL: "https://bf.example",
+      KOIOS_URL: "https://koios.example/api/v1",
+      DEMETER_API_KEY: "dmtr123",
+    });
+    const r2 = loadProviderEnv([]);
+    expect(r2.ok && r2.env.provider).toEqual({
+      kind: "blockfrost",
+      source: "blockfrost",
+      url: "https://cardano-preprod.blockfrost.io/api/v0",
+      projectId: "preprod123",
+    });
+
+    setEnv({
+      CARDANO_NETWORK: "preprod",
+      BLOCKFROST_URL: "https://bf.example",
+      KOIOS_URL: "https://koios.example/api/v1",
+      DEMETER_API_KEY: "dmtr123",
+    });
+    const r3 = loadProviderEnv([]);
+    expect(r3.ok && r3.env.provider).toEqual({
+      kind: "blockfrost",
+      source: "blockfrost-url",
+      url: "https://bf.example",
+    });
+
+    // KOIOS_TOKEN alone defaults URL from CARDANO_NETWORK.
+    setEnv({
+      CARDANO_NETWORK: "preprod",
+      KOIOS_TOKEN: "tok123",
+      DEMETER_API_KEY: "dmtr123",
+    });
+    const r4 = loadProviderEnv([]);
+    expect(r4.ok && r4.env.provider).toEqual({
+      kind: "koios",
+      url: "https://preprod.koios.rest/api/v1",
+      token: "tok123",
+    });
+
+    setEnv({
+      CARDANO_NETWORK: "preview",
+      DEMETER_API_KEY: "dmtr123",
+    });
+    const r5 = loadProviderEnv([]);
+    expect(r5.ok && r5.env.provider).toEqual({
+      kind: "blockfrost",
+      source: "demeter",
+      url: "https://dmtr123.cardano-preview.blockfrost-m1.demeter.run/api/v0",
+    });
+
+    // Missing all providers reports the missing variable list.
+    setEnv({ CARDANO_NETWORK: "preprod" });
+    const rNone = loadProviderEnv([]);
+    expect(rNone.ok).toBe(false);
+    if (!rNone.ok) {
+      expect(rNone.missing.join(" ")).toContain("BLOCKFROST_PROJECT_ID");
+      expect(rNone.missing.join(" ")).toContain("KOIOS_URL");
+    }
+
+    // Mismatched BLOCKFROST_PROJECT_ID network prefix fails.
+    setEnv({ CARDANO_NETWORK: "preprod", BLOCKFROST_PROJECT_ID: "mainnet123" });
+    const rMismatch = loadProviderEnv([]);
+    expect(rMismatch.ok).toBe(false);
+  });
+
+  it("constructs matching providers and omits Authorization header on custom Koios URL without token", async () => {
+    expect(createProvider({ kind: "yaci", url: "http://127.0.0.1:8080/api/v1" })).toBeInstanceOf(
+      YaciProvider,
+    );
+    expect(
+      createProvider({
+        kind: "blockfrost",
+        source: "blockfrost-url",
+        url: "http://127.0.0.1:3000",
+      }),
+    ).toBeInstanceOf(BlockfrostProvider);
+    expect(
+      createProvider({ kind: "koios", url: "https://preprod.koios.rest/api/v1" }),
+    ).toBeInstanceOf(KoiosProvider);
+
+    const seenAuth: Array<string | undefined> = [];
+    const server = createServer((req, res) => {
+      seenAuth.push(req.headers.authorization);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify([
+          { epoch_no: 1, abs_slot: 1, block_time: 1700000000, hash: "aa", block_no: 1 },
+        ]),
+      );
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    const customUrl = `http://127.0.0.1:${port}/api/v1`;
+
+    try {
+      const noToken = createProvider({ kind: "koios", url: customUrl });
+      expect(noToken).toBeInstanceOf(KoiosProvider);
+      await noToken.get("/tip");
+
+      const withToken = createProvider({ kind: "koios", url: customUrl, token: "my-token" });
+      await withToken.get("/tip");
+
+      expect(seenAuth).toEqual([undefined, "Bearer my-token"]);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("formats unreachable provider errors with provider kind only and no URL", () => {
+    const cfg = {
+      kind: "blockfrost" as const,
+      source: "blockfrost-url" as const,
+      url: "https://secret-key-host.example/api/v0",
+    };
+    const xhrErr = formatProviderError(new ReferenceError("XMLHttpRequest is not defined"), cfg);
+    expect(xhrErr.message).toBe("Could not reach blockfrost-url provider.");
+    expect(xhrErr.message).not.toContain("secret-key-host");
+
+    const fetchErr = formatProviderError(new TypeError("fetch failed"), {
+      kind: "koios",
+      url: "https://private-koios.example/api/v1",
+    });
+    expect(fetchErr.message).toBe("Could not reach koios provider.");
+    expect(fetchErr.message).not.toContain("private-koios");
   });
 });

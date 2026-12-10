@@ -1,6 +1,8 @@
+import { serializePoolId } from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
 import {
+  canonicalPoolId,
   checkPoolEligibility,
   decideRebalance,
   formatDecision,
@@ -292,5 +294,131 @@ describe("Rebalance optimizer", () => {
       poolId: "pool-a",
       reason: { code: "not_delegated" },
     });
+  });
+
+  // --- Non-finite metrics ---
+
+  it("never marks a pool with NaN or infinite metrics eligible and never picks a NaN score first", () => {
+    const nanReturn = pool({ id: "nan-ret", recent: epochs([Number.NaN, 0.03, 0.03]) });
+    const infReturn = pool({ id: "inf-ret", recent: epochs([Number.POSITIVE_INFINITY, 0.03, 0.03]) });
+    const nanSat = pool({ id: "nan-sat", saturation: Number.NaN });
+    const infSat = pool({ id: "inf-sat", saturation: Number.POSITIVE_INFINITY });
+    const nanMargin = pool({ id: "nan-margin", margin: Number.NaN });
+    const nanBlocks = pool({ id: "nan-blocks", recent: epochs([0.03, 0.03, 0.03], [Number.NaN, 5, 5]) });
+    const healthy = pool({ id: "healthy", recent: epochs([0.03, 0.03, 0.03]) });
+
+    for (const bad of [nanReturn, infReturn, nanSat, infSat, nanMargin, nanBlocks]) {
+      expect(checkPoolEligibility(bad, THRESHOLDS)).toEqual({ code: "invalid_metrics" });
+    }
+    expect(Number.isNaN(scorePool(nanReturn))).toBe(true);
+
+    // NaN score listed first must NOT win for an undelegated account.
+    expect(decideRebalance([nanReturn, infSat, healthy], null, THRESHOLDS)).toEqual({
+      action: "move",
+      poolId: "healthy",
+      reason: { code: "not_delegated" },
+    });
+
+    // Current pool with non-finite metrics moves with code: invalid_metrics.
+    expect(decideRebalance([nanSat, healthy], "nan-sat", THRESHOLDS)).toEqual({
+      action: "move",
+      poolId: "healthy",
+      reason: { code: "invalid_metrics" },
+    });
+
+    // Only invalid pools -> no_eligible_pool.
+    expect(decideRebalance([nanReturn, nanSat, nanBlocks], null, THRESHOLDS)).toEqual({
+      action: "stay",
+      reason: { code: "no_eligible_pool" },
+    });
+  });
+
+  // --- Pool id normalisation ---
+
+  it("normalises hex and bech32 pool ids so equivalent ids are not treated as outside_group", () => {
+    const hexA = "aa".repeat(28);
+    const hexB = "bb".repeat(28);
+    const bech32A = serializePoolId(hexA);
+    const bech32B = serializePoolId(hexB);
+    expect(canonicalPoolId(hexA.toUpperCase())).toBe(bech32A);
+
+    const a = pool({ id: bech32A, recent: epochs([0.03, 0.03, 0.03]) });
+    const b = pool({ id: hexB, recent: epochs([0.03, 0.03, 0.03]) });
+
+    // Hex currentPoolId matching bech32 metric stays healthy instead of moving to itself.
+    const stay = decideRebalance([a, b], hexA, THRESHOLDS);
+    expect(stay.action).toBe("stay");
+    expect(stay.reason.code).toBe("healthy");
+
+    // Moving to a pool whose metric carried a hex id returns canonical bech32.
+    const move = decideRebalance(
+      [pool({ id: bech32A, retiringEpoch: 340 }), b],
+      hexA,
+      THRESHOLDS,
+    );
+    expect(move).toEqual({
+      action: "move",
+      poolId: bech32B,
+      reason: { code: "retiring", retiringEpoch: 340 },
+    });
+  });
+
+  // --- Cool-down ---
+
+  it("delays better_return moves during cooldownEpochs and allows them once expired", () => {
+    const cur = pool({ id: "cur", recent: epochs([0.03, 0.03, 0.03]) });
+    const best = pool({ id: "best", recent: epochs([0.04, 0.04, 0.04]) });
+    const thresholds: OptimizerThresholds = { ...THRESHOLDS, cooldownEpochs: 3 };
+
+    const blocked = decideRebalance([cur, best], "cur", thresholds, {
+      currentEpoch: 330,
+      lastMoveEpoch: 328,
+    });
+    expect(blocked).toEqual({
+      action: "stay",
+      reason: {
+        code: "cooldown",
+        currentReturn: expect.closeTo(0.03, 10),
+        bestReturn: expect.closeTo(0.04, 10),
+        epochsSinceMove: 2,
+        cooldownEpochs: 3,
+      },
+    });
+    expect(formatDecision(blocked)).toContain("in cooldown (2 of 3 epochs");
+
+    // Exact boundary: 3 epochs elapsed -> allowed.
+    const allowed = decideRebalance([cur, best], "cur", thresholds, {
+      currentEpoch: 331,
+      lastMoveEpoch: 328,
+    });
+    expect(allowed.action).toBe("move");
+    expect(allowed.reason.code).toBe("better_return");
+
+    // Future-dated lastMoveEpoch is ignored.
+    const futureIgnored = decideRebalance([cur, best], "cur", thresholds, {
+      currentEpoch: 330,
+      lastMoveEpoch: 999,
+    });
+    expect(futureIgnored.action).toBe("move");
+    expect(futureIgnored.reason.code).toBe("better_return");
+  });
+
+  it("never delays hard-reason moves during cooldownEpochs", () => {
+    const alt = pool({ id: "alt", recent: epochs([0.03, 0.03, 0.03]) });
+    const thresholds: OptimizerThresholds = { ...THRESHOLDS, cooldownEpochs: 3 };
+    const recentMove = { currentEpoch: 330, lastMoveEpoch: 330 };
+
+    const hardCases: Array<{ cur: PoolMetrics; code: string }> = [
+      { cur: pool({ id: "cur", retired: true, retiringEpoch: 329 }), code: "retired" },
+      { cur: pool({ id: "cur", retiringEpoch: 332 }), code: "retiring" },
+      { cur: pool({ id: "cur", saturation: 0.99 }), code: "saturated" },
+      { cur: pool({ id: "cur", pledgeMet: false }), code: "pledge_not_met" },
+      { cur: pool({ id: "cur", recent: epochs([0.03, 0, 0.03], [5, 0, 5]) }), code: "no_blocks" },
+    ];
+    for (const { cur, code } of hardCases) {
+      const decision = decideRebalance([cur, alt], "cur", thresholds, recentMove);
+      expect(decision.action).toBe("move");
+      expect(decision.reason.code).toBe(code);
+    }
   });
 });

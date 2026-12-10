@@ -2,7 +2,12 @@ import { describe, expect, it } from "vitest";
 
 import blockfrostFixture from "./fixtures/blockfrost-pools.json" with { type: "json" };
 import koiosFixture from "./fixtures/koios-pools.json" with { type: "json" };
-import { blockfrostPoolSource, EPOCHS_PER_YEAR, koiosPoolSource } from "./pools.js";
+import {
+  blockfrostPoolSource,
+  EPOCHS_PER_YEAR_BY_NETWORK,
+  epochsPerYearForNetwork,
+  koiosPoolSource,
+} from "./pools.js";
 import { toPoolKeyHash } from "./settings.js";
 
 const APEX_ID = "pool107k26e3wrqxwghju2py40ngngx2qcu48ppeg7lk0cm35jl2aenx";
@@ -21,6 +26,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 function makeKoiosStub(options?: {
   overrideInfo?: (rows: typeof koiosFixture.pool_info) => unknown[];
   overrideHistory?: Record<string, unknown[]>;
+  onHistoryRequest?: (url: URL) => void;
 }): typeof fetch {
   return async (input, init) => {
     const url = new URL(String(input));
@@ -35,9 +41,16 @@ function makeKoiosStub(options?: {
       return jsonResponse(rows);
     }
     if (url.pathname.endsWith("/pool_history")) {
+      options?.onHistoryRequest?.(url);
       const id = url.searchParams.get("_pool_bech32") ?? "";
       const histMap = options?.overrideHistory ?? (koiosFixture.pool_history as Record<string, unknown[]>);
-      return jsonResponse(histMap[id] ?? []);
+      let rows = [...(histMap[id] ?? [])] as Array<{ epoch_no: number }>;
+      if (url.searchParams.get("order") === "epoch_no.desc") {
+        rows.sort((a, b) => Number(b.epoch_no) - Number(a.epoch_no));
+      }
+      const limit = Number(url.searchParams.get("limit"));
+      if (Number.isFinite(limit) && limit > 0) rows = rows.slice(0, limit);
+      return jsonResponse(rows);
     }
     return jsonResponse({ error: "not found" }, 404);
   };
@@ -45,14 +58,21 @@ function makeKoiosStub(options?: {
 
 function makeBlockfrostStub(options?: {
   historyOrderAsc?: boolean;
+  overridePools?: Record<string, Record<string, unknown>>;
   overrideHistory?: Record<string, unknown[]>;
   historyPages?: Record<string, Array<Array<Record<string, unknown>>>>;
   retiredEndpoint?: Array<{ pool_id: string; epoch: number }> | null;
+  retiringStatus?: number;
 }): typeof fetch {
   return async (input) => {
     const url = new URL(String(input));
     const path = url.pathname.replace(/^\/api\/v0/, "");
-    if (path === "/pools/retiring") return jsonResponse(blockfrostFixture.retiring);
+    if (path === "/pools/retiring") {
+      if (options?.retiringStatus !== undefined) {
+        return jsonResponse({ error: "retiring error" }, options.retiringStatus);
+      }
+      return jsonResponse(blockfrostFixture.retiring);
+    }
     if (path === "/pools/retired") {
       if (options?.retiredEndpoint) return jsonResponse(options.retiredEndpoint);
       // Matches Blockfrost-compatible servers without `/pools/retired`, which route it to `/pools/{id}`.
@@ -87,7 +107,8 @@ function makeBlockfrostStub(options?: {
     const poolMatch = /^\/pools\/([^/]+)$/.exec(path);
     if (poolMatch) {
       const id = poolMatch[1]!;
-      const pool = (blockfrostFixture.pools as Record<string, unknown>)[id];
+      const pool =
+        options?.overridePools?.[id] ?? (blockfrostFixture.pools as Record<string, unknown>)[id];
       if (!pool) return jsonResponse({ error: "Not Found" }, 404);
       return jsonResponse(pool);
     }
@@ -104,12 +125,19 @@ function makeHangingFetch(): typeof fetch {
 }
 
 describe("koiosPoolSource (offline)", () => {
-  it("converts Koios percentages to fractions, accepts hex pool ids, and preserves order", async () => {
+  it("converts Koios percentages to fractions, requests ordered/limited history, accepts hex pool ids, and preserves order", async () => {
+    const historyUrls: URL[] = [];
     const source = koiosPoolSource("https://preprod.koios.rest/api/v1", undefined, {
-      fetch: makeKoiosStub(),
+      fetch: makeKoiosStub({ onHistoryRequest: (u) => historyUrls.push(u) }),
     });
     const apexHex = toPoolKeyHash(APEX_ID);
     const [apex, retiring] = await source.fetchPools([apexHex, RETIRING_ID]);
+
+    expect(historyUrls).toHaveLength(2);
+    for (const u of historyUrls) {
+      expect(u.searchParams.get("order")).toBe("epoch_no.desc");
+      expect(u.searchParams.get("limit")).toBe("5");
+    }
 
     expect(apex!.id).toBe(APEX_ID);
     expect(apex!.ticker).toBe("APEX");
@@ -179,6 +207,25 @@ describe("koiosPoolSource (offline)", () => {
     });
     await expect(timeoutSource.fetchPools([APEX_ID])).rejects.toThrow(/timed out/i);
   });
+
+  it("rejects non-finite numeric fields from Koios", async () => {
+    const badSat = koiosPoolSource("https://preprod.koios.rest/api/v1", undefined, {
+      fetch: makeKoiosStub({
+        overrideInfo: (rows) =>
+          rows.map((r) => (r.pool_id_bech32 === APEX_ID ? { ...r, live_saturation: "NaN" } : r)),
+      }),
+    });
+    await expect(badSat.fetchPools([APEX_ID])).rejects.toThrow(/non-finite live_saturation/i);
+
+    const badRos = koiosPoolSource("https://preprod.koios.rest/api/v1", undefined, {
+      fetch: makeKoiosStub({
+        overrideHistory: {
+          [APEX_ID]: [{ epoch_no: 328, block_cnt: 10, epoch_ros: "Infinity" }],
+        },
+      }),
+    });
+    await expect(badRos.fetchPools([APEX_ID])).rejects.toThrow(/non-finite epoch_ros/i);
+  });
 });
 
 describe("blockfrostPoolSource (offline)", () => {
@@ -212,7 +259,7 @@ describe("blockfrostPoolSource (offline)", () => {
     expect(apex!.recent).toHaveLength(5);
     expect(apex!.recent.map((e) => e.epoch)).toEqual([329, 328, 327, 326, 325]);
     const expectedReturn =
-      ((6_489_460_049 - 954_946_004) / 7_865_933_448_520) * EPOCHS_PER_YEAR;
+      ((6_489_460_049 - 954_946_004) / 7_865_933_448_520) * EPOCHS_PER_YEAR_BY_NETWORK.preprod;
     expect(apex!.recent[0]!.delegatorReturn).toBeCloseTo(expectedReturn, 10);
 
     // ANGEL with history trimmed to 2 epochs (< default N=5).
@@ -296,5 +343,55 @@ describe("blockfrostPoolSource (offline)", () => {
       fetch: makeHangingFetch(),
     });
     await expect(timeoutSource.fetchPools([APEX_ID])).rejects.toThrow(/timed out/i);
+  });
+
+  it("annualises returns using network epoch length (365 on preview, 73 on preprod/mainnet) and rejects unknown networks", async () => {
+    expect(epochsPerYearForNetwork("preview")).toBe(365);
+    expect(epochsPerYearForNetwork("preprod")).toBe(73);
+    expect(epochsPerYearForNetwork("mainnet")).toBe(73);
+    expect(() => epochsPerYearForNetwork("devnet")).toThrow(/Unsupported network "devnet"/);
+
+    const previewSource = blockfrostPoolSource("https://example.invalid/api/v0", undefined, {
+      network: "preview",
+      fetch: makeBlockfrostStub(),
+    });
+    const [apex] = await previewSource.fetchPools([APEX_ID]);
+    const expectedPreview =
+      ((6_489_460_049 - 954_946_004) / 7_865_933_448_520) * EPOCHS_PER_YEAR_BY_NETWORK.preview;
+    expect(apex!.recent[0]!.delegatorReturn).toBeCloseTo(expectedPreview, 10);
+  });
+
+  it("rejects non-finite numeric fields and handles /pools/retiring error paths", async () => {
+    const baseApex = (blockfrostFixture.pools as Record<string, Record<string, unknown>>)[APEX_ID]!;
+    const badMargin = blockfrostPoolSource("https://cardano-preprod.blockfrost.io/api/v0", undefined, {
+      fetch: makeBlockfrostStub({
+        overridePools: { [APEX_ID]: { ...baseApex, margin_cost: "not-a-number" } },
+      }),
+    });
+    await expect(badMargin.fetchPools([APEX_ID])).rejects.toThrow(/non-finite margin_cost/i);
+
+    const badBlocks = blockfrostPoolSource("https://cardano-preprod.blockfrost.io/api/v0", undefined, {
+      fetch: makeBlockfrostStub({
+        overrideHistory: {
+          [APEX_ID]: [{ epoch: 329, blocks: "NaN", active_stake: "1000", rewards: "10", fees: "1" }],
+        },
+      }),
+    });
+    await expect(badBlocks.fetchPools([APEX_ID])).rejects.toThrow(/non-finite blocks/i);
+
+    // /pools/retiring HTTP 500 surfaces an explicit error.
+    const retiring500 = blockfrostPoolSource("https://cardano-preprod.blockfrost.io/api/v0", undefined, {
+      fetch: makeBlockfrostStub({ retiringStatus: 500 }),
+    });
+    await expect(retiring500.fetchPools([RETIRING_ID])).rejects.toThrow(
+      /Blockfrost \/pools\/retiring failed with HTTP 500/,
+    );
+
+    // /pools/retiring HTTP 404 degrades to empty retiring list rather than crashing.
+    const retiring404 = blockfrostPoolSource("https://cardano-preprod.blockfrost.io/api/v0", undefined, {
+      fetch: makeBlockfrostStub({ retiringStatus: 404 }),
+    });
+    const [pool] = await retiring404.fetchPools([RETIRING_ID]);
+    expect(pool!.retiringEpoch).toBeNull();
   });
 });

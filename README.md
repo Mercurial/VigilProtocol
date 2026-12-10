@@ -43,20 +43,21 @@ Working today:
   tests covering owner control, operator pool-group and pause limits, fee
   rounding and tagging, script-credential owners, and Settings parsing.
 - Off-chain TypeScript library (`vigil-off-chain`: `Account`,
-  `ProtocolSettings`, and `decideRebalance`) and CLI, with unit tests covering
-  account derivation, fee arithmetic, Settings encoding, and rebalance
-  decisions.
+  `ProtocolSettings`, `decideRebalance`, Koios and Blockfrost pool metrics
+  fetchers, label `84445` metadata encoding and on-chain account discovery, and
+  `runOperatorPass`) and CLI, with unit tests covering account derivation,
+  reclaim, fee arithmetic, Settings encoding, pool sources, metadata,
+  discovery, rebalance decisions, and operator passes.
 - End-to-end Yaci DevKit integration test covering Settings launch, account
-  open, deposit, operator rebalance, rejected unauthorized operator actions,
-  pause and unpause, real staking reward accrual, reward withdrawal with the
-  tagged treasury fee, account close with 2 ADA deposit refund, and partial and
-  full deposit reclaim.
+  open with label `84445` announcement, on-chain discovery, deposit, operator
+  rebalance, rejected unauthorized operator actions, pause and unpause, real
+  staking reward accrual, reward withdrawal with the tagged treasury fee,
+  registering a second pool and an operator pass moving the account with reason
+  metadata, account close with 2 ADA deposit refund, and partial and full
+  deposit reclaim.
 
 Not yet:
 
-- No operator service. The rebalance decision exists as a tested function
-  (`decideRebalance`), but nothing fetches pool data or runs it on a schedule;
-  re-delegation is run by hand with `rebalance <pool>`.
 - Not deployed to preprod.
 - No web app in this repository.
 
@@ -129,13 +130,22 @@ just -f devnet/Justfile dev
 ```bash
 just -f off-chain/Justfile settings-init                        # launch Settings; saves off-chain/settings.json
 just -f off-chain/Justfile settings-set --group core=<pool>     # propose and apply a Settings update
-just -f off-chain/Justfile open core <pool>                     # register, delegate stake and vote; saves off-chain/account.json
+just -f off-chain/Justfile open core <pool>                     # register, delegate stake and vote, announce under label 84445; saves off-chain/account.json
 just -f off-chain/Justfile deposit <lovelace>                   # send ADA from owner wallet to account base address
 just -f off-chain/Justfile status                               # show blueprint, live Settings, and account state
-just -f off-chain/Justfile rebalance <pool>                     # operator re-delegation within the account's group
+just -f off-chain/Justfile rebalance <pool>                     # manual operator re-delegation within the account's group
 just -f off-chain/Justfile withdraw                             # withdraw rewards and pay treasury fee (--allow-zero for 0)
 just -f off-chain/Justfile close                                # withdraw remaining rewards and deregister for 2 ADA refund
 just -f off-chain/Justfile reclaim                              # move base-address ADA back to owner wallet (or pass <lovelace>)
+```
+
+On a public network (Koios or Blockfrost; Yaci DevKit has no stake-pool metrics
+endpoints), inspect pools and run the operator service:
+
+```bash
+just -f off-chain/Justfile provider-check <stake-address>       # check provider block, protocol parameters, and stake status
+just -f off-chain/Justfile pools core                           # rank pools in a Settings group (or pass --pools <id,id,...>)
+just -f off-chain/Justfile operator --dry-run                   # discover accounts and evaluate moves (--every <sec>, --accounts <file>, threshold flags)
 ```
 
 A partial `reclaim <lovelace>` needs some ADA in the owner wallet for the fee;

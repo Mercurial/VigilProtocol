@@ -71,6 +71,11 @@ reclaim lovelace="": _install
 rebalance pool *args="": _install
     npx tsx src/cli.ts rebalance {{pool}} {{args}}
 
+# Run the operator service over discovered (or --accounts <file>) accounts.
+# Accepts: --dry-run --accounts <file> --every <seconds> --max-saturation <n> --live-epochs <n> --recent-epochs <n> --min-improvement <n> --cooldown-epochs <n>
+operator *args="": _install
+    npx tsx src/cli.ts operator {{args}}
+
 # Owner withdraws all staking rewards and pays the tagged treasury fee output.
 # Pass --allow-zero to submit a zero-reward withdrawal.
 withdraw *args="": _install
