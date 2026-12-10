@@ -87,17 +87,63 @@ Working today:
   MeshJS CIP-30 `BrowserWallet`, with live mode (user-supplied Blockfrost or
   Koios provider) and demo mode (`/app?demo`), offline unit tests, and a
   separate devnet live-mode end-to-end test (`just test-frontend-e2e`).
-- Preprod deployment: Settings policy
-  `827c819522336bb92eb1850aedcb9f885618b687405ac9cd6fc36b5d`, a group of twelve
-  preprod pools, and an operator that has moved a demo account off a pool that
-  stopped making blocks. The web app's live mode reads this deployment.
+- [Preprod deployment](#preprod-deployment): Settings, a group of twelve
+  preprod pools, and an operator service that has moved a demo account off a
+  pool that stopped making blocks. The web app's live mode reads this
+  deployment.
 
 Not yet:
 
 - Signing in the web app with a wallet extension has not been tried; the
   devnet end-to-end test signs with a key wallet.
 - A reward withdrawal on preprod, where rewards take two to three five-day
-  epochs to arrive. The devnet test covers withdrawal and its fee.
+  epochs to arrive. The off-chain devnet lifecycle test covers withdrawal and
+  its fee.
+
+## Preprod deployment
+
+Vigil runs on the preprod testnet. The web app's live mode uses this
+deployment, and an operator service checks its accounts every 15 minutes.
+
+| | |
+|---|---|
+| Settings policy ID | `827c819522336bb92eb1850aedcb9f885618b687405ac9cd6fc36b5d` |
+| Settings token name | `73657474696e6773` (`settings`) |
+| Settings script address | `addr_test1wzp8eqv4ygekhwfwkxzs4mwtn7y9vx9ksaq94jwddlpkkhgaa90ap` |
+| Delay before a Settings change applies | 1 hour |
+| Settings launch | [`64176f27…5643`](https://preprod.cardanoscan.io/transaction/64176f272a25c31f95d0df63eeab3468fe51a1aad3e135e312f68c8df8be5643) |
+| Operator key hash | `3934da6ce47079b8d8cf180531dbc54014b833c85537f00aa65d6c76` |
+| Fee treasury | `addr_test1qp9lthpv0yccg0sq8gnrgvpzvwdxwmpk89u08tptqkpa6x03tn3hwqp67ehht9t58sv8zul0k789j95nhyvqedm0tv6qluxvd4` |
+
+Each account is the `account` validator with its own parameters (owner,
+Settings instance, group, fee, treasury), so each account has its own script
+hash. The demo account:
+
+| | |
+|---|---|
+| Account script hash (its stake credential) | `b4550ebfced9cb8e1f76530dad6e62326ed0839208735f73285cc785` |
+| Account address | `addr_test1yzydt3akmzjt5skyax2t9yjscv4ug83z9jlzwgzudq7wkwd5258tlnkeew8p7ajnpkkkuc3jdmgg8ysgwd0hx2zuc7zs774uct` |
+| Reward address | `stake_test17z692r4lemvuhrslwefsmttwvgexa5yrjgy8xhmn9pwv0pgfp8t4y` |
+| Opened, delegated to ADACT | [`08fa05d8…3a23`](https://preprod.cardanoscan.io/transaction/08fa05d832c561ecd571cddeef02e60928afe5c6261047ac28b9f7ee18c43a23) |
+| Deposit of 1,000 tADA | [`a083f64b…1bd8`](https://preprod.cardanoscan.io/transaction/a083f64ba844455320aa5595435ae8115930d934cc5dbd5f4b80bd899bad1bd8) |
+| Operator moved it to GRADA | [`091b25c5…c55e`](https://preprod.cardanoscan.io/transaction/091b25c5236afe883113bfd47a15b62342879af9f497cda2154fc8e7f936c55e) |
+
+Group `core` holds twelve preprod pools. Ten pass Vigil's checks today. Two are
+listed to show what Vigil reacts to: ADACT has made no blocks since epoch 324,
+and RUST1 is above the 90% saturation limit. The demo account was opened on
+ADACT. The operator's next pass moved it to GRADA, the best eligible pool, and
+wrote the reason on chain under metadata label `84445`: code `no_blocks`, with
+no blocks in either of the last two epochs. The pass after that left it where
+it was.
+
+An earlier demo account, opened before the validator checked the Settings
+address itself, went through the rest of the lifecycle on preprod: the
+operator moved it
+([`61e28161…2473`](https://preprod.cardanoscan.io/transaction/61e28161b6641c1d5ffccf8f148c62ae58361e588649bd9755a837ce79d72473)),
+its owner closed it
+([`999d1b29…93af`](https://preprod.cardanoscan.io/transaction/999d1b29086066acee842f1404359a326bdc70e048a074684e0e020a35fe93af))
+and reclaimed the ADA
+([`4d0ea007…0690`](https://preprod.cardanoscan.io/transaction/4d0ea0078ae38efb28fc31a674c42de8dc66929d868003be8dc216dd056d0690)).
 
 ## Repository layout
 
@@ -181,7 +227,20 @@ just -f off-chain/Justfile reclaim                              # move base-addr
 ```
 
 On a public network (Koios or Blockfrost; Yaci DevKit has no stake-pool metrics
-endpoints), inspect pools and run the operator service:
+endpoints), inspect pools and run the operator service. The network comes from
+`CARDANO_NETWORK`, in the root `.env` or in the shell, and the provider from
+`off-chain/.env.local` or the shell (see `off-chain/.env.example`). A running
+devnet's `INDEXER_URL` in the root `.env`, or a Blockfrost setting, wins over
+`KOIOS_URL`. To read the preprod deployment with public Koios and no key, run
+this after `just build`; the copy replaces any `off-chain/settings.json` you
+already have:
+
+```bash
+cp frontend/src/deployment.json off-chain/settings.json
+CARDANO_NETWORK=preprod KOIOS_URL=https://preprod.koios.rest/api/v1 just -f off-chain/Justfile pools core
+```
+
+The commands:
 
 ```bash
 just -f off-chain/Justfile provider-check <stake-address>       # check provider block, protocol parameters, and stake status
