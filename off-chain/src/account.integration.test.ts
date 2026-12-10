@@ -403,6 +403,12 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
         expect(funded.controlledStake).toBeGreaterThanOrEqual(depositLovelace);
       });
 
+      const operatorAdmission = {
+        treasury: treasury.address,
+        minFeeBps: DEFAULT_FEE_BPS,
+        minStakeLovelace: 100_000_000n,
+      };
+
       // 2c. Discover the opened account via metadata label 84445 and confirm an
       //     operator pass leaves a healthy account in place.
       const metadataSource = { kind: "yaci" as const, url: indexerUrl };
@@ -450,6 +456,7 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
           deployment,
           poolSource: healthySource,
           accounts: discovered,
+          admission: operatorAdmission,
           submit: (built) => submit(built),
         });
         expect(stayPass.status).toBe("ok");
@@ -640,6 +647,7 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
           deployment,
           poolSource: retiringSource,
           accounts: discovered,
+          admission: operatorAdmission,
           submit: (built) => submit(built),
           confirmTimeoutMs,
           waitOptions,
@@ -688,6 +696,7 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
           deployment,
           poolSource: retiringSource,
           accounts: discovered,
+          admission: operatorAdmission,
           metadataSource,
           submit: (built) => submit(built),
         });

@@ -19,7 +19,11 @@ import { describe, expect, it, vi } from "vitest";
 
 import { type AccountParams, DEFAULT_FEE_BPS, deriveAccount, hasBundledBlueprint } from "./account.js";
 import { decodeVigilMetadata, VIGIL_METADATA_LABEL } from "./metadata.js";
-import { runOperatorPass } from "./operator.js";
+import {
+  DEFAULT_MIN_STAKE_LOVELACE,
+  type OperatorAdmission,
+  runOperatorPass,
+} from "./operator.js";
 import type { PoolEpochMetrics, PoolMetrics } from "./optimizer.js";
 import type { PoolSource } from "./pools.js";
 import {
@@ -44,6 +48,15 @@ const POOL_B = serializePoolId(POOL_B_HASH);
 const POOL_C = serializePoolId(POOL_C_HASH);
 
 const TREASURY = serializeAddressObj(pubKeyAddress("44".repeat(28), "45".repeat(28), false), 0);
+const OTHER_TREASURY = serializeAddressObj(
+  pubKeyAddress("46".repeat(28), "47".repeat(28), false),
+  0,
+);
+const ADMISSION: OperatorAdmission = {
+  treasury: TREASURY,
+  minFeeBps: DEFAULT_FEE_BPS,
+  minStakeLovelace: DEFAULT_MIN_STAKE_LOVELACE,
+};
 
 function recent(ret: number, count = 5): PoolEpochMetrics[] {
   return Array.from({ length: count }, (_, i) => ({
@@ -207,23 +220,27 @@ async function setupEnv(options: {
   ];
   fetcher.addUTxOs([settingsUtxo, ...operatorUtxos]);
 
-  const makeAccount = (ownerHexByte: string, group = "core"): AccountParams => ({
+  const makeAccount = (
+    ownerHexByte: string,
+    group = "core",
+    overrides?: Partial<Pick<AccountParams, "feeBps" | "treasury">>,
+  ): AccountParams => ({
     ownerKeyHash: ownerHexByte.repeat(28),
     settingsPolicy: settingsRef.policyId,
     settingsTokenName: settingsRef.tokenName,
     group,
-    feeBps: DEFAULT_FEE_BPS,
-    treasury: TREASURY,
+    feeBps: overrides?.feeBps ?? DEFAULT_FEE_BPS,
+    treasury: overrides?.treasury ?? TREASURY,
   });
 
-  const setActivePool = (params: AccountParams, poolId: string) => {
+  const setActivePool = (params: AccountParams, poolId: string, balance = "10000000000") => {
     const derived = deriveAccount(params, 0);
     statuses.set(derived.rewardAddress, {
       kind: "info",
       info: {
         poolId,
         active: true,
-        balance: "10000000000",
+        balance,
         rewards: "0",
         withdrawals: "0",
       },
@@ -288,6 +305,7 @@ describe.runIf(hasBundledBlueprint())("runOperatorPass (offline with fakes)", ()
       deployment: DEPLOYMENT,
       poolSource,
       accounts: [acc],
+      admission: ADMISSION,
       submit: async (built) => {
         builtTxs.push(built);
         await built.sign();
@@ -365,6 +383,7 @@ describe.runIf(hasBundledBlueprint())("runOperatorPass (offline with fakes)", ()
       deployment: DEPLOYMENT,
       poolSource,
       accounts: [acc],
+      admission: ADMISSION,
       submit,
     });
 
@@ -389,6 +408,7 @@ describe.runIf(hasBundledBlueprint())("runOperatorPass (offline with fakes)", ()
       deployment: DEPLOYMENT,
       poolSource,
       accounts: [acc],
+      admission: ADMISSION,
       submit,
     });
 
@@ -413,6 +433,7 @@ describe.runIf(hasBundledBlueprint())("runOperatorPass (offline with fakes)", ()
       deployment: DEPLOYMENT,
       poolSource,
       accounts: [acc],
+      admission: ADMISSION,
       submit,
     });
 
@@ -437,6 +458,7 @@ describe.runIf(hasBundledBlueprint())("runOperatorPass (offline with fakes)", ()
       deployment: DEPLOYMENT,
       poolSource,
       accounts: [acc],
+      admission: ADMISSION,
       submit,
     });
 
@@ -474,6 +496,7 @@ describe.runIf(hasBundledBlueprint())("runOperatorPass (offline with fakes)", ()
       deployment: DEPLOYMENT,
       poolSource,
       accounts: [badAcc, goodAcc],
+      admission: ADMISSION,
       submit,
       waitForConfirmation: confirm,
     });
@@ -509,6 +532,7 @@ describe.runIf(hasBundledBlueprint())("runOperatorPass (offline with fakes)", ()
       deployment: DEPLOYMENT,
       poolSource,
       accounts: [acc],
+      admission: ADMISSION,
       dryRun: true,
       submit,
     });
@@ -552,6 +576,7 @@ describe.runIf(hasBundledBlueprint())("runOperatorPass (offline with fakes)", ()
       deployment: DEPLOYMENT,
       poolSource: { fetchPools },
       accounts: [core1, core2, growth1],
+      admission: ADMISSION,
       dryRun: true,
     });
 
@@ -582,6 +607,7 @@ describe.runIf(hasBundledBlueprint())("runOperatorPass (offline with fakes)", ()
       deployment: DEPLOYMENT,
       poolSource,
       accounts: [acc],
+      admission: ADMISSION,
       submit,
     });
     expect(stayReport.accounts[0]!.error).toBeUndefined();
@@ -596,6 +622,7 @@ describe.runIf(hasBundledBlueprint())("runOperatorPass (offline with fakes)", ()
       deployment: DEPLOYMENT,
       poolSource,
       accounts: [acc],
+      admission: ADMISSION,
       decide: () => ({ action: "move", poolId: POOL_A, reason: { code: "better_return", currentReturn: 0.03, bestReturn: 0.04 } }),
       submit,
     });
@@ -628,6 +655,7 @@ describe.runIf(hasBundledBlueprint())("runOperatorPass (offline with fakes)", ()
       deployment: DEPLOYMENT,
       poolSource: softSource,
       accounts: [softAcc],
+      admission: ADMISSION,
       currentEpoch: 330,
       lastMoveEpochs: new Map([[softDerived.scriptHash, 329]]),
       submit,
@@ -651,6 +679,7 @@ describe.runIf(hasBundledBlueprint())("runOperatorPass (offline with fakes)", ()
       deployment: DEPLOYMENT,
       poolSource: hardSource,
       accounts: [hardAcc],
+      admission: ADMISSION,
       currentEpoch: 330,
       lastMoveEpochs: new Map([[hardDerived.scriptHash, 330]]),
       submit,
@@ -660,5 +689,83 @@ describe.runIf(hasBundledBlueprint())("runOperatorPass (offline with fakes)", ()
     expect(hardMove.accounts[0]!.decision?.action).toBe("move");
     expect(hardMove.accounts[0]!.decision?.reason.code).toBe("retiring");
     expect(submit).toHaveBeenCalledTimes(1);
+  });
+
+  it("enforces admission: skips other treasury, low fee, and low stake while serving matching accounts", async () => {
+    const env = await setupEnv({});
+    const otherTreasuryAcc = env.makeAccount("71", "core", { treasury: OTHER_TREASURY });
+    const lowFeeAcc = env.makeAccount("72", "core", { feeBps: DEFAULT_FEE_BPS - 1 });
+    const lowStakeAcc = env.makeAccount("73", "core");
+    const matchingAcc = env.makeAccount("74", "core");
+
+    env.setActivePool(otherTreasuryAcc, POOL_A, "500000000");
+    env.setActivePool(lowFeeAcc, POOL_A, "500000000");
+    env.setActivePool(lowStakeAcc, POOL_A, (DEFAULT_MIN_STAKE_LOVELACE - 1n).toString());
+    env.setActivePool(matchingAcc, POOL_A, DEFAULT_MIN_STAKE_LOVELACE.toString());
+
+    const poolSource: PoolSource = {
+      fetchPools: vi.fn(async () => [
+        makePool({ id: POOL_A, retiringEpoch: 335 }),
+        makePool({ id: POOL_B, recent: recent(0.032) }),
+      ]),
+    };
+    const decide = vi.fn(
+      () =>
+        ({
+          action: "move",
+          poolId: POOL_B,
+          reason: { code: "retiring", retiringEpoch: 335 },
+        }) as const,
+    );
+    const submit = vi.fn(async (built: BuiltTx) => built.txHash);
+    const confirm = vi.fn(async () => {});
+
+    const report = await runOperatorPass({
+      provider: env.provider,
+      wallet: env.operator.wallet,
+      network: "preview",
+      deployment: DEPLOYMENT,
+      poolSource,
+      accounts: [otherTreasuryAcc, lowFeeAcc, lowStakeAcc, matchingAcc],
+      admission: ADMISSION,
+      decide,
+      submit,
+      waitForConfirmation: confirm,
+    });
+
+    expect(report.status).toBe("ok");
+    expect(report.accounts).toHaveLength(4);
+
+    const [rTreasury, rFee, rStake, rMatch] = report.accounts;
+    expect(rTreasury).toMatchObject({
+      skipped: "other treasury",
+      decision: null,
+      txHash: null,
+    });
+    expect(rTreasury!.error).toBeUndefined();
+
+    expect(rFee).toMatchObject({
+      skipped: "fee below minimum",
+      decision: null,
+      txHash: null,
+    });
+    expect(rFee!.error).toBeUndefined();
+
+    expect(rStake).toMatchObject({
+      skipped: "stake below minimum",
+      decision: null,
+      txHash: null,
+    });
+    expect(rStake!.error).toBeUndefined();
+
+    expect(rMatch!.skipped).toBeUndefined();
+    expect(rMatch!.error).toBeUndefined();
+    expect(rMatch!.decision?.action).toBe("move");
+    expect(rMatch!.txHash).toMatch(/^[0-9a-f]{64}$/);
+
+    // Only the matching account was evaluated and submitted.
+    expect(decide).toHaveBeenCalledTimes(1);
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(confirm).toHaveBeenCalledTimes(1);
   });
 });

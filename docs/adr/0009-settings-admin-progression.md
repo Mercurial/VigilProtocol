@@ -36,15 +36,27 @@ Today that single key cannot:
 
 - **Buys:** Simple, fast operational setup while the protocol is brought up,
   with strict on-chain bounds on what the admin key can affect.
-- **Costs:** Single point of failure for Settings updates today; a compromised
-  admin key could install a hostile operator and pool group after the
-  configured delay (0 by default), or close Settings, which stops the operator
-  and leaves owners in control. Because `proposeAuth` and `applyAuth` are fixed
-  parameters of ContractsLibrary's `settings_typed` validator, and every
-  account is parameterised by the Settings instance it reads, moving from a key
-  to a multisig or DAO means deploying a new Settings instance and every owner
-  opening a new account at a new address (unless a script credential is used
-  from launch).
+- **Costs:** Single point of failure for Settings updates today. If the admin
+  key is stolen, after `applyDelay` plus the proposal window the thief can
+  appoint their own operator, replace every group with a hostile pool (for
+  example 100% margin), and move every account to it — redirecting all future
+  staking rewards until each owner closes their account and reclaims their ADA.
+  Owners cannot stay registered and opt out (the hostile operator can move them
+  back in the next block), and delegation changes take about two epochs to
+  settle. With a single shared key, overwriting the thief's proposal is an
+  indefinite race; the real admin's only decisive move is to close Settings
+  immediately, which permanently ends automatic re-delegation for existing
+  accounts with no funds lost. Moreover, pausing and replacing the operator are
+  both Settings updates and wait for `applyDelay`, so a longer delay protects
+  owners against a stolen admin key while lengthening the life of a stolen
+  operator key; the bound on operator damage is therefore the quality of the
+  curated group list, not the pause flag. Because `proposeAuth` and `applyAuth`
+  are fixed parameters of ContractsLibrary's `settings_typed` validator, and
+  every account is parameterised by the Settings instance it reads, moving from
+  a key to a multisig or DAO means deploying a new Settings instance and every
+  owner opening a new account at a new address (unless a script credential is
+  used from launch). Mainnet therefore requires a multisig or script admin and
+  an `applyDelay` of at least one epoch (`432,000,000` ms).
 - **Rules out:** Decentralised Settings governance in the current version.
 
 ## Alternatives considered

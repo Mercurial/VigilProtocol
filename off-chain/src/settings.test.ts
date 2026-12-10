@@ -169,6 +169,23 @@ describe("Vigil Settings off-chain", () => {
     expect(() => decodeSettings(unwrapped)).toThrow(/VigilSettings/);
   });
 
+  it("rejects Settings values with duplicate group keys", () => {
+    // Hand-built Plutus CBOR: VigilSettings { config: Config { operator, paused: False,
+    // groups: [("core", [POOL_A]), ("core", [POOL_B])] } } (map of 2 entries with key "core").
+    const duplicateGroupsCbor =
+      "d8799fd8799fd8799f581c" +
+      OP_KEY +
+      "ffd87980a2" +
+      "44636f72659f581c" +
+      POOL_A +
+      "ff" +
+      "44636f72659f581c" +
+      POOL_B +
+      "ffffff";
+    const datumCbor = "d8799f" + duplicateGroupsCbor + "d87a80d87a80ff";
+    expect(() => decodeSettings(datumCbor)).toThrow(/duplicate group key "core"/);
+  });
+
   it("normalizes pool ids from bech32 and hex", () => {
     const bech32 = serializePoolId(POOL_A);
     expect(toPoolKeyHash(bech32)).toBe(POOL_A);

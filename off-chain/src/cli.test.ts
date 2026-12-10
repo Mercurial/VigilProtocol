@@ -24,7 +24,11 @@ const ENV_KEYS = [
   "KOIOS_TOKEN",
   "DEMETER_API_KEY",
   "MNEMONIC",
+  "VIGIL_TREASURY",
 ] as const;
+
+const TEST_TREASURY =
+  "addr_test1qz2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzer3jcu5d8ps7zex2k2xt3uqxgjqnnj83ws8lhrn648jjxtwq2ytjqp";
 
 describe("CLI wiring: pools and unreachable providers", () => {
   const savedEnv = new Map<string, string | undefined>();
@@ -167,7 +171,12 @@ describe("CLI wiring: pools and unreachable providers", () => {
       process.chdir(tmp);
       const brewed = MeshWallet.brew();
       const mnemonic = Array.isArray(brewed) ? brewed.join(" ") : String(brewed);
-      setEnv({ CARDANO_NETWORK: "preprod", BLOCKFROST_URL: secretUrl, MNEMONIC: mnemonic });
+      setEnv({
+        CARDANO_NETWORK: "preprod",
+        BLOCKFROST_URL: secretUrl,
+        MNEMONIC: mnemonic,
+        VIGIL_TREASURY: TEST_TREASURY,
+      });
       await expect(runCli(["operator", "--dry-run"])).rejects.toThrow(
         /^Could not reach blockfrost-url provider\.$/,
       );
@@ -184,6 +193,47 @@ describe("CLI wiring: pools and unreachable providers", () => {
         "Operator pass failed: Could not reach blockfrost-url provider.",
         "Operator pass failed: Could not reach blockfrost-url provider.",
       ]);
+    } finally {
+      process.chdir(origCwd);
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("stops `operator` without a treasury, requires `--delay` on `settings-init`, and refuses short delays on mainnet", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "vigil-cli-sec-"));
+    const origCwd = process.cwd();
+    try {
+      process.chdir(tmp);
+      const brewed = MeshWallet.brew();
+      const mnemonic = Array.isArray(brewed) ? brewed.join(" ") : String(brewed);
+
+      // `operator` without --treasury or VIGIL_TREASURY stops cleanly.
+      setEnv({
+        CARDANO_NETWORK: "preprod",
+        BLOCKFROST_URL: "http://127.0.0.1:1",
+        MNEMONIC: mnemonic,
+      });
+      await expect(runCli(["operator", "--dry-run"])).rejects.toThrow(
+        /Missing treasury address.*--treasury.*VIGIL_TREASURY/,
+      );
+
+      // `settings-init` without --delay fails before touching the network.
+      await expect(runCli(["settings-init"])).rejects.toThrow(
+        /Missing required flag --delay <ms>/,
+      );
+
+      // `settings-init` on mainnet refuses any delay below one epoch (432,000,000 ms).
+      setEnv({
+        CARDANO_NETWORK: "mainnet",
+        BLOCKFROST_URL: "http://127.0.0.1:1",
+        MNEMONIC: mnemonic,
+      });
+      await expect(runCli(["settings-init", "--delay", "0"])).rejects.toThrow(
+        /--delay on mainnet must be at least one epoch \(432000000 ms\)/,
+      );
+      await expect(runCli(["settings-init", "--delay", "431999999"])).rejects.toThrow(
+        /--delay on mainnet must be at least one epoch \(432000000 ms\)/,
+      );
     } finally {
       process.chdir(origCwd);
       rmSync(tmp, { recursive: true, force: true });

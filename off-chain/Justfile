@@ -42,8 +42,8 @@ pools *args="": _install
     npx tsx src/cli.ts pools {{args}}
 
 # Launch the Settings instance owned by your wallet's key and save it to
-# settings.json. Accepts optional flags:
-# --delay <ms> --operator <pkh> --paused true|false --groups <json> --group <id=p1,p2>
+# settings.json. Requires --delay <ms> (at least 432000000 on mainnet; 0 on a devnet).
+# Optional flags: --operator <pkh> --paused true|false --groups <json> --group <id=p1,p2>
 settings-init *args="": _install
     npx tsx src/cli.ts settings-init {{args}}
 
@@ -72,7 +72,8 @@ rebalance pool *args="": _install
     npx tsx src/cli.ts rebalance {{pool}} {{args}}
 
 # Run the operator service over discovered (or --accounts <file>) accounts.
-# Accepts: --dry-run --accounts <file> --every <seconds> --max-saturation <n> --live-epochs <n> --recent-epochs <n> --min-improvement <n> --cooldown-epochs <n>
+# Needs --treasury <addr> or VIGIL_TREASURY; accepts --min-fee-bps <n> --min-stake <lovelace>
+# --dry-run --accounts <file> --every <seconds> --max-saturation <n> --live-epochs <n> --recent-epochs <n> --min-improvement <n> --cooldown-epochs <n>
 operator *args="": _install
     npx tsx src/cli.ts operator {{args}}
 

@@ -45,12 +45,13 @@ and documented in `spec/vigil.md`:
   and `--accounts <file>` remains available as an explicit fallback.
 - **Known limit:** every pass reads the whole label history, and one read covers
   at most 100 pages (10,000 entries on Blockfrost and Yaci Store, 100,000 on
-  Koios). Past that the read fails and the operator pass with it, because a
-  partial list would hide later accounts and later moves without a trace.
-  `--accounts <file>` does not lift the limit: the cool-down reads the same
-  history. Reaching it takes spam that costs a fee per entry, or the protocol's
-  own growth; the fix is an index that reads only what is new since the last
-  pass.
+  Koios). Filling those 10,000 entries takes about 10,000 fee-paying
+  transactions — roughly 1,700 ADA at ~0.17 ADA per minimal transaction (an
+  estimate from the fee formula, not measured). Once full, the read fails and
+  every operator pass stops for every user until discovery is updated to read
+  incrementally (only what is new since the last pass); `--accounts <file>` does
+  not lift the limit because the cool-down reads the same label history. Nobody
+  loses ADA or rewards: existing accounts simply stay on their current pools.
 - **Rules out:** Discovering accounts that were opened without attaching the
   label `84445` announcement unless supplied explicitly.
 

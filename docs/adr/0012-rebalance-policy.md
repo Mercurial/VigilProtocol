@@ -18,9 +18,18 @@ version deliberately omits.
 
 Each operator pass reads Settings once (stopping early if paused or if the
 wallet is not `config.operator`), fetches each group's pool metrics once from
-`PoolSource`, and runs pure `decideRebalance` (`off-chain/src/optimizer.ts`) per
-account with these defaults (each overridable via CLI flags):
+`PoolSource`, checks an admission rule per account, and runs pure
+`decideRebalance` (`off-chain/src/optimizer.ts`) for admitted accounts with
+these defaults (each overridable via CLI flags):
 
+- **Admission rule (`admission`):** an account is served only if its `treasury`
+  matches the operator's treasury (`--treasury` or `VIGIL_TREASURY`, required by
+  the CLI), its `feeBps` is at least `minFeeBps` (default `500` bps), and its
+  on-chain `controlledStake` is at least `minStakeLovelace` (default `100` ADA).
+  Failing accounts are reported as skipped (`other treasury`, `fee below
+  minimum`, or `stake below minimum`) with no decision and no transaction. This
+  stops strangers from announcing zero-fee, other-treasury, or dust accounts to
+  free-ride on or drain operator transaction fees.
 - `maxSaturation = 0.9` — pools at or above 90% saturation are ineligible.
 - `liveEpochs = 2` — a pool must have produced at least 1 block in each of the
   last 2 completed epochs.
@@ -47,6 +56,10 @@ moves only on `better_return` once past `cooldownEpochs`, and stays when
 
 Deliberately not implemented yet:
 
+- No per-epoch move budget: enforcing a move budget per account would have to
+  trust unauthenticated label `84445` rebalance records, which would let any
+  third party freeze a victim's account out of rebalancing for an epoch with one
+  cheap forged metadata transaction.
 - No account-size-aware saturation check (moving a very large account could push
   the target pool past `maxSaturation`).
 - One transaction per moved account (multi-account batching is the next step).

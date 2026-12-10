@@ -282,6 +282,9 @@ function decodeBool(value: PlutusJson | undefined): boolean {
   return tag === 1;
 }
 
+/** Minimum Settings applyDelay on mainnet: one 5-day epoch in milliseconds. */
+export const MAINNET_MIN_APPLY_DELAY_MS = 432_000_000;
+
 function decodeGroups(value: PlutusJson | undefined): Record<string, string[]> {
   if (!Array.isArray(value?.map)) {
     throw new Error("Settings value has invalid groups Pairs");
@@ -292,6 +295,11 @@ function decodeGroups(value: PlutusJson | undefined): Record<string, string[]> {
       throw new Error("Settings value has malformed group entry");
     }
     const groupId = hexToString(entry.k.bytes);
+    // Reject duplicates: on-chain `pairs.get_first` takes the first entry while
+    // plain JS object assignment would overwrite it with the last.
+    if (Object.hasOwn(groups, groupId)) {
+      throw new Error(`Settings value has duplicate group key "${groupId}"`);
+    }
     const pools: string[] = [];
     for (const item of entry.v.list) {
       if (typeof item?.bytes !== "string" || !HEX_28_BYTES.test(item.bytes)) {
@@ -370,10 +378,16 @@ export type SettingsInput = {
 export async function launchSettings(
   input: SettingsInput & {
     config?: Partial<VigilConfig>;
-    applyDelay?: number;
+    /** Minimum delay in ms between proposing and applying Settings updates. */
+    applyDelay: number;
     minUtxoLovelace?: bigint;
   },
 ): Promise<{ built: BuiltTx; deployment: SettingsDeployment }> {
+  if (!Number.isSafeInteger(input.applyDelay) || input.applyDelay < 0) {
+    throw new Error(
+      `Invalid applyDelay: expected non-negative integer ms, got ${input.applyDelay}`,
+    );
+  }
   const builder = new TxBuilder({ network: input.network, provider: input.provider });
   const { utxos, changeAddress } = await builder.readPayer(input.wallet);
   const seed = utxos[0];
@@ -383,7 +397,7 @@ export async function launchSettings(
   const deployment: SettingsDeployment = {
     seedUtxo: { txHash: seed.txHash, outputIndex: seed.outputIndex },
     authKeyHash,
-    applyDelay: input.applyDelay ?? 0,
+    applyDelay: input.applyDelay,
   };
   const initialConfig: VigilConfig = normalizeConfig({
     operator: input.config?.operator ?? { kind: "key", hash: authKeyHash },
@@ -427,7 +441,7 @@ export class ProtocolSettings {
     if (utxo === undefined) {
       throw new Error(
         `Settings UTxO not found at ${this.ref.address}. ` +
-          "Launch it first (`just settings-init`).",
+          "Launch it first (`just settings-init --delay <ms>`).",
       );
     }
     return { utxo, ...decodeSettings(utxo.output.plutusData!) };
