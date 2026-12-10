@@ -240,3 +240,21 @@ The shim shows up in `ps` as `bash`, not `yaci-devkit`.
   and made `frontend/src/api/provider.ts` route empty or public Koios URLs through
   `${location.origin}/koios/${network}` in a browser while leaving custom URLs and Node/Vitest runs
   unchanged. A static deployment needs Blockfrost, a CORS-enabled Koios endpoint, or its own proxy.
+
+### 15. Public Koios preprod is several servers that do not agree
+
+- **What happened:** while deploying to preprod through `https://preprod.koios.rest/api/v1`
+  (10 Dec 2026), about one call in three failed: a transaction built right after another was
+  rejected with `All inputs are spent. Transaction has probably already been included`, a funded
+  wallet had "no UTxOs", the Settings UTxO was "not found" seconds after `status` had shown it,
+  a submit failed with `TxSubmitFail … Network.Socket.connect … does not exist`, and one command
+  printed only `{}`.
+- **Cause:** the name is served by several instances. Repeated `GET /tip` calls returned tips
+  about 20 blocks (six and a half minutes) apart, so a read can land on a server that has not seen
+  the previous transaction; one instance had a broken submit backend. The `{}` is MeshJS 2.0.1:
+  its providers `JSON.stringify` a non-HTTP error, which gives `{}`, and throw that string.
+- **Workaround:** every step succeeded within one to three tries a few seconds apart, and no
+  rejected transaction was ever half-applied. The CLI now gives the empty error a message, the
+  web app reports these answers as provider trouble with a retry, and a confirmed transaction is
+  never shown as pending again. A Blockfrost project or a Koios token on a single instance avoids
+  it.
