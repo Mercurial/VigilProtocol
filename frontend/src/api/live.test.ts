@@ -50,10 +50,18 @@ import {
   loadEnvProvider,
   loadStoredProvider,
   PROVIDER_TROUBLE_MESSAGE,
+  REVIEW_EXPIRED_MESSAGE,
   saveStoredProvider,
   type StorageLike,
 } from './provider'
-import { EPOCH_REWARD_CHANGED, isEpochRewardChanged, isTxRejected, TX_REJECTED } from './types'
+import {
+  EPOCH_REWARD_CHANGED,
+  isEpochRewardChanged,
+  isReviewExpired,
+  isTxRejected,
+  REVIEW_EXPIRED,
+  TX_REJECTED,
+} from './types'
 import {
   EXAMPLE_FEE_LOVELACE,
   EXAMPLE_REWARDS_LOVELACE,
@@ -146,6 +154,7 @@ async function setupFakeChain(options: {
   poolMetrics?: Record<string, PoolMetrics>
   metadataEntries?: Array<{ tx_hash: string; json_metadata: unknown }>
   onAccountGet?: (addr: string) => Promise<void>
+  onWalletUtxos?: () => Promise<void>
 }) {
   const fetcher = new OfflineFetcher('preprod')
   fetcher.addProtocolParameters(DEFAULT_PROTOCOL_PARAMETERS)
@@ -153,6 +162,7 @@ async function setupFakeChain(options: {
   const accountInfos = new Map<string, AccountInfo>()
   const submittedTxs: string[] = []
   let accountStatusReads = 0
+  let signCalls = 0
 
   const provider: VigilProvider = Object.assign(fetcher, {
     fetchCostModels: async () => [
@@ -225,8 +235,12 @@ async function setupFakeChain(options: {
     getNetworkId: async () => options.walletNetworkId ?? 0,
     getChangeAddress: async () => walletAddress,
     getLovelace: async () => '50000000',
-    getUtxos: async () => meshWallet.getUtxos(),
+    getUtxos: async () => {
+      if (options.onWalletUtxos) await options.onWalletUtxos()
+      return meshWallet.getUtxos()
+    },
     signTx: async (tx: string, partialSign?: boolean) => {
+      signCalls++
       if (options.declineSign) throw { code: 2, info: 'User declined to sign' }
       return meshWallet.signTx(tx, partialSign)
     },
@@ -347,7 +361,7 @@ async function setupFakeChain(options: {
     accountInfos,
     storage,
     submittedTxs,
-    counts: () => ({ poolFetches, blockFetches, settingsFetches, accountStatusReads }),
+    counts: () => ({ poolFetches, blockFetches, settingsFetches, accountStatusReads, signCalls }),
   }
 }
 
@@ -795,6 +809,7 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
     expect(wdCore.body.outputs.some((o) => o.address === TREASURY && o.value.coins === wdBuilt.vigilFeeLovelace)).toBe(true)
 
     // 3. Reclaim "all" drains every UTxO at the account address with no remainder left behind.
+    await env.api.buildTx('reclaim', { lovelace: 'all' })
     await env.api.reclaim('all')
     expect(env.submittedTxs).toHaveLength(3)
     const recCore = cst.Transaction.fromCbor(cst.HexBlob(env.submittedTxs[2]!)).toCore()
@@ -804,6 +819,279 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
       .reduce((sum, o) => sum + o.value.coins, 0n)
     expect(toWallet + recCore.body.fee).toBe(10_000_000n)
     expect(toWallet).toBeGreaterThan(9_000_000n)
+  })
+
+  it('pins CBOR outputs and certificates for deposit amount, partial reclaim, and close', async () => {
+    const env = await setupFakeChain({})
+    const session = await env.api.connect('lace')
+    const expected = deriveAccount(
+      {
+        ownerKeyHash: env.ownerPkh,
+        settingsPolicy: env.settingsRef.policyId,
+        settingsTokenName: SETTINGS_TOKEN_NAME,
+        group: 'core',
+        feeBps: DEPLOYMENT.feeBps,
+        treasury: DEPLOYMENT.treasury,
+      },
+      0,
+    )
+    env.accountInfos.set(expected.rewardAddress, {
+      active: true,
+      poolId: POOL_A,
+      balance: '10000000',
+      rewards: '8000000',
+      withdrawals: '0',
+    })
+    env.fetcher.addUTxOs([
+      {
+        input: { txHash: '47'.repeat(32), outputIndex: 0 },
+        output: { address: expected.baseAddress, amount: [{ unit: 'lovelace', quantity: '4000000' }] },
+      },
+      {
+        input: { txHash: '47'.repeat(32), outputIndex: 1 },
+        output: { address: expected.baseAddress, amount: [{ unit: 'lovelace', quantity: '6000000' }] },
+      },
+    ])
+    await env.api.getAccount(session)
+
+    // 1. Deposit sends the exact requested amount to the account base address.
+    await env.api.buildTx('deposit', 12_000_000n)
+    await env.api.deposit(12_000_000n)
+    const depCore = cst.Transaction.fromCbor(cst.HexBlob(env.submittedTxs[0]!)).toCore()
+    const depToAccount = depCore.body.outputs
+      .filter((o) => o.address === expected.baseAddress)
+      .reduce((sum, o) => sum + o.value.coins, 0n)
+    expect(depToAccount).toBe(12_000_000n)
+
+    // 2. Partial reclaim returns the exact requested amount to wallet and leaves the exact remainder at baseAddress.
+    await env.api.buildTx('reclaim', 3_000_000n)
+    await env.api.reclaim(3_000_000n)
+    const partCore = cst.Transaction.fromCbor(cst.HexBlob(env.submittedTxs[1]!)).toCore()
+    const accountInputs = new Map<string, bigint>([
+      [`${'47'.repeat(32)}#0`, 4_000_000n],
+      [`${'47'.repeat(32)}#1`, 6_000_000n],
+    ])
+    const spentFromAccount = partCore.body.inputs.reduce(
+      (sum, i) => sum + (accountInputs.get(`${i.txId}#${i.index}`) ?? 0n),
+      0n,
+    )
+    const remainderAtAccount = partCore.body.outputs
+      .filter((o) => o.address === expected.baseAddress)
+      .reduce((sum, o) => sum + o.value.coins, 0n)
+    expect(remainderAtAccount).toBeGreaterThan(0n)
+    expect(spentFromAccount - remainderAtAccount).toBe(3_000_000n)
+
+    // 3. Close deregisters the account stake credential (not a bare withdraw) and withdraws remaining rewards.
+    const closeBuilt = await env.api.buildTx('close')
+    await env.api.close()
+    const closeCore = cst.Transaction.fromCbor(cst.HexBlob(env.submittedTxs[2]!)).toCore()
+    const certs = closeCore.body.certificates ?? []
+    expect(certs.length).toBeGreaterThan(0)
+    expect(
+      certs.some(
+        (c) =>
+          (c.__typename === 'UnRegistrationCertificate' || c.__typename === 'StakeDeregistrationCertificate') &&
+          c.stakeCredential.hash === expected.scriptHash,
+      ),
+    ).toBe(true)
+    expect(closeCore.body.withdrawals).toHaveLength(1)
+    expect(closeCore.body.withdrawals![0]!.quantity).toBe(8_000_000n)
+    expect(
+      closeCore.body.outputs.some((o) => o.address === TREASURY && o.value.coins === closeBuilt.vigilFeeLovelace),
+    ).toBe(true)
+  })
+
+  it('refuses to sign without a matching, up-to-date prepared transaction (no quiet rebuild)', async () => {
+    const assertReviewExpired = async (fn: () => Promise<unknown>) => {
+      let caught: unknown
+      try {
+        await fn()
+      } catch (e) {
+        caught = e
+      }
+      expect(isReviewExpired(caught)).toBe(true)
+      expect((caught as Error).name).toBe(REVIEW_EXPIRED)
+      expect((caught as Error).message).toBe(REVIEW_EXPIRED_MESSAGE)
+    }
+
+    // (a) No prior buildTx, option mismatches (open pool / group, deposit amount, wrong kind), and cache invalidation.
+    const env = await setupFakeChain({})
+    const session = await env.api.connect('lace')
+    const expected = deriveAccount(
+      {
+        ownerKeyHash: env.ownerPkh,
+        settingsPolicy: env.settingsRef.policyId,
+        settingsTokenName: SETTINGS_TOKEN_NAME,
+        group: 'core',
+        feeBps: DEPLOYMENT.feeBps,
+        treasury: DEPLOYMENT.treasury,
+      },
+      0,
+    )
+    env.accountInfos.set(expected.rewardAddress, {
+      active: true,
+      poolId: POOL_A,
+      balance: '10000000',
+      rewards: '8000000',
+      withdrawals: '0',
+    })
+    env.fetcher.addUTxOs([
+      {
+        input: { txHash: '48'.repeat(32), outputIndex: 0 },
+        output: { address: expected.baseAddress, amount: [{ unit: 'lovelace', quantity: '10000000' }] },
+      },
+    ])
+    await env.api.getAccount(session)
+
+    // Calling an action before any buildTx throws ReviewExpired without touching the wallet.
+    await assertReviewExpired(() => env.api.withdraw())
+    expect(env.counts().signCalls).toBe(0)
+
+    // Review open on POOL_A -> calling open on POOL_B or another group or another kind throws ReviewExpired.
+    await env.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
+    await assertReviewExpired(() => env.api.open('core', POOL_B))
+    await assertReviewExpired(() => env.api.open('eco', POOL_A))
+    await assertReviewExpired(() => env.api.withdraw())
+    expect(env.counts().signCalls).toBe(0)
+
+    // Review deposit 10 ADA -> calling deposit 20 ADA throws ReviewExpired.
+    await env.api.buildTx('deposit', 10_000_000n)
+    await assertReviewExpired(() => env.api.deposit(20_000_000n))
+    expect(env.counts().signCalls).toBe(0)
+
+    // Review withdraw at 8 ADA -> invalidate cache and bump rewards to 50 ADA -> withdraw throws ReviewExpired.
+    await env.api.buildTx('withdraw')
+    env.api.invalidateCache?.()
+    env.accountInfos.set(expected.rewardAddress, {
+      active: true,
+      poolId: POOL_A,
+      balance: '10000000',
+      rewards: '50000000',
+      withdrawals: '0',
+    })
+    await assertReviewExpired(() => env.api.withdraw())
+    expect(env.counts().signCalls).toBe(0)
+
+    // (b) Failed submit clears the prepared slot; retrying without a fresh buildTx throws ReviewExpired.
+    let failFirstSubmit = true
+    const failEnv = await setupFakeChain({
+      submitError: () => {
+        if (!failFirstSubmit) return null
+        failFirstSubmit = false
+        return new Error('submit failed', { cause: new Error('OutsideValidityIntervalUTxO') })
+      },
+    })
+    await failEnv.api.connect('lace')
+    await failEnv.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
+    await expect(failEnv.api.open('core', POOL_A)).rejects.toThrow(/OutsideValidityIntervalUTxO/)
+    expect(failEnv.counts().signCalls).toBe(1)
+    await assertReviewExpired(() => failEnv.api.open('core', POOL_A))
+    expect(failEnv.counts().signCalls).toBe(1)
+
+    // (c) Second buildTx still in flight drops the previous prepared slot; action throws ReviewExpired.
+    let gateSecondBuild = false
+    let releaseSecondBuild: (() => void) | null = null
+    const flightEnv = await setupFakeChain({
+      onAccountGet: async () => {
+        if (gateSecondBuild) {
+          gateSecondBuild = false
+          await new Promise<void>((resolve) => {
+            releaseSecondBuild = resolve
+          })
+        }
+      },
+    })
+    const flightSession = await flightEnv.api.connect('lace')
+    const flightExpected = deriveAccount(
+      {
+        ownerKeyHash: flightEnv.ownerPkh,
+        settingsPolicy: flightEnv.settingsRef.policyId,
+        settingsTokenName: SETTINGS_TOKEN_NAME,
+        group: 'core',
+        feeBps: DEPLOYMENT.feeBps,
+        treasury: DEPLOYMENT.treasury,
+      },
+      0,
+    )
+    flightEnv.accountInfos.set(flightExpected.rewardAddress, {
+      active: true,
+      poolId: POOL_A,
+      balance: '10000000',
+      rewards: '8000000',
+      withdrawals: '0',
+    })
+    await flightEnv.api.getAccount(flightSession)
+    await flightEnv.api.buildTx('withdraw')
+    flightEnv.accountInfos.set(flightExpected.rewardAddress, {
+      active: true,
+      poolId: POOL_A,
+      balance: '10000000',
+      rewards: '50000000',
+      withdrawals: '0',
+    })
+    gateSecondBuild = true
+    const inFlightBuild = flightEnv.api.buildTx('withdraw')
+    while (!releaseSecondBuild) await new Promise<void>((r) => setTimeout(r, 1))
+    await assertReviewExpired(() => flightEnv.api.withdraw())
+    expect(flightEnv.counts().signCalls).toBe(0)
+    ;(releaseSecondBuild as () => void)()
+    await inFlightBuild
+    await flightEnv.api.withdraw()
+    expect(flightEnv.counts().signCalls).toBe(1)
+    const signedCore = cst.Transaction.fromCbor(cst.HexBlob(flightEnv.submittedTxs[0]!)).toCore()
+    expect(signedCore.body.withdrawals![0]!.quantity).toBe(50_000_000n)
+
+    // (d) Racing builds: older slow build resolving after a newer build must NOT overwrite the newer prepared tx.
+    let gateSlowBuild = false
+    let releaseSlowBuild: (() => void) | null = null
+    const raceEnv = await setupFakeChain({
+      onWalletUtxos: async () => {
+        if (gateSlowBuild) {
+          gateSlowBuild = false
+          await new Promise<void>((resolve) => {
+            releaseSlowBuild = resolve
+          })
+        }
+      },
+    })
+    const raceSession = await raceEnv.api.connect('lace')
+    const raceExpected = deriveAccount(
+      {
+        ownerKeyHash: raceEnv.ownerPkh,
+        settingsPolicy: raceEnv.settingsRef.policyId,
+        settingsTokenName: SETTINGS_TOKEN_NAME,
+        group: 'core',
+        feeBps: DEPLOYMENT.feeBps,
+        treasury: DEPLOYMENT.treasury,
+      },
+      0,
+    )
+    raceEnv.accountInfos.set(raceExpected.rewardAddress, {
+      active: true,
+      poolId: POOL_A,
+      balance: '10000000',
+      rewards: '0',
+      withdrawals: '0',
+    })
+    await raceEnv.api.getAccount(raceSession)
+
+    gateSlowBuild = true
+    const slow10 = raceEnv.api.buildTx('deposit', 10_000_000n)
+    while (!releaseSlowBuild) await new Promise<void>((r) => setTimeout(r, 1))
+    await raceEnv.api.buildTx('deposit', 20_000_000n)
+    ;(releaseSlowBuild as () => void)()
+    await slow10
+
+    // The 10 ADA slow build must not have overwritten the 20 ADA prepared tx.
+    await assertReviewExpired(() => raceEnv.api.deposit(10_000_000n))
+    expect(raceEnv.counts().signCalls).toBe(0)
+    await raceEnv.api.deposit(20_000_000n)
+    expect(raceEnv.counts().signCalls).toBe(1)
+    const raceDepCore = cst.Transaction.fromCbor(cst.HexBlob(raceEnv.submittedTxs[0]!)).toCore()
+    const raceDepAmount = raceDepCore.body.outputs
+      .filter((o) => o.address === raceExpected.baseAddress)
+      .reduce((sum, o) => sum + o.value.coins, 0n)
+    expect(raceDepAmount).toBe(20_000_000n)
   })
 
   it('prevents an in-flight read from writing stale data into the cache after invalidation', async () => {
@@ -894,28 +1182,86 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
     expect(Number.isNaN(account!.pool.saturation)).toBe(true)
     expect(account!.pool.name).not.toMatch(/Devnet pool/i)
 
-    // Also confirm mapPoolMetrics preserves exact optimizer scorePool annualised return.
+    // Also confirm mapPoolMetrics preserves exact optimizer scorePool annualised return on both preprod and preview.
     const sample = makePool({ id: POOL_A, recent: recent(0.0563) })
     const mapped = mapPoolMetrics(sample, 'preprod')
     expect(mapped.annualisedReturn).toBeCloseTo(scorePool(sample), 6)
     expect(annualisedReturn(mapped)).toBeCloseTo(0.0563, 6)
+    const mappedPreview = mapPoolMetrics(sample, 'preview')
+    expect(mappedPreview.annualisedReturn).toBeCloseTo(scorePool(sample), 6)
+    expect(annualisedReturn(mappedPreview)).toBeCloseTo(0.0563, 6)
   })
 
-  it('maps epoch-boundary withdrawal and close rejections to a plain message and allows a fresh rebuild', async () => {
+  it('maps rewards-changed withdrawal and close rejections to a plain message and never misclassifies other kinds or errors', async () => {
     const ledgerErrors = [
       'ConwayIncompleteWithdrawals (fromList [(RewardAccount ...)])',
       'WithdrawalsNotInRewards (fromList [(RewardAccount ...)])',
       'StakeKeyHasNonZeroAccountBalanceDELEG (Coin 1234567)',
     ]
 
-    for (const msg of ledgerErrors) {
-      let failOnce = true
+    for (const action of ['withdraw', 'close'] as const) {
+      for (const msg of ledgerErrors) {
+        let failOnce = true
+        const env = await setupFakeChain({
+          submitError: () => {
+            if (!failOnce) return null
+            failOnce = false
+            return new Error('submit failed', { cause: new Error(msg) })
+          },
+        })
+        const session = await env.api.connect('lace')
+        const derived = deriveAccount(
+          {
+            ownerKeyHash: env.ownerPkh,
+            settingsPolicy: env.settingsRef.policyId,
+            settingsTokenName: SETTINGS_TOKEN_NAME,
+            group: 'core',
+            feeBps: DEPLOYMENT.feeBps,
+            treasury: TREASURY,
+          },
+          0,
+        )
+        env.accountInfos.set(derived.rewardAddress, {
+          active: true,
+          poolId: POOL_A,
+          balance: '10000000000',
+          rewards: '8000000',
+          withdrawals: '0',
+        })
+        await env.api.getAccount(session)
+        await env.api.buildTx(action)
+
+        let caught: unknown
+        try {
+          if (action === 'withdraw') await env.api.withdraw()
+          else await env.api.close()
+        } catch (e) {
+          caught = e
+        }
+        expect(isEpochRewardChanged(caught)).toBe(true)
+        expect((caught as Error).name).toBe(EPOCH_REWARD_CHANGED)
+        expect((caught as Error).message).toBe(EPOCH_REWARD_CHANGED_MESSAGE)
+
+        // Rewards updated; fresh buildTx picks up the new amount and succeeds.
+        env.accountInfos.set(derived.rewardAddress, {
+          active: true,
+          poolId: POOL_A,
+          balance: '10000000000',
+          rewards: '25000000',
+          withdrawals: '0',
+        })
+        const rebuilt = await env.api.buildTx(action)
+        expect(rebuilt.withdrawnLovelace).toBe(25_000_000n)
+        expect(rebuilt.vigilFeeLovelace).toBe(calculateFee(25_000_000n, DEPLOYMENT.feeBps))
+        const res = action === 'withdraw' ? await env.api.withdraw() : await env.api.close()
+        expect(res.txHash).toHaveLength(64)
+      }
+    }
+
+    // Negative case 1: unrelated submit errors on withdraw or close must NOT map to EPOCH_REWARD_CHANGED.
+    for (const action of ['withdraw', 'close'] as const) {
       const env = await setupFakeChain({
-        submitError: () => {
-          if (!failOnce) return null
-          failOnce = false
-          return new Error('submit failed', { cause: new Error(msg) })
-        },
+        submitError: new Error('submit failed', { cause: new Error('ValueNotConservedUTxO') }),
       })
       const session = await env.api.connect('lace')
       const derived = deriveAccount(
@@ -937,37 +1283,80 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
         withdrawals: '0',
       })
       await env.api.getAccount(session)
-      await env.api.buildTx('withdraw')
-
+      await env.api.buildTx(action)
       let caught: unknown
       try {
-        await env.api.withdraw()
+        if (action === 'withdraw') await env.api.withdraw()
+        else await env.api.close()
       } catch (e) {
         caught = e
       }
-      expect(isEpochRewardChanged(caught)).toBe(true)
-      expect((caught as Error).name).toBe(EPOCH_REWARD_CHANGED)
-      expect((caught as Error).message).toBe(EPOCH_REWARD_CHANGED_MESSAGE)
+      expect(isEpochRewardChanged(caught)).toBe(false)
+      expect((caught as Error).message).toContain('Transaction rejected: ValueNotConservedUTxO')
+    }
 
-      // Rewards updated for the new epoch; fresh buildTx picks up the new amount and succeeds.
-      env.accountInfos.set(derived.rewardAddress, {
-        active: true,
-        poolId: POOL_A,
-        balance: '10000000000',
-        rewards: '25000000',
-        withdrawals: '0',
-      })
-      const rebuilt = await env.api.buildTx('withdraw')
-      expect(rebuilt.withdrawnLovelace).toBe(25_000_000n)
-      expect(rebuilt.vigilFeeLovelace).toBe(calculateFee(25_000_000n, DEPLOYMENT.feeBps))
-      const res = await env.api.withdraw()
-      expect(res.txHash).toHaveLength(64)
+    // Negative case 2: epoch-reward error strings on non-withdraw/close actions (open, deposit, reclaim)
+    // must NOT map to EPOCH_REWARD_CHANGED.
+    const nonWdEnv = await setupFakeChain({
+      submitError: new Error('submit failed', { cause: new Error('WithdrawalsNotInRewards (unexpected)') }),
+    })
+    const nonWdSession = await nonWdEnv.api.connect('lace')
+    const nonWdDerived = deriveAccount(
+      {
+        ownerKeyHash: nonWdEnv.ownerPkh,
+        settingsPolicy: nonWdEnv.settingsRef.policyId,
+        settingsTokenName: SETTINGS_TOKEN_NAME,
+        group: 'core',
+        feeBps: DEPLOYMENT.feeBps,
+        treasury: TREASURY,
+      },
+      0,
+    )
+    nonWdEnv.accountInfos.set(nonWdDerived.rewardAddress, {
+      active: true,
+      poolId: POOL_A,
+      balance: '10000000',
+      rewards: '0',
+      withdrawals: '0',
+    })
+    nonWdEnv.fetcher.addUTxOs([
+      {
+        input: { txHash: '49'.repeat(32), outputIndex: 0 },
+        output: { address: nonWdDerived.baseAddress, amount: [{ unit: 'lovelace', quantity: '10000000' }] },
+      },
+    ])
+    await nonWdEnv.api.getAccount(nonWdSession)
+
+    const nonWdCalls: Array<() => Promise<unknown>> = [
+      async () => {
+        await nonWdEnv.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
+        return nonWdEnv.api.open('core', POOL_A)
+      },
+      async () => {
+        await nonWdEnv.api.buildTx('deposit', 5_000_000n)
+        return nonWdEnv.api.deposit(5_000_000n)
+      },
+      async () => {
+        await nonWdEnv.api.buildTx('reclaim', { lovelace: 'all' })
+        return nonWdEnv.api.reclaim('all')
+      },
+    ]
+    for (const run of nonWdCalls) {
+      let caught: unknown
+      try {
+        await run()
+      } catch (e) {
+        caught = e
+      }
+      expect(isEpochRewardChanged(caught)).toBe(false)
+      expect((caught as Error).message).toContain('Transaction rejected: WithdrawalsNotInRewards')
     }
   })
 
   it('maps CIP-30 wallet rejection to TX_REJECTED and surfaces ledger submit errors', async () => {
     const declined = await setupFakeChain({ declineSign: true })
     await declined.api.connect('lace')
+    await declined.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
     let caught: unknown
     try {
       await declined.api.open('core', POOL_A)
@@ -981,6 +1370,7 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
       submitError: new Error('submit failed', { cause: new Error('OutsideValidityIntervalUTxO') }),
     })
     await submitFailed.api.connect('lace')
+    await submitFailed.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
     await expect(submitFailed.api.open('core', POOL_A)).rejects.toThrow(
       /Transaction rejected: OutsideValidityIntervalUTxO/,
     )
@@ -1037,6 +1427,7 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
       ),
     })
     await staleSubmit.api.connect('lace')
+    await staleSubmit.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
     await expect(staleSubmit.api.open('core', POOL_A)).rejects.toThrow(PROVIDER_TROUBLE_MESSAGE)
 
     // After confirmation, cache is cleared so fresh state is fetched, and a stale storage read never flips back to pending.

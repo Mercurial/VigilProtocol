@@ -325,10 +325,26 @@ export function formatDecision(decision: RebalanceDecision): string {
     case "not_delegated":
       return `Move to ${target}: account is not delegated.`;
     case "outside_group":
-      return `Move to ${target}: current pool ${r.currentPoolId} is outside the group.`;
+      return `Move to ${target}: the current pool ${r.currentPoolId} is outside the group.`;
+    case "retired":
+      return r.retiringEpoch !== null
+        ? `Move to ${target}: the current pool retired at epoch ${r.retiringEpoch}.`
+        : `Move to ${target}: the current pool is retired.`;
+    case "retiring":
+      return `Move to ${target}: the current pool is retiring at epoch ${r.retiringEpoch}.`;
+    case "invalid_metrics":
+      return `Move to ${target}: the current pool has invalid metrics.`;
+    case "saturated":
+      return `Move to ${target}: the current pool is saturated (${pct(r.saturation)} >= ${pct(r.maxSaturation)}).`;
+    case "pledge_not_met":
+      return `Move to ${target}: the current pool did not meet its declared pledge (${r.pledge} lovelace).`;
+    case "no_blocks":
+      if (r.epochsWithoutBlocks === r.liveEpochs) {
+        const span = r.liveEpochs === 1 ? "last epoch" : `last ${r.liveEpochs} epochs`;
+        return `Move to ${target}: the current pool made no blocks in the ${span}.`;
+      }
+      return `Move to ${target}: the current pool made no blocks in ${r.epochsWithoutBlocks} of the last ${r.liveEpochs} epochs.`;
     case "better_return":
       return `Move to ${target}: return ${pct(r.bestReturn)} beats current ${pct(r.currentReturn)}.`;
-    default:
-      return `Move to ${target}: current pool is ${formatIneligibility(r)}.`;
   }
 }

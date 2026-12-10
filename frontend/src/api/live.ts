@@ -57,6 +57,7 @@ import {
   type ProviderConfig,
   providerLabel,
   resolveProvider,
+  REVIEW_EXPIRED_MESSAGE,
   type StorageLike,
 } from './provider'
 import {
@@ -70,6 +71,7 @@ import {
   type Pool,
   type PoolGroup,
   type PoolHealth,
+  REVIEW_EXPIRED,
   type RewardEpoch,
   type SetupStatus,
   TX_REJECTED,
@@ -464,7 +466,6 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     cacheValues.clear()
     inFlight.clear()
     lastMatched = null
-    preparedTx = null
   }
 
   function clearAccountCache(): void {
@@ -476,7 +477,6 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       if (k.startsWith('acct:')) inFlight.delete(k)
     }
     lastMatched = null
-    preparedTx = null
   }
 
   function markConfirmed(txHash: string): void {
@@ -686,12 +686,14 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     return kind
   }
 
-  async function takePreparedOrBuild(kind: TxKind, opts: BuildTxOptions): Promise<MeshBuiltTx> {
+  function requirePrepared(kind: TxKind, opts: BuildTxOptions): MeshBuiltTx {
     const key = preparedKey(kind, opts)
     if (preparedTx && preparedTx.key === key && preparedTx.gen === genFor('acct:')) {
       return preparedTx.built
     }
-    return buildForKind(kind, opts)
+    const e = new Error(REVIEW_EXPIRED_MESSAGE)
+    e.name = REVIEW_EXPIRED
+    throw e
   }
 
   async function buildForKind(kind: TxKind, opts: BuildTxOptions): Promise<MeshBuiltTx> {
@@ -1138,7 +1140,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       preparedTx = null
       try {
         const built = await withDeadline(buildForKind(kind, opts), loadTimeoutMs, 'Building transaction')
-        if (seq === buildSeq && gen === genFor('acct:')) {
+        if (seq === buildSeq) {
           preparedTx = { key, built, gen }
         }
         const feeOut = built.outputs.find((o) => o.label === 'treasuryFee')
@@ -1160,19 +1162,19 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     },
 
     async open(groupId, poolId) {
-      const built = await takePreparedOrBuild('open', { groupId, poolId })
+      const built = requirePrepared('open', { groupId, poolId })
       const res = await signAndSubmit('open', built)
       lastMatched = null
       return res
     },
 
     async deposit(lovelace) {
-      const built = await takePreparedOrBuild('deposit', { lovelace })
+      const built = requirePrepared('deposit', { lovelace })
       return signAndSubmit('deposit', built, lovelace)
     },
 
     async withdraw() {
-      const built = await takePreparedOrBuild('withdraw', {})
+      const built = requirePrepared('withdraw', {})
       const withdrawn = built.parts.reduce(
         (sum, p) => (p.kind === 'withdrawal' && p.amount !== undefined ? sum + BigInt(p.amount) : sum),
         0n,
@@ -1184,13 +1186,13 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     },
 
     async reclaim(lovelace) {
-      const built = await takePreparedOrBuild('reclaim', { lovelace })
+      const built = requirePrepared('reclaim', { lovelace })
       const shown = lovelace === 'all' ? undefined : lovelace
       return signAndSubmit('reclaim', built, shown)
     },
 
     async close() {
-      const built = await takePreparedOrBuild('close', {})
+      const built = requirePrepared('close', {})
       const res = await signAndSubmit('close', built)
       lastMatched = null
       return res

@@ -146,9 +146,16 @@ export function isTxRejected(e: unknown): boolean {
 
 export const EPOCH_REWARD_CHANGED = 'EpochRewardChanged'
 
-/** True when a withdraw/close submit failed because new epoch rewards arrived after building. */
+/** True when a withdraw/close submit failed because the rewards balance changed after building. */
 export function isEpochRewardChanged(e: unknown): boolean {
   return e instanceof Error && e.name === EPOCH_REWARD_CHANGED
+}
+
+export const REVIEW_EXPIRED = 'ReviewExpired'
+
+/** True when an action was called without a matching, up-to-date prepared transaction. */
+export function isReviewExpired(e: unknown): boolean {
+  return e instanceof Error && e.name === REVIEW_EXPIRED
 }
 
 export interface VigilApi {

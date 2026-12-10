@@ -95,7 +95,10 @@ describe("Rebalance optimizer", () => {
       poolId: "alt",
       reason: { code: "retired", retiringEpoch: 300 },
     });
-    expect(formatDecision(decision)).toContain("retired at epoch 300");
+    expect(formatDecision(decision)).toBe("Move to alt: the current pool retired at epoch 300.");
+    expect(
+      formatDecision({ action: "move", poolId: "alt", reason: { code: "retired", retiringEpoch: null } }),
+    ).toBe("Move to alt: the current pool is retired.");
   });
 
   it("code: retiring — moves when current pool has a retiringEpoch", () => {
@@ -107,7 +110,7 @@ describe("Rebalance optimizer", () => {
       poolId: "alt",
       reason: { code: "retiring", retiringEpoch: 335 },
     });
-    expect(formatDecision(decision)).toContain("retiring at epoch 335");
+    expect(formatDecision(decision)).toBe("Move to alt: the current pool is retiring at epoch 335.");
   });
 
   it("code: saturated — moves when current pool reaches maxSaturation", () => {
@@ -119,7 +122,7 @@ describe("Rebalance optimizer", () => {
       poolId: "alt",
       reason: { code: "saturated", saturation: 0.98, maxSaturation: 0.95 },
     });
-    expect(formatDecision(decision)).toContain("98.00%");
+    expect(formatDecision(decision)).toBe("Move to alt: the current pool is saturated (98.00% >= 95.00%).");
   });
 
   it("code: pledge_not_met — moves when current pool misses its pledge", () => {
@@ -131,7 +134,9 @@ describe("Rebalance optimizer", () => {
       poolId: "alt",
       reason: { code: "pledge_not_met", pledge: 500_000_000_000n },
     });
-    expect(formatDecision(decision)).toContain("pledge not met");
+    expect(formatDecision(decision)).toBe(
+      "Move to alt: the current pool did not meet its declared pledge (500000000000 lovelace).",
+    );
   });
 
   it("code: no_blocks — moves when current pool has zero blocks or missing epochs in liveEpochs", () => {
@@ -146,7 +151,23 @@ describe("Rebalance optimizer", () => {
       poolId: "alt",
       reason: { code: "no_blocks", epochsWithoutBlocks: 1, liveEpochs: 3 },
     });
-    expect(formatDecision(decision)).toContain("1 of last 3 epochs without blocks");
+    expect(formatDecision(decision)).toBe(
+      "Move to alt: the current pool made no blocks in 1 of the last 3 epochs.",
+    );
+    expect(
+      formatDecision({
+        action: "move",
+        poolId: "GRADA",
+        reason: { code: "no_blocks", epochsWithoutBlocks: 2, liveEpochs: 2 },
+      }),
+    ).toBe("Move to GRADA: the current pool made no blocks in the last 2 epochs.");
+    expect(
+      formatDecision({
+        action: "move",
+        poolId: "GRADA",
+        reason: { code: "no_blocks", epochsWithoutBlocks: 1, liveEpochs: 1 },
+      }),
+    ).toBe("Move to GRADA: the current pool made no blocks in the last epoch.");
 
     const tooFewEpochs = pool({ id: "new", recent: epochs([0.04, 0.04], [5, 5]) });
     expect(checkPoolEligibility(tooFewEpochs, THRESHOLDS)).toEqual({
@@ -320,11 +341,15 @@ describe("Rebalance optimizer", () => {
     });
 
     // Current pool with non-finite metrics moves with code: invalid_metrics.
-    expect(decideRebalance([nanSat, healthy], "nan-sat", THRESHOLDS)).toEqual({
+    const invalidMove = decideRebalance([nanSat, healthy], "nan-sat", THRESHOLDS);
+    expect(invalidMove).toEqual({
       action: "move",
       poolId: "healthy",
       reason: { code: "invalid_metrics" },
     });
+    expect(formatDecision(invalidMove)).toBe(
+      "Move to healthy: the current pool has invalid metrics.",
+    );
 
     // Only invalid pools -> no_eligible_pool.
     expect(decideRebalance([nanReturn, nanSat, nanBlocks], null, THRESHOLDS)).toEqual({
