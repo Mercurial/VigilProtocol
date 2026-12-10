@@ -15,10 +15,12 @@ import {
   serializeAddressObj,
   serializePoolId,
   serializeRewardAddress,
+  spend,
   stringToHex,
   TxBuilder,
   type TxPart,
   type TxWallet,
+  type UTxO,
   withdrawal,
 } from "@meshsdk/core";
 import { addressToData, credentialToData } from "@contracts-library/meshjs";
@@ -205,22 +207,41 @@ export type AccountInput = {
   compiledCode?: string;
 };
 
+function hasHttp404(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const obj = value as {
+    status?: unknown;
+    status_code?: unknown;
+    data?: { status?: unknown; status_code?: unknown };
+    response?: { status?: unknown };
+  };
+  return (
+    obj.status === 404 ||
+    obj.status_code === 404 ||
+    obj.data?.status === 404 ||
+    obj.data?.status_code === 404 ||
+    obj.response?.status === 404
+  );
+}
+
+/**
+ * Match structured HTTP 404 responses from Mesh's Blockfrost/Yaci providers
+ * (`parseHttpError` serialises `{ data, headers, status: 404 }` as JSON).
+ * Unrelated errors are never swallowed even if their text mentions "404".
+ */
 function isNotFoundError(err: unknown): boolean {
   if (typeof err === "string") {
     try {
-      const parsed = JSON.parse(err) as { status?: number; status_code?: number };
-      if (parsed.status === 404 || parsed.status_code === 404) return true;
+      return hasHttp404(JSON.parse(err));
     } catch {
-      // fall through
+      return false;
     }
-    return err.includes("404");
   }
-  if (err && typeof err === "object") {
-    const obj = err as { status?: number; status_code?: number; message?: string };
-    if (obj.status === 404 || obj.status_code === 404) return true;
-    if (typeof obj.message === "string" && obj.message.includes("404")) return true;
-  }
-  return false;
+  return hasHttp404(err);
+}
+
+function lovelaceOf(utxo: UTxO): bigint {
+  return BigInt(utxo.output.amount.find((a) => a.unit === "lovelace")?.quantity ?? "0");
 }
 
 /** High-level API for a single Vigil non-custodial staking account. */
@@ -273,7 +294,9 @@ export class Account {
     return { plutus: this.script, redeemer: UNIT_REDEEMER };
   }
 
-  private async buildFeeOutput(fee: bigint): Promise<TxPart> {
+  private async buildFeeOutput(amount: bigint): Promise<TxPart | null> {
+    const fee = calculateFee(amount, this.params.feeBps);
+    if (fee === 0n) return null;
     const datum = {
       type: "inline" as const,
       data: credentialToData({ kind: "script", hash: this.scriptHash }),
@@ -285,8 +308,7 @@ export class Account {
       label: "treasuryFee",
     });
     const { params } = await this.builder.chain();
-    const minLovelace = minCoin(draft, params);
-    const lovelace = fee > minLovelace ? fee : minLovelace;
+    const lovelace = feeOutputLovelace(amount, this.params.feeBps, minCoin(draft, params));
     return lovelace === fee
       ? draft
       : output({
@@ -331,6 +353,96 @@ export class Account {
   }
 
   /**
+   * Send ADA from the account's base address back to the owner's wallet.
+   * Spending base-address UTxOs checks only the owner's payment key (the
+   * staking script does not run). Omit `lovelace` to reclaim everything.
+   */
+  async reclaim(lovelace?: bigint, wallet?: TxWallet): Promise<BuiltTx> {
+    if (lovelace !== undefined && lovelace <= 0n) {
+      throw new Error("Reclaim amount must be positive");
+    }
+    const baseUtxos = await this.provider.fetchAddressUTxOs(this.baseAddress);
+    if (baseUtxos.length === 0) {
+      throw new Error(`No UTxOs found at account base address ${this.baseAddress}`);
+    }
+
+    const payer = this.resolveWallet(wallet);
+    const { changeAddress } = await this.builder.readPayer(payer);
+
+    if (lovelace === undefined) {
+      return this.builder.build(
+        baseUtxos.map((utxo) => spend.pubKey({ utxo })),
+        { payer },
+      );
+    }
+
+    const totalBase = baseUtxos.reduce((sum, u) => sum + lovelaceOf(u), 0n);
+    if (lovelace > totalBase) {
+      throw new Error(
+        `Requested ${lovelace} lovelace, but account base address only holds ${totalBase} lovelace`,
+      );
+    }
+
+    const { params } = await this.builder.chain();
+    const sorted = [...baseUtxos].sort((a, b) => (lovelaceOf(b) > lovelaceOf(a) ? 1 : -1));
+    const selected: UTxO[] = [];
+    let selectedLovelace = 0n;
+    const remainderAssets: Record<string, bigint> = {};
+
+    const minForRemainder = () => {
+      const hasTokens = Object.keys(remainderAssets).length > 0;
+      return minCoin(
+        output({
+          address: this.baseAddress,
+          value: hasTokens ? { ...remainderAssets, lovelace: 1n } : { lovelace: 1n },
+        }),
+        params,
+      );
+    };
+
+    for (const utxo of sorted) {
+      selected.push(utxo);
+      selectedLovelace += lovelaceOf(utxo);
+      for (const a of utxo.output.amount) {
+        if (a.unit !== "lovelace") {
+          remainderAssets[a.unit] = (remainderAssets[a.unit] ?? 0n) + BigInt(a.quantity);
+        }
+      }
+      if (selectedLovelace >= lovelace) {
+        const rem = selectedLovelace - lovelace;
+        const hasTokens = Object.keys(remainderAssets).length > 0;
+        if ((!hasTokens && rem === 0n) || rem >= minForRemainder()) break;
+      }
+    }
+
+    const remainder = selectedLovelace - lovelace;
+    const hasTokens = Object.keys(remainderAssets).length > 0;
+    const parts: TxPart[] = [
+      ...selected.map((utxo) => spend.pubKey({ utxo })),
+      output({ address: changeAddress, value: { lovelace }, label: "reclaim" }),
+    ];
+
+    if (remainder > 0n || hasTokens) {
+      const minRem = minForRemainder();
+      if (remainder < minRem) {
+        throw new Error(
+          `Remaining ${remainder} lovelace at account base address is below the ledger minimum ` +
+            `(${minRem} lovelace); reclaim all funds instead.`,
+        );
+      }
+      parts.push(
+        output({
+          address: this.baseAddress,
+          value: { ...remainderAssets, lovelace: remainder },
+          label: "accountRemainder",
+        }),
+      );
+    }
+
+    return this.builder.build(parts, { payer });
+  }
+
+  /**
    * Operator transaction: re-delegate the account to `poolId` with the live
    * Settings UTxO as a reference input, signed only by the operator.
    */
@@ -363,7 +475,6 @@ export class Account {
     const payer = this.resolveWallet(wallet);
     const payerPkh = await this.payerKeyHash(payer);
     const { withdrawableRewards } = await this.status();
-    const fee = calculateFee(withdrawableRewards, this.params.feeBps);
 
     const parts: TxPart[] = [
       withdrawal.plutus({
@@ -374,7 +485,8 @@ export class Account {
       }),
       guard.pubKey({ keyHash: payerPkh }),
     ];
-    if (fee > 0n) parts.push(await this.buildFeeOutput(fee));
+    const feeOut = await this.buildFeeOutput(withdrawableRewards);
+    if (feeOut !== null) parts.push(feeOut);
     return this.builder.build(parts, { payer });
   }
 
@@ -397,8 +509,8 @@ export class Account {
           amount: withdrawableRewards,
         }),
       );
-      const fee = calculateFee(withdrawableRewards, this.params.feeBps);
-      if (fee > 0n) parts.push(await this.buildFeeOutput(fee));
+      const feeOut = await this.buildFeeOutput(withdrawableRewards);
+      if (feeOut !== null) parts.push(feeOut);
     }
     parts.push(
       certificate.stakeDeregistration({ stake: this.rewardAddress, witness: this.witness() }),

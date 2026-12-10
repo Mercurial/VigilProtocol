@@ -1,14 +1,15 @@
 import { deserializeAddress } from "@meshsdk/core";
 
 import {
-  Account,
   type AccountParams,
+  calculateFee,
   DEFAULT_FEE_BPS,
   getBundledAccountValidator,
   hasBundledBlueprint,
 } from "./account.js";
 import {
   ACCOUNT_FILE,
+  createAccountFromEnv,
   createSettingsFromEnv,
   createWalletFromEnv,
   DEPLOYMENT_FILE,
@@ -36,25 +37,32 @@ import {
 //   status
 //   settings-init [--delay <ms>] [--operator <pkh>] [--paused true|false] [--groups <json>] [--group <id=p1,p2>]
 //   settings-set  [--operator <pkh>] [--paused true|false] [--groups <json>] [--group <id=p1,p2>]
-//   open <group> <pool> [treasury] [feeBps]
+//   open <group> <pool> [--treasury <addr>] [--fee-bps <n>]
 //   deposit <lovelace>
+//   reclaim [lovelace]
 //   rebalance <pool> [--owner <pkh>] [--group <id>] [--treasury <addr>] [--fee-bps <n>]
-//   withdraw
+//   withdraw [--allow-zero]
 //   close
 
 type ParsedFlags = {
   positionals: string[];
   values: Map<string, string[]>;
+  booleans: Set<string>;
 };
 
-function parseArgs(args: string[]): ParsedFlags {
+function parseArgs(args: string[], booleanFlags: ReadonlySet<string> = new Set()): ParsedFlags {
   const positionals: string[] = [];
   const values = new Map<string, string[]>();
+  const booleans = new Set<string>();
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg.startsWith("--")) {
       const eq = arg.indexOf("=");
       const key = eq >= 0 ? arg.slice(2, eq) : arg.slice(2);
+      if (eq < 0 && booleanFlags.has(key)) {
+        booleans.add(key);
+        continue;
+      }
       const val = eq >= 0 ? arg.slice(eq + 1) : args[++i];
       if (val === undefined) throw new Error(`Missing value for --${key}`);
       const list = values.get(key) ?? [];
@@ -64,7 +72,7 @@ function parseArgs(args: string[]): ParsedFlags {
       positionals.push(arg);
     }
   }
-  return { positionals, values };
+  return { positionals, values, booleans };
 }
 
 function lastFlag(flags: ParsedFlags, name: string): string | undefined {
@@ -182,7 +190,13 @@ async function printStatus(): Promise<void> {
 
   const accountParams = loadAccountParams();
   if (accountParams !== null) {
-    const account = new Account({ params: accountParams, provider, network, wallet });
+    const { account } = await createAccountFromEnv({
+      env: env.env,
+      params: accountParams,
+      wallet,
+      provider,
+      network,
+    });
     const st = await account.status();
     console.log("");
     console.log("Account:");
@@ -228,8 +242,9 @@ async function settingsInit(args: string[]): Promise<void> {
     config,
   });
   const txHash = await signAndSubmit(built);
-  await waitForTx(provider, txHash, address);
+  // Persist immediately after submission so a confirmation timeout never loses the seed ref.
   saveDeployment(deployment);
+  await waitForTx(provider, txHash, address);
 
   console.log("Vigil Settings launched.");
   console.log(`  tx: ${txHash}`);
@@ -278,19 +293,28 @@ async function settingsSet(args: string[]): Promise<void> {
 }
 
 async function openAccount(args: string[]): Promise<void> {
-  const [group, pool, treasuryArg, feeArg] = args;
+  const flags = parseArgs(args);
+  const [group, pool] = flags.positionals;
   if (!group || !pool) {
-    throw new Error("usage: open <group> <pool> [treasury] [feeBps]");
-  }
-  const feeBps = feeArg ? Number(feeArg) : DEFAULT_FEE_BPS;
-  if (!Number.isSafeInteger(feeBps) || feeBps < 0) {
-    throw new Error(`Invalid feeBps: ${feeArg}`);
+    throw new Error("usage: open <group> <pool> [--treasury <addr>] [--fee-bps <n>]");
   }
 
   const env = requireEnv();
   const deployment = requireDeployment();
+
+  const treasury = (lastFlag(flags, "treasury") ?? process.env.VIGIL_TREASURY ?? "").trim();
+  if (!treasury) {
+    throw new Error(
+      "Missing treasury address. Pass --treasury <address> or set VIGIL_TREASURY (see .env.example).",
+    );
+  }
+  const feeArg = lastFlag(flags, "fee-bps");
+  const feeBps = feeArg !== undefined ? Number(feeArg) : DEFAULT_FEE_BPS;
+  if (!Number.isSafeInteger(feeBps) || feeBps < 0) {
+    throw new Error(`Invalid --fee-bps: ${feeArg}`);
+  }
+
   const { wallet, provider } = await createWalletFromEnv(env);
-  const network = await resolveNetwork(env, provider);
   const address = await wallet.getChangeAddress();
   if (await topupOnDevnet(provider, address, "10000")) {
     console.log(`Funded ${address.slice(0, 20)}… from the devnet faucet.`);
@@ -299,7 +323,6 @@ async function openAccount(args: string[]): Promise<void> {
   const { pubKeyHash } = deserializeAddress(address);
   if (!pubKeyHash) throw new Error("Wallet change address has no payment key hash");
   const settingsRef = settingsRefFor(deployment, env.networkId);
-  const treasury = treasuryArg || process.env.VIGIL_TREASURY || address;
 
   const params: AccountParams = {
     ownerKeyHash: pubKeyHash,
@@ -309,10 +332,11 @@ async function openAccount(args: string[]): Promise<void> {
     feeBps,
     treasury,
   };
-  const account = new Account({ params, provider, network, wallet });
+  const { account } = await createAccountFromEnv({ env, params, wallet, provider });
   const txHash = await signAndSubmit(await account.open(pool));
-  await waitForTx(provider, txHash, address);
+  // Persist immediately after submission so a confirmation timeout never loses account params.
   saveAccountParams(params);
+  await waitForTx(provider, txHash, address);
 
   console.log("Account opened.");
   console.log(`  tx:     ${txHash}`);
@@ -325,14 +349,26 @@ async function openAccount(args: string[]): Promise<void> {
 async function deposit(lovelaceRaw: string): Promise<void> {
   const env = requireEnv();
   const params = requireAccountParams();
-  const { wallet, provider } = await createWalletFromEnv(env);
-  const network = await resolveNetwork(env, provider);
+  const { account, wallet, provider } = await createAccountFromEnv({ env, params });
   const address = await wallet.getChangeAddress();
-  const account = new Account({ params, provider, network, wallet });
 
   const txHash = await signAndSubmit(await account.deposit(BigInt(lovelaceRaw)));
   await waitForTx(provider, txHash, address);
   console.log(`Deposited ${lovelaceRaw} lovelace to ${account.baseAddress}.`);
+  console.log(`  tx: ${txHash}`);
+}
+
+async function reclaim(lovelaceRaw?: string): Promise<void> {
+  const env = requireEnv();
+  const params = requireAccountParams();
+  const { account, wallet, provider } = await createAccountFromEnv({ env, params });
+  const address = await wallet.getChangeAddress();
+
+  const amount = lovelaceRaw && lovelaceRaw.trim() !== "" ? BigInt(lovelaceRaw.trim()) : undefined;
+  const txHash = await signAndSubmit(await account.reclaim(amount));
+  await waitForTx(provider, txHash, address);
+  const desc = amount !== undefined ? `${amount} lovelace` : "all funds";
+  console.log(`Reclaimed ${desc} from ${account.baseAddress} to ${address}.`);
   console.log(`  tx: ${txHash}`);
 }
 
@@ -360,10 +396,8 @@ async function rebalance(args: string[]): Promise<void> {
     );
   }
 
-  const { wallet, provider } = await createWalletFromEnv(env);
-  const network = await resolveNetwork(env, provider);
-  const address = await wallet.getChangeAddress();
-  const account = new Account({
+  const { account, wallet, provider } = await createAccountFromEnv({
+    env,
     params: {
       ownerKeyHash,
       settingsPolicy: settingsRef.policyId,
@@ -372,10 +406,8 @@ async function rebalance(args: string[]): Promise<void> {
       feeBps,
       treasury,
     },
-    provider,
-    network,
-    wallet,
   });
+  const address = await wallet.getChangeAddress();
 
   const txHash = await signAndSubmit(await account.rebalance(pool));
   await waitForTx(provider, txHash, address);
@@ -383,27 +415,49 @@ async function rebalance(args: string[]): Promise<void> {
   console.log(`  tx: ${txHash}`);
 }
 
-async function withdraw(): Promise<void> {
+async function withdraw(args: string[]): Promise<void> {
+  const flags = parseArgs(args, new Set(["allow-zero"]));
+  const allowZero = flags.booleans.has("allow-zero");
+
   const env = requireEnv();
   const params = requireAccountParams();
-  const { wallet, provider } = await createWalletFromEnv(env);
-  const network = await resolveNetwork(env, provider);
+  const { account, wallet, provider } = await createAccountFromEnv({ env, params });
   const address = await wallet.getChangeAddress();
-  const account = new Account({ params, provider, network, wallet });
 
-  const txHash = await signAndSubmit(await account.withdraw());
+  const { withdrawableRewards } = await account.status();
+  if (withdrawableRewards === 0n && !allowZero) {
+    console.log("Nothing withdrawable (0 lovelace). Pass --allow-zero to submit a zero withdrawal.");
+    return;
+  }
+
+  const built = await account.withdraw();
+  const withdrawn = built.parts.reduce(
+    (sum, p) => (p.kind === "withdrawal" && p.amount !== undefined ? sum + BigInt(p.amount) : sum),
+    0n,
+  );
+  const calculatedFee = calculateFee(withdrawn, params.feeBps);
+  const feeOut = built.outputs.find((o) => o.label === "treasuryFee");
+  const feePaid = feeOut ? feeOut.value.lovelace : 0n;
+
+  const txHash = await signAndSubmit(built);
   await waitForTx(provider, txHash, address);
-  console.log(`Withdrew rewards for ${account.rewardAddress}.`);
-  console.log(`  tx: ${txHash}`);
+
+  console.log(`Withdrew ${withdrawn} lovelace for ${account.rewardAddress}.`);
+  if (feePaid > calculatedFee) {
+    console.log(
+      `  fee: ${feePaid} lovelace (raised from ${calculatedFee} lovelace to ledger minimum)`,
+    );
+  } else {
+    console.log(`  fee: ${feePaid} lovelace`);
+  }
+  console.log(`  tx:  ${txHash}`);
 }
 
 async function closeAccount(): Promise<void> {
   const env = requireEnv();
   const params = requireAccountParams();
-  const { wallet, provider } = await createWalletFromEnv(env);
-  const network = await resolveNetwork(env, provider);
+  const { account, wallet, provider } = await createAccountFromEnv({ env, params });
   const address = await wallet.getChangeAddress();
-  const account = new Account({ params, provider, network, wallet });
 
   const txHash = await signAndSubmit(await account.close());
   await waitForTx(provider, txHash, address);
@@ -431,11 +485,14 @@ async function main(): Promise<void> {
       if (args.length < 1) throw new Error("usage: deposit <lovelace>");
       await deposit(args[0]!);
       break;
+    case "reclaim":
+      await reclaim(args[0]);
+      break;
     case "rebalance":
       await rebalance(args);
       break;
     case "withdraw":
-      await withdraw();
+      await withdraw(args);
       break;
     case "close":
       await closeAccount();
@@ -443,7 +500,7 @@ async function main(): Promise<void> {
     default:
       throw new Error(
         `Unknown command "${command}". ` +
-          "Use: settings-init | settings-set | open | deposit | rebalance | withdraw | close | status",
+          "Use: settings-init | settings-set | open | deposit | reclaim | rebalance | withdraw | close | status",
       );
   }
 }

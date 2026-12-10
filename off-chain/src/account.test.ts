@@ -3,6 +3,7 @@ import { SETTINGS_TOKEN_NAME } from "@contracts-library/meshjs";
 import { describe, expect, it } from "vitest";
 
 import {
+  Account,
   type AccountParams,
   calculateFee,
   DEFAULT_FEE_BPS,
@@ -11,6 +12,7 @@ import {
   getBundledAccountValidator,
   hasBundledBlueprint,
 } from "./account.js";
+import type { VigilProvider } from "./settings.js";
 
 const bundled = hasBundledBlueprint();
 
@@ -100,5 +102,45 @@ describe("Fee arithmetic (matches account.ak)", () => {
     expect(feeOutputLovelace(1n, 500, minUtxo)).toBe(minUtxo);
     expect(feeOutputLovelace(10_000_000n, 500, minUtxo)).toBe(minUtxo); // fee 500k < minUtxo
     expect(feeOutputLovelace(100_000_000n, 500, minUtxo)).toBe(5_000_000n); // fee 5M > minUtxo
+  });
+});
+
+describe("Account.status error handling", () => {
+  it.runIf(bundled)("treats structured HTTP 404 as unregistered and rethrows unrelated errors", async () => {
+    const mockAccount = (err: unknown) =>
+      new Account({
+        params: BASE_PARAMS,
+        network: "preview",
+        provider: {
+          get: async () => {
+            throw err;
+          },
+        } as unknown as VigilProvider,
+      });
+
+    // Real provider 404 (JSON string produced by Mesh's parseHttpError)
+    const notFound = JSON.stringify({
+      data: { status: 404, title: "Not Found" },
+      headers: {},
+      status: 404,
+    });
+    await expect(mockAccount(notFound).status()).resolves.toEqual({
+      active: false,
+      poolId: null,
+      controlledStake: 0n,
+      withdrawableRewards: 0n,
+    });
+
+    // Unrelated errors whose text happens to include "404" must surface.
+    await expect(
+      mockAccount(new Error("connect ECONNREFUSED 127.0.0.1:4040")).status(),
+    ).rejects.toThrow(/4040/);
+
+    const serverError = JSON.stringify({
+      data: { detail: "slot 404 failed" },
+      headers: {},
+      status: 500,
+    });
+    await expect(mockAccount(serverError).status()).rejects.toBe(serverError);
   });
 });

@@ -28,6 +28,19 @@ const POOL_A = "aa".repeat(28);
 const POOL_B = "bb".repeat(28);
 const POOL_C = "cc".repeat(28);
 
+// Pinned CBOR hex for VigilSettings { config: Config { operator: VerificationKey(OP_KEY),
+// paused: False, groups: [Pair("core", [POOL_A])] } }, matching `sample_config()` in
+// on-chain/lib/vigil/settings.test.ak and the live devnet encoding.
+const PINNED_VIGIL_SETTINGS_CBOR =
+  "d8799fd8799fd8799f581c" +
+  OP_KEY +
+  "ffd87980a144636f72659f581c" +
+  POOL_A +
+  "ffffff";
+
+const PINNED_SETTINGS_DATUM_CBOR =
+  "d8799f" + PINNED_VIGIL_SETTINGS_CBOR + "d87a80d87a80ff";
+
 describe("Vigil Settings off-chain", () => {
   it("derives the settings NFT and address from a deployment", () => {
     const ref = settingsRefFor(DEPLOYMENT, 0);
@@ -42,6 +55,30 @@ describe("Vigil Settings off-chain", () => {
     expect(settingsRefFor(other, 0).policyId).not.toBe(
       settingsRefFor(DEPLOYMENT, 0).policyId,
     );
+  });
+
+  it("pins VigilSettings and SettingsDatum encoding to fixed CBOR hex", () => {
+    const config: VigilConfig = {
+      operator: { kind: "key", hash: OP_KEY },
+      paused: false,
+      groups: { core: [POOL_A] },
+    };
+    const encodedValue = serializeData(vigilSettingsData(config), "Mesh");
+    expect(encodedValue).toBe(PINNED_VIGIL_SETTINGS_CBOR);
+
+    const encodedDatum = serializeData(
+      settingsDatumToData({
+        current: vigilSettingsData(config),
+        next: null,
+        nextApply: null,
+      }),
+      "Mesh",
+    );
+    expect(encodedDatum).toBe(PINNED_SETTINGS_DATUM_CBOR);
+    expect(decodeSettings(PINNED_SETTINGS_DATUM_CBOR).state).toEqual({
+      config,
+      pending: null,
+    });
   });
 
   it("encodes VigilSettings with Constr 0 wrapper matching settings_typed", () => {

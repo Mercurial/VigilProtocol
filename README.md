@@ -55,10 +55,11 @@ Vigil accounts read a **Settings** instance from IOG's [contracts-library](https
 ```bash
 just -f off-chain/Justfile settings-init          # launch Settings; saves settings.json
 just -f off-chain/Justfile settings-set --group core=<pool>
-just -f off-chain/Justfile open core <pool> <treasury>
+just -f off-chain/Justfile open core <pool> --treasury <addr>   # or set VIGIL_TREASURY
 just -f off-chain/Justfile deposit <lovelace>
+just -f off-chain/Justfile reclaim [lovelace]     # send base-address ADA back to owner wallet
 just -f off-chain/Justfile rebalance <pool>
-just -f off-chain/Justfile withdraw
+just -f off-chain/Justfile withdraw               # pass --allow-zero for a zero withdrawal
 just -f off-chain/Justfile close
 just -f off-chain/Justfile status
 ```

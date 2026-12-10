@@ -4,6 +4,8 @@ import { config as loadDotenv } from "dotenv";
 import {
   deserializeAddress,
   MeshWallet,
+  minCoin,
+  output,
   serializeData,
   serializePoolId,
   YaciProvider,
@@ -15,10 +17,16 @@ import {
   Account,
   calculateFee,
   DEFAULT_FEE_BPS,
+  feeOutputLovelace,
   hasBundledBlueprint,
 } from "./account.js";
-import { resolveNetwork, signAndSubmit, waitForTx } from "./node.js";
-import { launchSettings, ProtocolSettings, toPoolKeyHash } from "./settings.js";
+import { resolveNetwork, signAndSubmit, waitForTx, waitUntil } from "./node.js";
+import {
+  launchSettings,
+  ProtocolSettings,
+  toPoolKeyHash,
+  type VigilConfig,
+} from "./settings.js";
 
 // End-to-end integration test against a local Yaci DevKit devnet (with 60s
 // epochs so staking rewards arrive within ~4 minutes). Self-skips when no
@@ -134,7 +142,7 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
 
 (canRun ? describe : describe.skip)("Vigil Account + Settings on a Yaci devnet", () => {
   it(
-    "runs full lifecycle: settings, open, deposit, rebalance, negative checks, withdraw with fee, close",
+    "runs full lifecycle: settings, open, deposit, rebalance, pause/unpause, negative checks, withdraw with fee, close, reclaim",
     async () => {
       const provider = new YaciProvider(indexerUrl, adminUrl);
       const { poolHash, poolBech32 } = await discoverDevnetPool(provider);
@@ -160,8 +168,8 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
       );
 
       // 1. Launch Settings with one group containing the devnet pool.
-      const initialConfig = {
-        operator: { kind: "key" as const, hash: operator.pkh },
+      const initialConfig: VigilConfig = {
+        operator: { kind: "key", hash: operator.pkh },
         paused: false,
         groups: { core: [poolHash] },
       };
@@ -181,6 +189,15 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
         deployment: launch.deployment,
       });
       expect(await settings.read()).toEqual({ config: initialConfig, pending: null });
+
+      const applySettings = async (nextConfig: VigilConfig) => {
+        // Short propose TTL (15s on 1s devnet blocks) keeps the test fast.
+        const proposal = await settings.propose(nextConfig, { ttlMs: 15_000 });
+        await waitForTx(provider, await signAndSubmit(proposal.built), admin.address);
+        await waitUntil(provider, proposal.applyAfter);
+        await waitForTx(provider, await signAndSubmit(await settings.apply()), admin.address);
+        expect(await settings.read()).toEqual({ config: nextConfig, pending: null });
+      };
 
       // 2. Owner opens an account and deposits ADA to its base address.
       const account = new Account({
@@ -234,18 +251,55 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
         /script evaluation failed/i,
       );
 
-      // 6. Wait for staking rewards to arrive (~4 one-minute epochs on devnet).
-      const rewarded = await poll(
+      // 6. Settings propose + apply: pause blocks the operator while owner can still act;
+      //    unpause restores operator rebalance. Runs while staking warmup ticks.
+      await applySettings({ ...initialConfig, paused: true });
+      await expect(account.rebalance(poolBech32, operator.wallet)).rejects.toThrow(
+        /script evaluation failed/i,
+      );
+      // Owner is never blocked by pause (zero-reward withdrawal succeeds with no fee output).
+      const ownerWhilePausedTx = await signAndSubmit(await account.withdraw());
+      await waitForTx(provider, ownerWhilePausedTx, owner.address);
+
+      await applySettings(initialConfig);
+      const resumedRebalanceTx = await signAndSubmit(
+        await account.rebalance(poolBech32, operator.wallet),
+      );
+      await waitForTx(provider, resumedRebalanceTx, operator.address);
+
+      // 7. Wait for staking rewards to arrive (~4 one-minute epochs on devnet).
+      await poll(
         () => account.status(),
         (s) => s.withdrawableRewards > 0n,
         100,
         5_000,
       );
-      const expectedFee = calculateFee(rewarded.withdrawableRewards, DEFAULT_FEE_BPS);
-      expect(expectedFee).toBeGreaterThan(0n);
 
-      // 7. Owner withdraws with fee; treasury receives tagged fee output.
+      // 8. Owner withdraws with fee; treasury receives exact tagged fee output,
+      //    and withdrawable rewards drop to zero.
       const withdrawBuilt = await account.withdraw();
+      const withdrawnAmount = withdrawBuilt.parts.reduce(
+        (sum, p) => (p.kind === "withdrawal" && p.amount !== undefined ? sum + BigInt(p.amount) : sum),
+        0n,
+      );
+      expect(withdrawnAmount).toBeGreaterThan(0n);
+
+      const expectedFee = calculateFee(withdrawnAmount, DEFAULT_FEE_BPS);
+      expect(expectedFee).toBeGreaterThan(0n);
+      const protoParams = await provider.fetchProtocolParameters();
+      const minFeeUtxo = minCoin(
+        output({
+          address: treasury.address,
+          value: { lovelace: expectedFee },
+          datum: {
+            type: "inline",
+            data: credentialToData({ kind: "script", hash: account.scriptHash }),
+          },
+        }),
+        protoParams,
+      );
+      const expectedFeePaid = feeOutputLovelace(withdrawnAmount, DEFAULT_FEE_BPS, minFeeUtxo);
+
       const withdrawTx = await signAndSubmit(withdrawBuilt);
       await waitForTx(provider, withdrawTx, treasury.address);
 
@@ -256,7 +310,7 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
       const paidLovelace = BigInt(
         feeUtxo!.output.amount.find((a) => a.unit === "lovelace")?.quantity ?? "0",
       );
-      expect(paidLovelace).toBeGreaterThanOrEqual(expectedFee);
+      expect(paidLovelace).toBe(expectedFeePaid);
 
       const expectedDatumHex = serializeData(
         credentialToData({ kind: "script", hash: account.scriptHash }),
@@ -264,16 +318,24 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
       );
       expect(feeUtxo!.output.plutusData).toBe(expectedDatumHex);
 
+      const afterWithdraw = await poll(
+        () => account.status(),
+        (s) => s.withdrawableRewards === 0n,
+        15,
+        1_000,
+      );
+      expect(afterWithdraw.withdrawableRewards).toBe(0n);
+
       // Wait for owner change output to settle before measuring close refund delta.
       await waitForTx(provider, withdrawTx, owner.address);
 
-      // 8. Owner closes the account and receives the 2 ADA stake deposit refund.
+      // 9. Owner closes the account and receives the 2 ADA stake deposit refund.
       const ownerBeforeClose = await addressLovelace(provider, owner.address);
       const closeBuilt = await account.close();
 
       // Account for any extra rewards if an epoch boundary ticked right before close.
       const closeWithdrawn = closeBuilt.parts.reduce((sum, p) => {
-        if (p.kind === "withdrawal" && typeof p.amount === "bigint") return sum + p.amount;
+        if (p.kind === "withdrawal" && p.amount !== undefined) return sum + BigInt(p.amount);
         return sum;
       }, 0n);
       const closeFeeUtxo = closeBuilt.outputs.find((o) => o.label === "treasuryFee");
@@ -292,6 +354,23 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
         (s) => !s.active,
       );
       expect(closed.active).toBe(false);
+
+      // 10. Owner reclaims deposited ADA from the account's base address (partial + full).
+      expect(await addressLovelace(provider, account.baseAddress)).toBe(depositLovelace);
+      const ownerBeforeReclaim = await addressLovelace(provider, owner.address);
+
+      const partialBuilt = await account.reclaim(3_000_000_000n);
+      await waitForTx(provider, await signAndSubmit(partialBuilt), owner.address);
+      expect(await addressLovelace(provider, account.baseAddress)).toBe(7_000_000_000n);
+
+      const fullBuilt = await account.reclaim();
+      await waitForTx(provider, await signAndSubmit(fullBuilt), owner.address);
+      expect(await addressLovelace(provider, account.baseAddress)).toBe(0n);
+
+      const ownerAfterReclaim = await addressLovelace(provider, owner.address);
+      expect(
+        ownerAfterReclaim - ownerBeforeReclaim + partialBuilt.fee + fullBuilt.fee,
+      ).toBe(depositLovelace);
     },
     660_000,
   );
