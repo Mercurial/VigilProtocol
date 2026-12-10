@@ -1,0 +1,344 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { api, appMode } from './api'
+import { DEMO_HREF, LIVE_HREF } from './api/mode'
+import type { Account, ActivityItem, Delegation, PendingTx, PoolGroup, TxKind, WalletSession } from './api/types'
+import { ConnectDialog, ProviderDialog, TxDialog } from './dialogs'
+import type { TxCtx, TxStep } from './dialogs'
+import { explorerAddressUrl, explorerTxUrl, formatAda, networkName, truncateMiddle } from './lib/format'
+import { How } from './how'
+import { Landing } from './landing'
+import { Link, usePath } from './router'
+import { AccountPage, ActivityPage, Closed, ConnectPanel, LoadError, Loading, MissingProvider, NeedAccount, NoAccount, NotDeployed, OverviewPage, PoolsPage, RewardsPage, WrongNetwork, startPool } from './screens'
+import type { Actions } from './screens'
+import { Ada, Button, ExtLink, IconAccount, IconActivity, IconChevron, IconInfo, IconOverview, IconPools, IconRewards, Logo, Notice, ScenarioSwitcher, Spinner, Toasts } from './ui'
+import type { ToastItem } from './ui'
+
+interface Data {
+  delegation: Delegation
+  groups: PoolGroup[]
+  account: Account | null
+  activity: ActivityItem[]
+}
+type Load = { state: 'loading' } | { state: 'ready'; data: Data } | { state: 'error'; message: string }
+interface OpenDialog { kind: TxKind; ctx: TxCtx; forced?: TxStep | 'rejected'; key: number }
+
+const url = new URLSearchParams(window.location.search)
+
+type PageId = 'overview' | 'pools' | 'rewards' | 'activity' | 'account'
+const NAV: { id: PageId; to: string; label: string; icon: typeof IconOverview }[] = [
+  { id: 'overview', to: '/app', label: 'Overview', icon: IconOverview },
+  { id: 'pools', to: '/app/pools', label: 'Pools', icon: IconPools },
+  { id: 'rewards', to: '/app/rewards', label: 'Rewards', icon: IconRewards },
+  { id: 'activity', to: '/app/activity', label: 'Activity', icon: IconActivity },
+  { id: 'account', to: '/app/account', label: 'Account', icon: IconAccount },
+]
+const TX_KINDS: TxKind[] = ['open', 'deposit', 'withdraw', 'reclaim', 'close']
+const PENDING_TEXT: Record<TxKind, string> = {
+  open: 'Opening your account',
+  deposit: 'Deposit',
+  withdraw: 'Withdrawal',
+  reclaim: 'Move to your wallet',
+  close: 'Closing your account',
+}
+const DONE_TEXT: Record<TxKind, string> = {
+  open: 'Your Vigil account is open.',
+  deposit: 'Deposit confirmed.',
+  withdraw: 'Rewards withdrawn to your wallet.',
+  reclaim: 'ADA moved to your wallet.',
+  close: 'Your account is closed.',
+}
+
+export default function App() {
+  const path = usePath()
+  const [session, setSession] = useState<WalletSession | null | undefined>(undefined)
+  const [load, setLoad] = useState<Load>({ state: 'loading' })
+  const [publicGroups, setPublicGroups] = useState<PoolGroup[] | null>(null)
+  const [connecting, setConnecting] = useState(url.get('dialog') === 'connect')
+  const [providerOpen, setProviderOpen] = useState(false)
+  const [providerRev, setProviderRev] = useState(0)
+  const [dialog, setDialog] = useState<OpenDialog | null>(null)
+  const [pending, setPending] = useState<PendingTx | null>(null)
+  const [confirmed, setConfirmed] = useState<ReadonlySet<string>>(new Set())
+  const [toasts, setToasts] = useState<ToastItem[]>([])
+  const [menu, setMenu] = useState(false)
+  const dialogOpen = useRef(false)
+  const forcedOnce = useRef(false)
+  const counter = useRef(0)
+  dialogOpen.current = dialog !== null
+
+  const toast = useCallback((t: Omit<ToastItem, 'id'>) => {
+    const id = ++counter.current
+    setToasts((all) => [...all, { ...t, id }])
+    setTimeout(() => setToasts((all) => all.filter((x) => x.id !== id)), 7000)
+  }, [])
+
+  const refresh = useCallback(async (s: WalletSession, quiet = false) => {
+    if (!quiet) setLoad({ state: 'loading' })
+    try {
+      const [delegation, groups, account, activity] = await Promise.all([
+        api.getDelegation(s), api.getGroups(), api.getAccount(s), api.getActivity(s),
+      ])
+      setLoad({ state: 'ready', data: { delegation, groups, account, activity } })
+    } catch (e) {
+      setLoad({ state: 'error', message: e instanceof Error ? e.message : String(e) })
+    }
+  }, [])
+
+  const isDemo = appMode === 'demo'
+  const setup = api.getSetupStatus()
+  const targetNetwork = setup.network
+  const liveBlocked = !isDemo && (!setup.deployed || !setup.hasProvider)
+
+  const track = useCallback((tx: PendingTx) => {
+    setPending(tx)
+    void api.awaitConfirmation(tx.txHash).then(async () => {
+      const s = await api.getSession()
+      if (s) { setSession(s); await refresh(s, true) }
+      setConfirmed((all) => new Set(all).add(tx.txHash))
+      setPending((p) => (p?.txHash === tx.txHash ? null : p))
+      setToasts((all) => all.filter((t) => t.tone !== 'info'))
+      if (!dialogOpen.current) toast({ text: DONE_TEXT[tx.kind], href: explorerTxUrl(tx.txHash, targetNetwork) })
+    })
+  }, [refresh, toast, targetNetwork])
+
+  // Restore the wallet session and any transaction still waiting for the network.
+  useEffect(() => {
+    let live = true
+    void (async () => {
+      const st = api.getSetupStatus()
+      if (!isDemo && (!st.deployed || !st.hasProvider)) {
+        setSession(null)
+        return
+      }
+      const [s, p] = await Promise.all([api.getSession(), api.getPendingTx()])
+      if (!live) return
+      setSession(s)
+      if (p) track(p)
+      if (s && s.network === st.network) void refresh(s)
+      else void api.getGroups().then((g) => { if (live) setPublicGroups(g) }).catch(() => {})
+    })()
+    return () => { live = false }
+  }, [refresh, track, isDemo, providerRev])
+
+  const ready = load.state === 'ready' ? load.data : null
+
+  const openTx = useCallback((kind: TxKind, group?: PoolGroup, forced?: TxStep | 'rejected') => {
+    if (!session || !ready) return
+    const g = group ?? ready.groups[0]
+    setDialog({
+      kind, forced, key: ++counter.current,
+      ctx: {
+        session, account: ready.account,
+        group: kind === 'open' ? g : undefined,
+        startPool: kind === 'open' ? startPool(g, ready.delegation.pool) : undefined,
+        walletPool: ready.delegation.pool,
+      },
+    })
+  }, [session, ready])
+
+  // ?dialog=deposit&step=pending renders one dialog state as a still.
+  useEffect(() => {
+    if (forcedOnce.current || !ready || !session) return
+    forcedOnce.current = true
+    const kind = url.get('dialog') as TxKind | null
+    if (!kind || !TX_KINDS.includes(kind)) return
+    if (kind !== 'open' && !ready.account) return
+    openTx(kind, undefined, (url.get('step') as TxStep | 'rejected' | null) ?? (kind === 'deposit' || kind === 'reclaim' ? 'review' : undefined))
+  }, [ready, session, openTx])
+
+  const disconnect = async () => {
+    await api.disconnect()
+    setMenu(false)
+    setSession(null)
+    setLoad({ state: 'loading' })
+    void api.getGroups().then(setPublicGroups).catch(() => {})
+  }
+
+  const actions: Actions = {
+    tx: (kind) => openTx(kind),
+    open: (group) => openTx('open', group),
+    connect: () => setConnecting(true),
+    busy: pending !== null,
+  }
+
+  const closeDialog = () => {
+    if (dialog && pending && !dialog.forced) {
+      toast({ tone: 'info', text: `${PENDING_TEXT[pending.kind]} submitted. Waiting for the network.`, href: explorerTxUrl(pending.txHash, targetNetwork) })
+    }
+    setDialog(null)
+  }
+
+  const inApp = path === '/app' || path.startsWith('/app/')
+  if (path === '/how') return <How />
+  if (!inApp) return <Landing />
+
+  const pageId: PageId = NAV.find((n) => n.to === path)?.id ?? 'overview'
+  const title = NAV.find((n) => n.id === pageId)!.label
+  const wrongNetwork = session != null && session.network !== targetNetwork
+
+  let screen
+  if (!isDemo && !setup.deployed) screen = <NotDeployed network={targetNetwork} />
+  else if (!isDemo && !setup.hasProvider) screen = <MissingProvider network={targetNetwork} onConfigure={() => setProviderOpen(true)} />
+  else if (session === undefined) screen = <Loading />
+  else if (session === null) {
+    screen = pageId === 'pools'
+      ? <PoolsPage groups={publicGroups} />
+      : <ConnectPanel page={pageId} groups={publicGroups} actions={actions} />
+  }
+  else if (wrongNetwork) screen = <WrongNetwork session={session} expectedNetwork={targetNetwork} onDisconnect={() => void disconnect()} />
+  else if (load.state === 'loading') screen = <Loading />
+  else if (load.state === 'error') screen = <LoadError message={load.message} onRetry={() => void refresh(session)} />
+  else {
+    const { account, delegation, groups, activity } = load.data
+    if (pageId === 'pools') {
+      screen = account
+        ? <PoolsPage groups={groups.map((g) => (g.id === account.group.id ? account.group : g))}
+            currentId={account.status === 'closed' ? undefined : account.pool.id} myGroupId={account.status === 'closed' ? undefined : account.group.id} />
+        : <PoolsPage groups={groups} currentId={delegation.pool?.id} walletPool />
+    }
+    else if (!account) {
+      screen = pageId === 'overview'
+        ? <NoAccount session={session} delegation={delegation} groups={groups} actions={actions} />
+        : <NeedAccount page={pageId} />
+    }
+    else if (account.status === 'closed' && (pageId === 'overview' || pageId === 'account')) screen = <Closed session={session} account={account} actions={actions} />
+    else if (pageId === 'overview') screen = <OverviewPage session={session} account={account} activity={activity} actions={actions} />
+    else if (pageId === 'rewards') screen = <RewardsPage account={account} activity={activity} actions={actions} />
+    else if (pageId === 'activity') screen = <ActivityPage account={account} activity={activity} network={targetNetwork} />
+    else screen = <AccountPage session={session} account={account} actions={actions} />
+  }
+
+  const demoControls = isDemo ? (
+    <div className="proto">
+      <span className="proto-label">Demo · sample data</span>
+      <ScenarioSwitcher />
+      <a className="proto-exit" href={LIVE_HREF}>Exit demo</a>
+    </div>
+  ) : (
+    <div className="proto">
+      <button type="button" className="proto-btn" onClick={() => setProviderOpen(true)}>
+        Provider: {setup.providerLabel ?? 'Configure'}
+      </button>
+      <a className="proto-exit" href={DEMO_HREF}>Try demo (sample data)</a>
+    </div>
+  )
+
+  return (
+    <div className="shell">
+      <aside className="side">
+        <Link className="brand" to="/app" aria-label="Vigil, overview"><Logo /><span>Vigil</span></Link>
+        <nav className="sidenav" aria-label="Sections">
+          {NAV.map((n) => (
+            <Link key={n.id} to={n.to} className={`navitem${n.id === pageId ? ' is-active' : ''}`} aria-current={n.id === pageId ? 'page' : undefined} title={n.label}>
+              <n.icon /><span>{n.label}</span>
+            </Link>
+          ))}
+        </nav>
+        <div className="side-foot">
+          <Link className="navitem navitem-quiet" to="/" title="About Vigil"><IconInfo /><span>About Vigil</span></Link>
+          {demoControls}
+        </div>
+      </aside>
+
+      <div className="main">
+        {isDemo && (
+          <div className="banner-demo" role="status">
+            <span>Demo mode — sample data only. No wallet or real network is used.</span>
+            <a href={LIVE_HREF}>Switch to live</a>
+          </div>
+        )}
+        {wrongNetwork && (
+          <div className="banner" role="alert">
+            Your wallet is on {session.network}. This Vigil deployment runs on {targetNetwork} only. Switch network in your wallet.
+          </div>
+        )}
+        <header className="mainbar">
+          <Link className="brand mainbar-brand" to="/app" aria-label="Vigil, overview"><Logo /></Link>
+          <h1 className="mainbar-title">{title}</h1>
+          <div className="mainbar-right">
+            <span className={`netbadge${wrongNetwork ? ' is-wrong' : ''}`}>
+              <span className="chip-dot" />{isDemo ? `Demo · ${session ? networkName(session.network) : networkName(targetNetwork)}` : (session ? networkName(session.network) : networkName(targetNetwork))}
+            </span>
+            {!isDemo && (
+              <Button size="sm" variant="ghost" onClick={() => setProviderOpen(true)}>
+                {setup.providerLabel ?? 'Provider'}
+              </Button>
+            )}
+            {session && ready && !wrongNetwork && <span className="epoch">Epoch {ready.delegation.currentEpoch}</span>}
+            {session ? (
+              <div className="walletwrap">
+                <button type="button" className="walletbtn" aria-expanded={menu} aria-haspopup="menu" onClick={() => setMenu((m) => !m)}>
+                  <span className="walletbtn-bal"><Ada lovelace={session.lovelace} /></span>
+                  <span className="walletbtn-addr"><span className="mono">{truncateMiddle(session.address, 9, 4)}</span><IconChevron size={14} /></span>
+                </button>
+                {menu && (
+                  <div className="menu" role="menu">
+                    <div className="menu-head">
+                      <span>{session.walletName} wallet</span>
+                      <span className="mono">{truncateMiddle(session.address, 14, 8)}</span>
+                      <span className="menu-bal"><Ada lovelace={session.lovelace} /> in this wallet</span>
+                    </div>
+                    <button type="button" role="menuitem" onClick={() => { void navigator.clipboard?.writeText(session.address); setMenu(false) }}>Copy address</button>
+                    <a role="menuitem" href={explorerAddressUrl(session.address, targetNetwork)} target="_blank" rel="noreferrer">View on explorer</a>
+                    <button type="button" role="menuitem" onClick={() => void disconnect()}>Disconnect</button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              !liveBlocked && session === null && <Button variant={pageId === 'pools' ? 'primary' : 'secondary'} onClick={() => setConnecting(true)}>Connect wallet</Button>
+            )}
+          </div>
+        </header>
+
+        <main className="page">
+          {pending && !dialog && (
+            <Notice tone="info" title={`${PENDING_TEXT[pending.kind]} submitted`}
+              action={<span className="pendingside"><Spinner size={14} /><ExtLink href={explorerTxUrl(pending.txHash, targetNetwork)}>View transaction</ExtLink></span>}>
+              {pending.lovelace !== undefined ? `${formatAda(pending.lovelace)} ADA. ` : ''}Waiting for the network to confirm. The figures update when it does.
+            </Notice>
+          )}
+          {screen}
+        </main>
+
+        <footer className="appfoot">
+          <span>{isDemo ? 'Demo mode — sample data only.' : `Vigil on Cardano ${targetNetwork}.${targetNetwork !== 'mainnet' ? ' Test ADA only.' : ''}`}</span>
+          <Link className="appfoot-about" to="/">About Vigil</Link>
+          {demoControls}
+        </footer>
+      </div>
+
+      <nav className="tabbar" aria-label="Sections">
+        {NAV.map((n) => (
+          <Link key={n.id} to={n.to} className={`tab-item${n.id === pageId ? ' is-active' : ''}`} aria-current={n.id === pageId ? 'page' : undefined}>
+            <n.icon /><span>{n.label}</span>
+          </Link>
+        ))}
+      </nav>
+
+      {connecting && session == null && (
+        <ConnectDialog network={targetNetwork} onClose={() => setConnecting(false)}
+          onConnected={(s) => {
+            setConnecting(false)
+            setSession(s)
+            if (s.network === targetNetwork) void refresh(s)
+          }} />
+      )}
+      {providerOpen && !isDemo && (
+        <ProviderDialog
+          network={targetNetwork}
+          onClose={() => setProviderOpen(false)}
+          onSaved={() => {
+            setProviderOpen(false)
+            setProviderRev((n) => n + 1)
+          }}
+        />
+      )}
+      {dialog && (
+        <TxDialog key={dialog.key} kind={dialog.kind} ctx={dialog.ctx} forced={dialog.forced} confirmed={confirmed}
+          onSubmitted={track} onClose={closeDialog}
+          onNext={(kind) => { setDialog(null); setTimeout(() => openTx(kind), 0) }} />
+      )}
+      <Toasts items={toasts} onDismiss={(id) => setToasts((all) => all.filter((t) => t.id !== id))} />
+    </div>
+  )
+}

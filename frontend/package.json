@@ -1,0 +1,36 @@
+{
+  "name": "vigil-frontend",
+  "private": true,
+  "version": "0.0.0",
+  "license": "SEE LICENSE IN ../LICENSE",
+  "description": "Vigil web app — non-custodial Cardano stake delegation manager",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "test": "vitest run src",
+    "test:e2e": "vitest run e2e",
+    "lint": "oxlint",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@contracts-library/meshjs": "0.2.0",
+    "@fontsource-variable/geist": "5.3.1",
+    "@fontsource-variable/geist-mono": "5.3.1",
+    "@meshsdk/core": "2.0.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "vigil-off-chain": "file:../off-chain"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "oxlint": "1.97.0",
+    "typescript": "7.0.2",
+    "vite": "8.4.2",
+    "vite-plugin-node-polyfills": "0.28.0",
+    "vitest": "5.1.2"
+  }
+}

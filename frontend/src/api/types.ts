@@ -1,0 +1,164 @@
+// The data contract between the UI and Vigil's API. Lovelace amounts are bigint.
+
+export type Network = 'preprod' | 'mainnet' | 'preview'
+export type PoolHealth = 'healthy' | 'saturated' | 'retiring' | 'retired' | 'ineligible'
+
+export interface PoolEpoch {
+  epoch: number
+  blocks: number
+  activeStake: bigint
+  /** return paid to delegators for this epoch, 0.00033 means 0.033% */
+  returnRate: number
+}
+
+export interface Pool {
+  id: string
+  ticker: string
+  name: string
+  health: PoolHealth
+  /** 0.61 means 61% saturated */
+  saturation: number
+  /** 0.02 means 2% */
+  margin: number
+  fixedCost: bigint
+  pledge: bigint
+  liveStake?: bigint
+  blocksMinted?: number
+  /** epoch the pool retires (retiring) or retired (retired) in */
+  retiringEpoch?: number
+  /** reason when ineligible for non-saturation/retirement causes (e.g. pledge not met, no blocks) */
+  ineligibleReason?: string
+  /** oldest first, up to the last completed epoch */
+  history: PoolEpoch[]
+}
+
+export interface WalletInfo {
+  id: string
+  name: string
+}
+
+export interface WalletSession {
+  walletId: string
+  walletName: string
+  network: Network
+  address: string
+  lovelace: bigint
+}
+
+export interface Delegation {
+  pool: Pool | null
+  currentEpoch: number
+  checkedAt: string
+}
+
+export interface PoolGroup {
+  id: string
+  name: string
+  rule: string
+  /** in the order the operator would use them today */
+  pools: Pool[]
+}
+
+export type Advice =
+  | { action: 'stay'; reason: string; epoch: number }
+  | { action: 'move'; to: Pool; reason: string; epoch: number }
+
+export interface RewardEpoch {
+  epoch: number
+  lovelace: bigint
+  /** ticker of the pool that earned it */
+  pool: string
+}
+
+export interface Account {
+  /** closed: Vigil no longer controls the stake part; ADA may still sit at the address */
+  status: 'open' | 'closed'
+  address: string
+  group: PoolGroup
+  pool: Pool
+  lovelace: bigint
+  stakedLovelace: bigint
+  rewardsLovelace: bigint
+  feeBps: number
+  /** Computed ledger minimum UTxO lovelace for the tagged treasury fee output. */
+  minFeeLovelace: bigint
+  depositLovelace: bigint
+  operatorPaused: boolean
+  advice: Advice
+  currentEpoch: number
+  /** oldest first */
+  rewardHistory: RewardEpoch[]
+}
+
+export interface ActivityItem {
+  txHash: string
+  epoch: number
+  time?: string
+  from: string
+  to: string
+  reason: string
+}
+
+export type TxKind = 'open' | 'deposit' | 'withdraw' | 'reclaim' | 'close'
+
+export interface TxResult {
+  txHash: string
+}
+
+export interface BuiltTx {
+  networkFeeLovelace: bigint
+  /** Exact Vigil fee output lovelace from the built tx (for withdraw / close). */
+  vigilFeeLovelace?: bigint
+}
+
+export interface BuildTxOptions {
+  lovelace?: bigint | 'all'
+  groupId?: string
+  poolId?: string
+}
+
+export interface SetupStatus {
+  network: Network
+  deployed: boolean
+  hasProvider: boolean
+  providerLabel: string | null
+}
+
+/** A submitted, unconfirmed transaction. lovelace is the amount the user sees for it. */
+export interface PendingTx {
+  kind: TxKind
+  txHash: string
+  lovelace?: bigint
+}
+
+export const TX_REJECTED = 'TxRejected'
+
+/** True when the user declined to sign in the wallet. */
+export function isTxRejected(e: unknown): boolean {
+  return e instanceof Error && e.name === TX_REJECTED
+}
+
+export interface VigilApi {
+  getSetupStatus(): SetupStatus
+  detectWallets(): Promise<WalletInfo[]>
+  connect(walletId: string): Promise<WalletSession>
+  /** The wallet session restored on page load, or null. */
+  getSession(): Promise<WalletSession | null>
+  /** A transaction submitted earlier that is not yet confirmed, or null. */
+  getPendingTx(): Promise<PendingTx | null>
+  disconnect(): Promise<void>
+  getDelegation(session: WalletSession): Promise<Delegation>
+  getGroups(): Promise<PoolGroup[]>
+  /** null if this wallet has no Vigil account */
+  getAccount(session: WalletSession): Promise<Account | null>
+  getActivity(session: WalletSession): Promise<ActivityItem[]>
+  /** Builds the transaction without signing it, so the exact fees can be shown. */
+  buildTx(kind: TxKind, options?: bigint | BuildTxOptions): Promise<BuiltTx>
+  open(groupId: string, poolId: string): Promise<TxResult>
+  deposit(lovelace: bigint): Promise<TxResult>
+  withdraw(): Promise<TxResult>
+  /** Sends ADA from the account address back to the wallet. */
+  reclaim(lovelace: bigint | 'all'): Promise<TxResult>
+  close(): Promise<TxResult>
+  awaitConfirmation(txHash: string): Promise<void>
+}
