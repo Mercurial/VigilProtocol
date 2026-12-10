@@ -308,10 +308,17 @@ describe('Mode, provider storage, and setup guards', () => {
     expect(err.message).not.toContain('private-secret-key')
   })
 
-  it('reports missing deployment cleanly on the committed placeholder without crashing', async () => {
-    expect(isDeploymentConfigured(defaultDeployment)).toBe(false)
+  it('reports a missing deployment cleanly without crashing', async () => {
+    const unset = {
+      ...defaultDeployment,
+      seedUtxo: { txHash: '0'.repeat(64), outputIndex: 0 },
+      authKeyHash: '0'.repeat(56),
+      treasury: '',
+    }
+    expect(isDeploymentConfigured(unset)).toBe(false)
+    expect(isDeploymentConfigured(defaultDeployment)).toBe(true)
     const api = createLiveApi({
-      deployment: defaultDeployment,
+      deployment: unset,
       getProviderConfig: () => ({ kind: 'koios' }),
       storage: makeMemoryStorage(),
     })

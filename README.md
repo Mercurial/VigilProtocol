@@ -178,8 +178,7 @@ just frontend
 ```
 
 Live mode is the default and reads its network, Settings deployment, treasury,
-and fee from `frontend/src/deployment.json` (committed with a placeholder until
-preprod deployment, so the app reports "not deployed yet" rather than failing).
+and fee from `frontend/src/deployment.json`, which holds Vigil's preprod deployment.
 Supply a Blockfrost project id or Koios endpoint/token in the app's **Provider**
 dialog (stored only in browser `localStorage`), or copy `frontend/.env.example`
 to `frontend/.env.local` and set `VITE_BLOCKFROST_PROJECT_ID`, `VITE_KOIOS_URL`,

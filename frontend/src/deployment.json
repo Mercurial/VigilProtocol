@@ -1,11 +1,11 @@
 {
   "seedUtxo": {
-    "txHash": "0000000000000000000000000000000000000000000000000000000000000000",
-    "outputIndex": 0
+    "txHash": "b0867ab2ebb3ab481232fad424cdbd12dde7cc8dafd44b228aa5d332dbf12db7",
+    "outputIndex": 6
   },
-  "authKeyHash": "00000000000000000000000000000000000000000000000000000000",
-  "applyDelay": 0,
+  "authKeyHash": "4bf5dc2c7931843e003a26343022639a676c363978f3ac2b0583dd19",
+  "applyDelay": 3600000,
   "network": "preprod",
-  "treasury": "",
+  "treasury": "addr_test1qp9lthpv0yccg0sq8gnrgvpzvwdxwmpk89u08tptqkpa6x03tn3hwqp67ehht9t58sv8zul0k789j95nhyvqedm0tv6qluxvd4",
   "feeBps": 500
 }
