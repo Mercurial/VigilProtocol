@@ -181,6 +181,10 @@ Individual targets (`just build-on-chain`, `just test-on-chain`,
 `just build-off-chain`, `just test-off-chain`, `just build-frontend`,
 `just test-frontend`, `just test-integration`) can also be run directly.
 
+Every pull request and every commit on `master` runs `just build`, `just test`
+with the devnet required, and `just test-frontend-e2e` on x86-64 Linux with the
+stock Yaci DevKit CLI ([.github/workflows/ci.yml](.github/workflows/ci.yml)).
+
 `just test-integration` starts an ephemeral Yaci DevKit devnet with 60-second
 epochs (`--epoch-length 60`) so real staking rewards arrive, runs the devnet
 smoke test and the off-chain lifecycle integration test, and tears the devnet

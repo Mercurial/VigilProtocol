@@ -114,6 +114,10 @@ Note: `just stop` in `devnet/` targets the npm CLI's PID file and `~/.yaci-cli/`
 not stop the shim's container. Use `docker rm -f yaci-devnet` if one is left behind.
 The shim shows up in `ps` as `bash`, not `yaci-devkit`.
 
+- **Later:** the stock npm CLI on x86-64 Linux is what the repository's CI uses
+  (`.github/workflows/ci.yml`), so the tests run with both: the shim here, the stock CLI
+  there.
+
 ### 4. The Yaci Docker image's default entrypoint fails under `sh`
 
 - **What happened:** running the image with its default entrypoint (`sh /app/yaci-cli.sh`)
