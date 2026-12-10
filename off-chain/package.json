@@ -1,6 +1,8 @@
 {
   "name": "cardano-devx-defi-off-chain",
   "version": "0.0.0",
+  "private": true,
+  "license": "SEE LICENSE IN ../LICENSE",
   "description": "Off-chain GiftCard + contracts-library Settings bindings for cardano-devx-defi — importable as a library",
   "type": "module",
   "main": "./dist/index.js",

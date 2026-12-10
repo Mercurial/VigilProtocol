@@ -78,3 +78,9 @@ The active network is controlled by a single variable — `CARDANO_NETWORK` in [
 CARDANO_NETWORK=preview
 ```
 To target a different network, edit that one line to `preview`, `preprod`, or `mainnet` and re-run your component's `just` task. Public networks also require a [Demeter](https://demeter.run) API key for that network (`DEMETER_API_KEY`) — set it alongside `CARDANO_NETWORK` in `.env`.
+
+## License
+
+The source is public so it can be read and reviewed. It is not open source:
+all rights are reserved, and no licence to use, copy, modify or deploy it is
+granted. See [LICENSE](LICENSE). Third-party components keep their own licences.
