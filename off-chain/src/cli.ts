@@ -39,10 +39,36 @@ import {
 //   settings-set  [--operator <pkh>] [--paused true|false] [--groups <json>] [--group <id=p1,p2>]
 //   open <group> <pool> [--treasury <addr>] [--fee-bps <n>]
 //   deposit <lovelace>
-//   reclaim [lovelace]
+//   reclaim [lovelace]  (omit to reclaim all with fee from reclaimed funds; partial reclaim needs wallet ADA for fee)
 //   rebalance <pool> [--owner <pkh>] [--group <id>] [--treasury <addr>] [--fee-bps <n>]
 //   withdraw [--allow-zero]
 //   close
+
+const USAGE = {
+  status: "usage: status",
+  settingsInit:
+    "usage: settings-init [--delay <ms>] [--operator <pkh>] [--paused true|false] [--groups <json>] [--group <id=p1,p2>]",
+  settingsSet:
+    "usage: settings-set [--operator <pkh>] [--paused true|false] [--groups <json>] [--group <id=p1,p2>]",
+  open: "usage: open <group> <pool> [--treasury <addr>] [--fee-bps <n>]",
+  deposit: "usage: deposit <lovelace>",
+  reclaim:
+    "usage: reclaim [lovelace]\n" +
+    "  Omit <lovelace> to reclaim everything (fee paid from reclaimed funds).\n" +
+    "  Pass <lovelace> for a partial reclaim (needs some ADA in the wallet for the fee).",
+  rebalance:
+    "usage: rebalance <pool> [--owner <pkh>] [--group <id>] [--treasury <addr>] [--fee-bps <n>]",
+  withdraw: "usage: withdraw [--allow-zero]",
+  close: "usage: close",
+} as const;
+
+type ArgSpec = {
+  usage: string;
+  minPos?: number;
+  maxPos?: number;
+  valueFlags?: readonly string[];
+  booleanFlags?: readonly string[];
+};
 
 type ParsedFlags = {
   positionals: string[];
@@ -50,7 +76,9 @@ type ParsedFlags = {
   booleans: Set<string>;
 };
 
-function parseArgs(args: string[], booleanFlags: ReadonlySet<string> = new Set()): ParsedFlags {
+function parseArgs(args: string[], spec: ArgSpec): ParsedFlags {
+  const allowedValues = new Set(spec.valueFlags ?? []);
+  const allowedBooleans = new Set(spec.booleanFlags ?? []);
   const positionals: string[] = [];
   const values = new Map<string, string[]>();
   const booleans = new Set<string>();
@@ -59,18 +87,32 @@ function parseArgs(args: string[], booleanFlags: ReadonlySet<string> = new Set()
     if (arg.startsWith("--")) {
       const eq = arg.indexOf("=");
       const key = eq >= 0 ? arg.slice(2, eq) : arg.slice(2);
-      if (eq < 0 && booleanFlags.has(key)) {
+      if (allowedBooleans.has(key)) {
+        if (eq >= 0) throw new Error(`Flag --${key} takes no value\n${spec.usage}`);
         booleans.add(key);
         continue;
       }
+      if (!allowedValues.has(key)) {
+        throw new Error(`Unknown flag --${key}\n${spec.usage}`);
+      }
       const val = eq >= 0 ? arg.slice(eq + 1) : args[++i];
-      if (val === undefined) throw new Error(`Missing value for --${key}`);
+      if (val === undefined) throw new Error(`Missing value for --${key}\n${spec.usage}`);
       const list = values.get(key) ?? [];
       list.push(val);
       values.set(key, list);
+    } else if (arg.startsWith("-") && !/^-\d+$/.test(arg)) {
+      throw new Error(`Unknown flag ${arg}\n${spec.usage}`);
     } else {
       positionals.push(arg);
     }
+  }
+  const minPos = spec.minPos ?? 0;
+  const maxPos = spec.maxPos ?? minPos;
+  if (positionals.length < minPos) {
+    throw new Error(`Missing required argument\n${spec.usage}`);
+  }
+  if (positionals.length > maxPos) {
+    throw new Error(`Unexpected argument "${positionals[maxPos]}"\n${spec.usage}`);
   }
   return { positionals, values, booleans };
 }
@@ -143,7 +185,8 @@ function requireAccountParams(): AccountParams {
   return params;
 }
 
-async function printStatus(): Promise<void> {
+async function printStatus(args: string[]): Promise<void> {
+  parseArgs(args, { usage: USAGE.status });
   if (!hasBundledBlueprint()) {
     console.log("No blueprint bundled.");
     console.log("Build the on-chain component first:  just -f ../on-chain/Justfile build");
@@ -211,11 +254,19 @@ async function printStatus(): Promise<void> {
 }
 
 async function settingsInit(args: string[]): Promise<void> {
-  const flags = parseArgs(args);
+  const flags = parseArgs(args, {
+    usage: USAGE.settingsInit,
+    minPos: 0,
+    maxPos: 1,
+    valueFlags: ["delay", "operator", "paused", "groups", "group"],
+  });
+  if (flags.values.has("delay") && flags.positionals.length > 0) {
+    throw new Error(`Unexpected argument "${flags.positionals[0]}"\n${USAGE.settingsInit}`);
+  }
   const delayRaw = lastFlag(flags, "delay") ?? flags.positionals[0] ?? "0";
   const applyDelay = Number(delayRaw);
   if (!Number.isSafeInteger(applyDelay) || applyDelay < 0) {
-    throw new Error("usage: settings-init [--delay <ms>] [--operator <pkh>] [--paused true|false] [--groups <json>]");
+    throw new Error(USAGE.settingsInit);
   }
 
   const env = requireEnv();
@@ -252,7 +303,10 @@ async function settingsInit(args: string[]): Promise<void> {
 }
 
 async function settingsSet(args: string[]): Promise<void> {
-  const flags = parseArgs(args);
+  const flags = parseArgs(args, {
+    usage: USAGE.settingsSet,
+    valueFlags: ["operator", "paused", "groups", "group"],
+  });
   const env = requireEnv();
   const deployment = requireDeployment();
   const { settings, provider, wallet } = await createSettingsFromEnv({ env, deployment });
@@ -293,11 +347,13 @@ async function settingsSet(args: string[]): Promise<void> {
 }
 
 async function openAccount(args: string[]): Promise<void> {
-  const flags = parseArgs(args);
-  const [group, pool] = flags.positionals;
-  if (!group || !pool) {
-    throw new Error("usage: open <group> <pool> [--treasury <addr>] [--fee-bps <n>]");
-  }
+  const flags = parseArgs(args, {
+    usage: USAGE.open,
+    minPos: 2,
+    maxPos: 2,
+    valueFlags: ["treasury", "fee-bps"],
+  });
+  const [group, pool] = flags.positionals as [string, string];
 
   const env = requireEnv();
   const deployment = requireDeployment();
@@ -346,7 +402,9 @@ async function openAccount(args: string[]): Promise<void> {
   console.log(`  saved to ${ACCOUNT_FILE}`);
 }
 
-async function deposit(lovelaceRaw: string): Promise<void> {
+async function deposit(args: string[]): Promise<void> {
+  const flags = parseArgs(args, { usage: USAGE.deposit, minPos: 1, maxPos: 1 });
+  const lovelaceRaw = flags.positionals[0]!;
   const env = requireEnv();
   const params = requireAccountParams();
   const { account, wallet, provider } = await createAccountFromEnv({ env, params });
@@ -358,7 +416,9 @@ async function deposit(lovelaceRaw: string): Promise<void> {
   console.log(`  tx: ${txHash}`);
 }
 
-async function reclaim(lovelaceRaw?: string): Promise<void> {
+async function reclaim(args: string[]): Promise<void> {
+  const flags = parseArgs(args, { usage: USAGE.reclaim, minPos: 0, maxPos: 1 });
+  const lovelaceRaw = flags.positionals[0];
   const env = requireEnv();
   const params = requireAccountParams();
   const { account, wallet, provider } = await createAccountFromEnv({ env, params });
@@ -373,13 +433,13 @@ async function reclaim(lovelaceRaw?: string): Promise<void> {
 }
 
 async function rebalance(args: string[]): Promise<void> {
-  const flags = parseArgs(args);
-  const pool = flags.positionals[0];
-  if (!pool) {
-    throw new Error(
-      "usage: rebalance <pool> [--owner <pkh>] [--group <id>] [--treasury <addr>] [--fee-bps <n>]",
-    );
-  }
+  const flags = parseArgs(args, {
+    usage: USAGE.rebalance,
+    minPos: 1,
+    maxPos: 1,
+    valueFlags: ["owner", "group", "treasury", "fee-bps"],
+  });
+  const pool = flags.positionals[0]!;
   const env = requireEnv();
   const deployment = requireDeployment();
   const saved = loadAccountParams();
@@ -416,7 +476,10 @@ async function rebalance(args: string[]): Promise<void> {
 }
 
 async function withdraw(args: string[]): Promise<void> {
-  const flags = parseArgs(args, new Set(["allow-zero"]));
+  const flags = parseArgs(args, {
+    usage: USAGE.withdraw,
+    booleanFlags: ["allow-zero"],
+  });
   const allowZero = flags.booleans.has("allow-zero");
 
   const env = requireEnv();
@@ -453,7 +516,8 @@ async function withdraw(args: string[]): Promise<void> {
   console.log(`  tx:  ${txHash}`);
 }
 
-async function closeAccount(): Promise<void> {
+async function closeAccount(args: string[]): Promise<void> {
+  parseArgs(args, { usage: USAGE.close });
   const env = requireEnv();
   const params = requireAccountParams();
   const { account, wallet, provider } = await createAccountFromEnv({ env, params });
@@ -469,8 +533,10 @@ async function main(): Promise<void> {
   const [command, ...args] = process.argv.slice(2);
   switch (command) {
     case undefined:
+      await printStatus([]);
+      break;
     case "status":
-      await printStatus();
+      await printStatus(args);
       break;
     case "settings-init":
       await settingsInit(args);
@@ -482,11 +548,10 @@ async function main(): Promise<void> {
       await openAccount(args);
       break;
     case "deposit":
-      if (args.length < 1) throw new Error("usage: deposit <lovelace>");
-      await deposit(args[0]!);
+      await deposit(args);
       break;
     case "reclaim":
-      await reclaim(args[0]);
+      await reclaim(args);
       break;
     case "rebalance":
       await rebalance(args);
@@ -495,7 +560,7 @@ async function main(): Promise<void> {
       await withdraw(args);
       break;
     case "close":
-      await closeAccount();
+      await closeAccount(args);
       break;
     default:
       throw new Error(

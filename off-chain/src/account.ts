@@ -384,6 +384,14 @@ export class Account {
     }
 
     const { params } = await this.builder.chain();
+    const reclaimOut = output({ address: changeAddress, value: { lovelace }, label: "reclaim" });
+    const minReclaim = minCoin(reclaimOut, params);
+    if (lovelace < minReclaim) {
+      throw new Error(
+        `Reclaim amount ${lovelace} lovelace is below the ledger minimum output (${minReclaim} lovelace).`,
+      );
+    }
+
     const sorted = [...baseUtxos].sort((a, b) => (lovelaceOf(b) > lovelaceOf(a) ? 1 : -1));
     const selected: UTxO[] = [];
     let selectedLovelace = 0n;
@@ -419,7 +427,7 @@ export class Account {
     const hasTokens = Object.keys(remainderAssets).length > 0;
     const parts: TxPart[] = [
       ...selected.map((utxo) => spend.pubKey({ utxo })),
-      output({ address: changeAddress, value: { lovelace }, label: "reclaim" }),
+      reclaimOut,
     ];
 
     if (remainder > 0n || hasTokens) {

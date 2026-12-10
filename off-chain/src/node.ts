@@ -282,54 +282,148 @@ export async function signAndSubmit(built: BuiltTx): Promise<string> {
   return built.txHash;
 }
 
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const DEFAULT_ATTEMPT_TIMEOUT_MS = 15_000;
+const DEFAULT_POLL_INTERVAL_MS = 2_000;
+
+export type WaitOptions = {
+  /** Per-attempt timeout in ms (default 15_000). */
+  attemptTimeoutMs?: number;
+  /** Delay between attempts in ms (default 2_000). */
+  intervalMs?: number;
+  /** Abort waiting immediately when signalled. */
+  signal?: AbortSignal;
+  /** Called with the latest value or error string after each incomplete attempt. */
+  onStatus?: (status: string) => void;
+};
+
+function abortError(signal: AbortSignal, fallback: string): Error {
+  return signal.reason instanceof Error
+    ? signal.reason
+    : new Error(signal.reason !== undefined ? String(signal.reason) : fallback);
+}
+
+function wait(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(abortError(signal, "Aborted"));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(abortError(signal!, "Aborted"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function withAttemptTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  label: string,
+  signal?: AbortSignal,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  let onAbort: (() => void) | undefined;
+  const guard = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label}: attempt timed out after ${ms}ms`)), ms);
+    if (signal) {
+      onAbort = () => reject(abortError(signal, `${label}: aborted`));
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
+    }
+  });
+  return Promise.race([promise, guard]).finally(() => {
+    clearTimeout(timer);
+    if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+  });
+}
+
+async function pollUntil<T>(
+  label: string,
+  fn: () => Promise<T>,
+  done: (value: T) => boolean,
+  timeoutMs: number,
+  options?: WaitOptions,
+): Promise<T> {
+  const attemptTimeoutMs = options?.attemptTimeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS;
+  const intervalMs = options?.intervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+  const signal = options?.signal;
+  const deadline = Date.now() + timeoutMs;
+  let last = "no attempts";
+
+  while (true) {
+    if (signal?.aborted) throw abortError(signal, `${label}: aborted (${last})`);
+    const left = deadline - Date.now();
+    if (left <= 0) break;
+
+    try {
+      const value = await withAttemptTimeout(
+        fn(),
+        Math.max(1, Math.min(attemptTimeoutMs, left)),
+        label,
+        signal,
+      );
+      if (signal?.aborted) throw abortError(signal, `${label}: aborted (${last})`);
+      if (done(value)) return value;
+      last = `last=${String(value)}`;
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      last = `lastError=${err instanceof Error ? err.message : String(err)}`;
+    }
+    options?.onStatus?.(last);
+
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await wait(Math.min(intervalMs, remaining), signal);
+  }
+  throw new Error(`${label}: timed out after ${timeoutMs}ms (${last})`);
+}
 
 /**
  * Wait until a submitted tx is on chain (its outputs are queryable). Indexers
- * return 404 for a not-yet-included tx, so errors are retried. With `address`,
- * also wait until that address lists the tx's outputs: a public indexer can
- * serve a tx before its address index catches up, and the next command would
- * see a stale wallet.
+ * return 404 for a not-yet-included tx, so errors and hung attempts are retried
+ * until `timeoutMs`. With `address`, also wait until that address lists the
+ * tx's outputs: a public indexer can serve a tx before its address index
+ * catches up, and the next command would see a stale wallet.
  */
 export async function waitForTx(
   provider: ChainProvider,
   txHash: string,
   address?: string,
   timeoutMs = 180_000,
+  options?: WaitOptions,
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      if (
-        (await provider.fetchUTxOs(txHash)).length > 0 &&
-        (address === undefined ||
-          (await provider.fetchAddressUTxOs(address)).some((u) => u.input.txHash === txHash))
-      )
-        return;
-    } catch {
-      // not indexed yet
-    }
-    await wait(2000);
-  }
-  throw new Error(`tx ${txHash} was not confirmed in time`);
+  await pollUntil(
+    `tx ${txHash}`,
+    async () =>
+      (await provider.fetchUTxOs(txHash)).length > 0 &&
+      (address === undefined ||
+        (await provider.fetchAddressUTxOs(address)).some((u) => u.input.txHash === txHash)),
+    Boolean,
+    timeoutMs,
+    options,
+  );
 }
 
 /**
  * Wait until the chain (its latest block) reaches `time` (POSIX ms), so a
- * validity range starting there is accepted.
+ * validity range starting there is accepted. Each query has its own timeout
+ * and is retried until `timeoutMs`.
  */
 export async function waitUntil(
   provider: ChainProvider,
   time: number,
   timeoutMs = 600_000,
+  options?: WaitOptions,
 ): Promise<void> {
-  const ms = time - Date.now();
-  if (ms > 0) await wait(ms);
-  const deadline = Date.now() + timeoutMs;
-  while ((await chainTime(provider)) < time) {
-    if (Date.now() > deadline) throw new Error("the chain did not advance in time");
-    await wait(2000);
-  }
+  await pollUntil(
+    `chain time >= ${time}`,
+    () => chainTime(provider),
+    (t) => t >= time,
+    timeoutMs,
+    options,
+  );
 }
 
 /**
