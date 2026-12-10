@@ -146,46 +146,58 @@ describe("Account.status error handling", () => {
     await expect(mockAccount(serverError).status()).rejects.toBe(serverError);
   });
 
-  it("uses fetchAccountInfo on non-Yaci providers and handles 404 and Koios empty-array errors", async () => {
-    const stakeAddr = "stake_test17qfrg4ncjz4ummcjx3t83y9tehh3ydzk0zg2hn00zg69v7qhsla6c";
-    const poolHex = "aa".repeat(28);
+  const stakeAddr = "stake_test17qfrg4ncjz4ummcjx3t83y9tehh3ydzk0zg2hn00zg69v7qhsla6c";
+  const poolHex = "aa".repeat(28);
+  const inactive = { active: false, poolId: null, controlledStake: 0n, withdrawableRewards: 0n };
+  const rawProvider = (get: () => Promise<unknown>) => ({ get }) as unknown as VigilProvider;
 
-    const registeredProvider = {
-      fetchAccountInfo: async () => ({
-        active: true,
-        poolId: poolHex,
-        balance: "5000000",
-        rewards: "123456",
-        withdrawals: "0",
-      }),
-    } as unknown as VigilProvider;
-    const status = await fetchAccountStatus(registeredProvider, stakeAddr);
+  it("reads Blockfrost-shaped providers raw, so a deregistered account is inactive", async () => {
+    const registered = rawProvider(async () => ({
+      active: true,
+      active_epoch: 240,
+      pool_id: poolHex,
+      controlled_amount: "5000000",
+      withdrawable_amount: "123456",
+    }));
+    const status = await fetchAccountStatus(registered, stakeAddr);
     expect(status.active).toBe(true);
     expect(status.poolId?.startsWith("pool1")).toBe(true);
     expect(status.controlledStake).toBe(5_000_000n);
     expect(status.withdrawableRewards).toBe(123_456n);
 
-    const notFoundProvider = {
-      fetchAccountInfo: async () => {
-        throw JSON.stringify({ status: 404, data: { message: "Not Found" } });
-      },
-    } as unknown as VigilProvider;
-    await expect(fetchAccountStatus(notFoundProvider, stakeAddr)).resolves.toEqual({
+    // Blockfrost keeps `active_epoch` set after deregistration.
+    const deregistered = rawProvider(async () => ({
       active: false,
-      poolId: null,
-      controlledStake: 0n,
-      withdrawableRewards: 0n,
-    });
+      active_epoch: 250,
+      pool_id: null,
+      controlled_amount: "0",
+      withdrawable_amount: "0",
+    }));
+    await expect(fetchAccountStatus(deregistered, stakeAddr)).resolves.toEqual(inactive);
 
-    const koiosEmpty = Object.create(KoiosProvider.prototype) as KoiosProvider;
-    koiosEmpty.fetchAccountInfo = async () => {
+    const notFound = rawProvider(async () => {
+      throw JSON.stringify({ status: 404, data: { message: "Not Found" } });
+    });
+    await expect(fetchAccountStatus(notFound, stakeAddr)).resolves.toEqual(inactive);
+  });
+
+  it("uses fetchAccountInfo on Koios and treats its empty answer as unregistered", async () => {
+    const koios = Object.create(KoiosProvider.prototype) as KoiosProvider;
+    koios.fetchAccountInfo = async () => ({
+      active: true,
+      poolId: poolHex,
+      balance: "5000000",
+      rewards: "123456",
+      withdrawals: "0",
+    });
+    const status = await fetchAccountStatus(koios, stakeAddr);
+    expect(status.active).toBe(true);
+    expect(status.controlledStake).toBe(5_000_000n);
+    expect(status.withdrawableRewards).toBe(123_456n);
+
+    koios.fetchAccountInfo = async () => {
       throw "{}";
     };
-    await expect(fetchAccountStatus(koiosEmpty, stakeAddr)).resolves.toEqual({
-      active: false,
-      poolId: null,
-      controlledStake: 0n,
-      withdrawableRewards: 0n,
-    });
+    await expect(fetchAccountStatus(koios, stakeAddr)).resolves.toEqual(inactive);
   });
 });

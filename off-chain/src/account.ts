@@ -24,7 +24,6 @@ import {
   type TxWallet,
   type UTxO,
   withdrawal,
-  YaciProvider,
 } from "@meshsdk/core";
 import { addressToData, credentialToData } from "@contracts-library/meshjs";
 
@@ -262,13 +261,13 @@ export async function fetchAccountStatus(
   provider: IFetcher,
   rewardAddress: string,
 ): Promise<AccountStatus> {
-  // YaciProvider.fetchAccountInfo computes `data.active || data.active_epoch !== null`,
-  // which reports deregistered accounts as active when Yaci omits `active_epoch`.
-  const useRawYaci =
-    provider instanceof YaciProvider || typeof provider.fetchAccountInfo !== "function";
+  // Blockfrost-shaped providers are read raw: MeshJS's `fetchAccountInfo` computes
+  // `active || active_epoch !== null`, which reports a deregistered account as active
+  // (Blockfrost keeps `active_epoch` set after deregistration; Yaci omits the field).
+  const useRaw = !(provider instanceof KoiosProvider);
 
   try {
-    if (useRawYaci) {
+    if (useRaw) {
       const data = (await provider.get(`accounts/${rewardAddress}`)) as {
         active?: boolean;
         pool_id?: string | null;
