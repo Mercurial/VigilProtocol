@@ -45,6 +45,7 @@ import {
   waitUntil,
 } from "./node.js";
 import {
+  DEFAULT_MIN_STAKE_LOVELACE,
   DEFAULT_OPERATOR_THRESHOLDS,
   type OperatorPassReport,
   type OperatorThresholds,
@@ -64,6 +65,7 @@ import {
   fetchLatestBlock,
   findSettingsUtxo,
   launchSettings,
+  MAINNET_MIN_APPLY_DELAY_MS,
   settingsRefFor,
   toPoolKeyHash,
   type VigilConfig,
@@ -73,13 +75,13 @@ import {
 //   status
 //   provider-check <stake-address>
 //   pools <group> | pools --pools <id,id,...>
-//   settings-init [--delay <ms>] [--operator <pkh>] [--paused true|false] [--groups <json>] [--group <id=p1,p2>]
+//   settings-init --delay <ms> [--operator <pkh>] [--paused true|false] [--groups <json>] [--group <id=p1,p2>]
 //   settings-set  [--operator <pkh>] [--paused true|false] [--groups <json>] [--group <id=p1,p2>]
 //   open <group> <pool> [--treasury <addr>] [--fee-bps <n>]
 //   deposit <lovelace>
 //   reclaim [lovelace]  (omit to reclaim all with fee from reclaimed funds; partial reclaim needs wallet ADA for fee)
 //   rebalance <pool> [--owner <pkh>] [--group <id>] [--treasury <addr>] [--fee-bps <n>]
-//   operator [--dry-run] [--accounts <file>] [--every <seconds>] [--max-saturation <n>] [--live-epochs <n>] [--recent-epochs <n>] [--min-improvement <n>] [--cooldown-epochs <n>]
+//   operator [--treasury <addr>] [--min-fee-bps <n>] [--min-stake <lovelace>] [--dry-run] [--accounts <file>] [--every <seconds>] [--max-saturation <n>] [--live-epochs <n>] [--recent-epochs <n>] [--min-improvement <n>] [--cooldown-epochs <n>]
 //   withdraw [--allow-zero]
 //   close
 
@@ -88,7 +90,7 @@ const USAGE = {
   providerCheck: "usage: provider-check <stake-address>",
   pools: "usage: pools <group> | pools --pools <id,id,...>",
   settingsInit:
-    "usage: settings-init [--delay <ms>] [--operator <pkh>] [--paused true|false] [--groups <json>] [--group <id=p1,p2>]",
+    "usage: settings-init --delay <ms> [--operator <pkh>] [--paused true|false] [--groups <json>] [--group <id=p1,p2>]",
   settingsSet:
     "usage: settings-set [--operator <pkh>] [--paused true|false] [--groups <json>] [--group <id=p1,p2>]",
   open: "usage: open <group> <pool> [--treasury <addr>] [--fee-bps <n>]",
@@ -100,7 +102,8 @@ const USAGE = {
   rebalance:
     "usage: rebalance <pool> [--owner <pkh>] [--group <id>] [--treasury <addr>] [--fee-bps <n>]",
   operator:
-    "usage: operator [--dry-run] [--accounts <file>] [--every <seconds>] " +
+    "usage: operator [--treasury <addr>] [--min-fee-bps <n>] [--min-stake <lovelace>] " +
+    "[--dry-run] [--accounts <file>] [--every <seconds>] " +
     "[--max-saturation <n>] [--live-epochs <n>] [--recent-epochs <n>] [--min-improvement <n>] [--cooldown-epochs <n>]",
   withdraw: "usage: withdraw [--allow-zero]",
   close: "usage: close",
@@ -226,7 +229,7 @@ function requireDeployment() {
   const deployment = loadDeployment();
   if (deployment === null) {
     throw new Error(
-      `No Settings instance (${DEPLOYMENT_FILE} missing). Launch one first: just settings-init`,
+      `No Settings instance (${DEPLOYMENT_FILE} missing). Launch one first: just settings-init --delay <ms>`,
     );
   }
   return deployment;
@@ -263,7 +266,7 @@ async function printStatus(args: string[]): Promise<void> {
   const deployment = loadDeployment();
   if (deployment === null) {
     console.log("Environment ready. No Settings instance yet; launch one with:");
-    console.log("  just settings-init");
+    console.log("  just settings-init --delay <ms>");
     return;
   }
 
@@ -457,13 +460,23 @@ async function settingsInit(args: string[]): Promise<void> {
     usage: USAGE.settingsInit,
     valueFlags: ["delay", "operator", "paused", "groups", "group"],
   });
-  const delayRaw = lastFlag(flags, "delay") ?? "0";
+  const delayRaw = lastFlag(flags, "delay");
+  if (delayRaw === undefined) {
+    throw new Error(`Missing required flag --delay <ms>\n${USAGE.settingsInit}`);
+  }
   const applyDelay = Number(delayRaw);
   if (!Number.isSafeInteger(applyDelay) || applyDelay < 0) {
-    throw new Error(USAGE.settingsInit);
+    throw new Error(
+      `Invalid --delay: "${delayRaw}" (expected non-negative integer ms)\n${USAGE.settingsInit}`,
+    );
   }
 
   const env = requireEnv();
+  if (env.network === "mainnet" && applyDelay < MAINNET_MIN_APPLY_DELAY_MS) {
+    throw new Error(
+      `--delay on mainnet must be at least one epoch (${MAINNET_MIN_APPLY_DELAY_MS} ms), got ${applyDelay} ms.`,
+    );
+  }
   const { wallet, provider } = await createWalletFromEnv(env);
   const address = await wallet.getChangeAddress();
   if (await topupOnDevnet(provider, address, "10000")) {
@@ -727,12 +740,18 @@ function printOperatorReport(report: OperatorPassReport): void {
   } else {
     let moved = 0;
     let stayed = 0;
+    let skipped = 0;
     let errors = 0;
     for (const entry of report.accounts) {
       const id = entry.rewardAddress || entry.params.ownerKeyHash;
       if (entry.error !== undefined) {
         errors++;
         console.log(`${id} [${printable(entry.params.group)}]: ERROR: ${entry.error}`);
+        continue;
+      }
+      if (entry.skipped !== undefined) {
+        skipped++;
+        console.log(`${id} [${printable(entry.params.group)}]: skipped (${entry.skipped})`);
         continue;
       }
       const decision = entry.decision!;
@@ -751,7 +770,7 @@ function printOperatorReport(report: OperatorPassReport): void {
     const mode = report.dryRun ? " (dry-run)" : "";
     console.log(
       `Summary${mode}: ${report.accounts.length} account(s), ${moved} ${moveLabel}, ` +
-        `${stayed} stayed, ${errors} error(s).`,
+        `${stayed} stayed, ${skipped} skipped, ${errors} error(s).`,
     );
   }
 }
@@ -761,6 +780,9 @@ async function runOperator(args: string[], signal?: AbortSignal): Promise<void> 
     usage: USAGE.operator,
     booleanFlags: ["dry-run"],
     valueFlags: [
+      "treasury",
+      "min-fee-bps",
+      "min-stake",
       "accounts",
       "every",
       "max-saturation",
@@ -779,6 +801,24 @@ async function runOperator(args: string[], signal?: AbortSignal): Promise<void> 
     if (!Number.isFinite(everySeconds) || everySeconds <= 0) {
       throw new Error(`Invalid --every: "${everyRaw}" (expected positive seconds)\n${USAGE.operator}`);
     }
+  }
+
+  const minFeeBps = parseNumberFlag(
+    flags,
+    "min-fee-bps",
+    DEFAULT_FEE_BPS,
+    (n) => Number.isSafeInteger(n) && n >= 0,
+    USAGE.operator,
+  );
+  const minStakeRaw = lastFlag(flags, "min-stake");
+  let minStakeLovelace = DEFAULT_MIN_STAKE_LOVELACE;
+  if (minStakeRaw !== undefined) {
+    if (!/^\d+$/.test(minStakeRaw.trim())) {
+      throw new Error(
+        `Invalid --min-stake: "${minStakeRaw}" (expected non-negative lovelace integer)\n${USAGE.operator}`,
+      );
+    }
+    minStakeLovelace = BigInt(minStakeRaw.trim());
   }
 
   const thresholds: OperatorThresholds = {
@@ -820,6 +860,14 @@ async function runOperator(args: string[], signal?: AbortSignal): Promise<void> 
   };
 
   const env = requireEnv();
+  const treasury = (lastFlag(flags, "treasury") ?? process.env.VIGIL_TREASURY ?? "").trim();
+  if (!treasury) {
+    throw new Error(
+      "Missing treasury address for operator admission. Pass --treasury <address> or set VIGIL_TREASURY (see .env.example).",
+    );
+  }
+  const admission = { treasury, minFeeBps, minStakeLovelace };
+
   const deployment = requireDeployment();
   const poolSource = createPoolSource(env, { epochs: thresholds.recentEpochs });
   if (poolSource === null) {
@@ -869,6 +917,7 @@ async function runOperator(args: string[], signal?: AbortSignal): Promise<void> 
           deployment,
           poolSource,
           accounts,
+          admission,
           thresholds,
           dryRun,
           currentEpoch: latestBlock.epoch,
@@ -952,6 +1001,7 @@ async function closeAccount(args: string[]): Promise<void> {
   await waitForTx(provider, txHash, address);
   console.log(`Closed account ${account.rewardAddress}.`);
   console.log(`  tx: ${txHash}`);
+  console.log("Your ADA is still at the account address; run `reclaim` to move it to your wallet.");
 }
 
 /** Run one CLI command. `options.signal` stops `operator --every`, as SIGINT and SIGTERM do. */
@@ -1009,9 +1059,17 @@ const isDirectRun =
   process.argv[1] !== undefined &&
   import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
 
+/** What the CLI prints for a failure. MeshJS turns an internal provider error into the string "{}". */
+export function describeCliError(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  return message === "{}"
+    ? "The provider returned an empty error. Try again in a few seconds."
+    : message;
+}
+
 if (isDirectRun) {
   runCli(process.argv.slice(2)).catch((err) => {
-    console.error(err instanceof Error ? err.message : err);
+    console.error(describeCliError(err));
     process.exit(1);
   });
 }

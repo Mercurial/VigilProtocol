@@ -19,8 +19,8 @@ that address checks only the owner's key and never runs the script.
   in the group the owner chose, and never while the protocol is paused.
 - **Shared settings:** the operator, pause flag, and pool groups live in a
   ContractsLibrary Settings UTxO. A change is proposed first and applied after
-  a delay that is set when Settings is launched (`settings-init --delay <ms>`,
-  0 by default).
+  a delay chosen when Settings is launched (`settings-init --delay <ms>`; at
+  least one epoch on mainnet).
 - **Withdrawal fee:** re-delegating is free; a fee goes to the treasury only on
   reward withdrawals. The rate is 5% by default, fixed when the account is
   opened, and capped at 10% by the script. The fee is rounded up to the next
@@ -34,6 +34,34 @@ that address checks only the owner's key and never runs the script.
 See [spec/vigil.md](spec/vigil.md) for the exact rules and
 [on-chain/validators/account.ak](on-chain/validators/account.ak) for the
 validator.
+
+## Security
+
+- **What always holds:** nobody but the owner can move ADA from the account
+  address or withdraw its rewards. Neither the operator key nor the admin key
+  changes that, even if both are stolen.
+- **Stolen operator key:** the thief can move stake only between pools already
+  in the account's group until the admin replaces the operator or pauses
+  Settings — both wait for the Settings delay, not immediately. Worst case is
+  the gap between the best and worst pool in the group for affected epochs (or
+  full rewards for those epochs if a listed pool turns hostile).
+- **Stolen admin key:** after the Settings delay, the thief can appoint their
+  own operator, put a hostile pool (e.g. 100% margin) in every group, and
+  redirect future staking rewards until each owner leaves. Already-earned
+  rewards and principal stay untouched. An owner cannot stay and opt out (the
+  hostile operator can move them back), but can always leave: run `close`,
+  which also pays out any rewards, then `reclaim` to move the ADA off the
+  account address (delegation changes take about two epochs to settle).
+- **Closing Settings:** the admin can close Settings at once with no delay,
+  permanently ending automatic re-delegation for existing accounts with no
+  funds lost.
+- **Mainnet and operator limits:** mainnet needs a multisig or script admin and
+  a delay of at least one epoch (`432,000,000` ms; the `settings-init` command
+  refuses less on mainnet).
+  The operator serves only accounts using its treasury, at least its minimum
+  fee (5% default), and at least its stake floor (100 ADA default).
+
+See the threat model in [spec/vigil.md](spec/vigil.md#threats).
 
 ## Status
 
@@ -141,7 +169,7 @@ just -f devnet/Justfile dev
    `slot_leader` of the indexer's latest block (`blocks/latest`).
 
 ```bash
-just -f off-chain/Justfile settings-init                        # launch Settings; saves off-chain/settings.json
+just -f off-chain/Justfile settings-init --delay 0              # launch Settings; saves off-chain/settings.json
 just -f off-chain/Justfile settings-set --group core=<pool>     # propose and apply a Settings update
 just -f off-chain/Justfile open core <pool>                     # register, delegate stake and vote, announce under label 84445; saves off-chain/account.json
 just -f off-chain/Justfile deposit <lovelace>                   # send ADA from owner wallet to account base address

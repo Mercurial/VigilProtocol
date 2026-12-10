@@ -282,14 +282,33 @@ function isUnreachableError(err: unknown): boolean {
   return false;
 }
 
+function isEmptyObjectError(err: unknown): boolean {
+  if (typeof err === "string") return err.trim() === "{}";
+  if (err instanceof Error) {
+    if (err.message.trim() === "{}") return true;
+    return err.cause !== undefined && isEmptyObjectError(err.cause);
+  }
+  if (err !== null && typeof err === "object") {
+    const obj = err as { message?: unknown };
+    if (typeof obj.message === "string" && obj.message.trim() === "{}") return true;
+  }
+  return false;
+}
+
 /**
  * Convert an unreachable-provider error (such as MeshJS's `XMLHttpRequest is not defined`
- * or Node's `fetch failed`) into a plain error naming only the provider kind,
- * never a URL (URLs can carry keys).
+ * or Node's `fetch failed`) or MeshJS's empty `{}` provider error into a plain
+ * error naming only the provider kind, never a URL (URLs can carry keys).
  */
 export function formatProviderError(err: unknown, config: ProviderConfig): Error {
   if (isUnreachableError(err)) {
     return new Error(`Could not reach ${providerKindLabel(config)} provider.`, { cause: err });
+  }
+  if (isEmptyObjectError(err)) {
+    return new Error(
+      `The ${providerKindLabel(config)} provider returned an empty error. Try again in a few seconds.`,
+      { cause: err },
+    );
   }
   return err instanceof Error ? err : new Error(String(err));
 }

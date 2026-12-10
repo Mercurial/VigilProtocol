@@ -53,9 +53,11 @@ flowchart LR
 ## Account lifecycle
 
 An account starts inactive, becomes active and delegated on `open`, and stays
-under owner control regardless of whether Settings is live or paused. Closing
+under owner control regardless of whether Settings is live or paused. Pausing
+and unpausing are Settings updates and take effect after `applyDelay` (only
+closing Settings is immediate). Leaving completely takes two steps: `close`
 deregisters the stake credential (refunding the 2 ADA deposit), and `reclaim`
-moves base-address ADA back to the owner's wallet.
+moves the remaining base-address ADA back to the owner's wallet.
 
 ```mermaid
 stateDiagram-v2
@@ -68,12 +70,12 @@ stateDiagram-v2
     [*] --> NotOpened
     NotOpened --> Open : open (register, delegate pool and vote)
     Open --> Open : deposit, rebalance, withdraw, partial reclaim
-    Open --> Paused : admin settings-set --paused true
-    Paused --> Open : admin settings-set --paused false
+    Open --> Paused : admin settings-set --paused true (after applyDelay)
+    Paused --> Open : admin settings-set --paused false (after applyDelay)
     Paused --> Paused : owner deposit, withdraw, partial reclaim
     Open --> Closed : owner close (withdraw remaining, refund 2 ADA)
     Paused --> Closed : owner close (never blocked by pause)
-    Closed --> Reclaimed : owner reclaim (all base-address ADA)
+    Closed --> Reclaimed : owner reclaim (complete exit, move ADA to wallet)
     Reclaimed --> [*]
 ```
 

@@ -219,5 +219,20 @@ describe("loadProviderEnv precedence & createProvider", () => {
     });
     expect(fetchErr.message).toBe("Could not reach koios provider.");
     expect(fetchErr.message).not.toContain("private-koios");
+
+    const emptyStrErr = formatProviderError("{}", {
+      kind: "koios",
+      url: "https://private-koios.example/api/v1",
+    });
+    expect(emptyStrErr.message).toBe(
+      "The koios provider returned an empty error. Try again in a few seconds.",
+    );
+    expect(emptyStrErr.message).not.toContain("private-koios");
+
+    const emptyObjErr = formatProviderError(new Error("{}"), cfg);
+    expect(emptyObjErr.message).toBe(
+      "The blockfrost-url provider returned an empty error. Try again in a few seconds.",
+    );
+    expect(emptyObjErr.message).not.toContain("secret-key-host");
   });
 });

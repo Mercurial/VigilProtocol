@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   configsEqual,
   decodeSettings,
+  launchSettings,
   settingsAddressFor,
   type SettingsDeployment,
   settingsRefFor,
@@ -167,6 +168,32 @@ describe("Vigil Settings off-chain", () => {
       "Mesh",
     );
     expect(() => decodeSettings(unwrapped)).toThrow(/VigilSettings/);
+  });
+
+  it("rejects Settings values with duplicate group keys", () => {
+    // Hand-built Plutus CBOR: VigilSettings { config: Config { operator, paused: False,
+    // groups: [("core", [POOL_A]), ("core", [POOL_B])] } } (map of 2 entries with key "core").
+    const duplicateGroupsCbor =
+      "d8799fd8799fd8799f581c" +
+      OP_KEY +
+      "ffd87980a2" +
+      "44636f72659f581c" +
+      POOL_A +
+      "ff" +
+      "44636f72659f581c" +
+      POOL_B +
+      "ffffff";
+    const datumCbor = "d8799f" + duplicateGroupsCbor + "d87a80d87a80ff";
+    expect(() => decodeSettings(datumCbor)).toThrow(/duplicate group key "core"/);
+  });
+
+  it("refuses to launch Settings with a delay that is not a non-negative integer", async () => {
+    const unused = {} as never;
+    for (const applyDelay of [-1, 1.5, Number.NaN]) {
+      await expect(
+        launchSettings({ provider: unused, wallet: unused, network: "preview", applyDelay }),
+      ).rejects.toThrow(/Invalid applyDelay/);
+    }
   });
 
   it("normalizes pool ids from bech32 and hex", () => {

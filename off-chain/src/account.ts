@@ -550,7 +550,7 @@ export class Account {
     if (settingsUtxo === undefined) {
       throw new Error(
         `Settings UTxO not found at ${this.settingsRef.address}. ` +
-          "Launch it first (`just settings-init`).",
+          "Launch it first (`just settings-init --delay <ms>`).",
       );
     }
     const pool = toPoolKeyHash(poolId);

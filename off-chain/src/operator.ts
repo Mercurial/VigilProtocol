@@ -6,7 +6,12 @@ import {
   type TxWallet,
 } from "@meshsdk/core";
 
-import { Account, type AccountParams, deriveAccount } from "./account.js";
+import {
+  Account,
+  type AccountParams,
+  DEFAULT_FEE_BPS,
+  deriveAccount,
+} from "./account.js";
 import {
   extractLastMoveEpochs,
   fetchVigilMetadataEntries,
@@ -42,6 +47,24 @@ export const DEFAULT_OPERATOR_THRESHOLDS: OperatorThresholds = {
   recentEpochs: DEFAULT_RECENT_EPOCHS,
 };
 
+/** Default minimum controlled stake for the operator to serve an account (100 ADA). */
+export const DEFAULT_MIN_STAKE_LOVELACE = 100_000_000n;
+
+/**
+ * Admission policy enforced by the operator before deciding or submitting a
+ * move for an account. Prevents free-riding on operator transaction fees.
+ */
+export type OperatorAdmission = {
+  /** Exact bech32 treasury address the account must pay fees to. */
+  treasury: string;
+  /** Minimum reward fee rate in basis points (e.g. `DEFAULT_FEE_BPS`). */
+  minFeeBps: number;
+  /** Minimum on-chain controlled stake in lovelace (e.g. `DEFAULT_MIN_STAKE_LOVELACE`). */
+  minStakeLovelace: bigint;
+};
+
+export const DEFAULT_OPERATOR_MIN_FEE_BPS = DEFAULT_FEE_BPS;
+
 export type OperatorWallet = TxWallet & {
   getChangeAddress(): Promise<string>;
 };
@@ -53,6 +76,8 @@ export type OperatorPassInput = {
   deployment: SettingsDeployment;
   poolSource: PoolSource;
   accounts: readonly AccountParams[];
+  /** Admission rule: accounts outside it are skipped without error or transaction. */
+  admission: OperatorAdmission;
   thresholds?: Partial<OperatorThresholds>;
   dryRun?: boolean;
   /** Current chain epoch (when omitted, read once via `fetchLatestBlock(provider)`). */
@@ -84,6 +109,7 @@ export type OperatorAccountReport = {
   poolBefore: string | null;
   decision: RebalanceDecision | null;
   txHash: string | null;
+  skipped?: string;
   error?: string;
 };
 
@@ -95,16 +121,36 @@ export type OperatorPassReport = {
   accounts: OperatorAccountReport[];
 };
 
+function checkAdmission(
+  params: AccountParams,
+  controlledStake: bigint,
+  admission: OperatorAdmission,
+): string | null {
+  if (params.treasury.trim().toLowerCase() !== admission.treasury.trim().toLowerCase()) {
+    return "other treasury";
+  }
+  if (params.feeBps < admission.minFeeBps) {
+    return "fee below minimum";
+  }
+  if (controlledStake < admission.minStakeLovelace) {
+    return "stake below minimum";
+  }
+  return null;
+}
+
 /**
  * Run one operator pass across `accounts`:
  * 1. Read Settings once; stop early if paused or if `wallet` is not the active operator.
  * 2. Fetch pool metrics once per distinct group.
- * 3. For each account, read on-chain status, ask `decideRebalance`, and (when
- *    moving and not a dry run) submit and confirm the re-delegation with label
- *    `84445` reason metadata before continuing. One account failing never stops
- *    the remaining accounts.
+ * 3. For each account, read on-chain status, apply the admission rule, ask
+ *    `decideRebalance`, and (when moving and not a dry run) submit and confirm
+ *    the re-delegation with label `84445` reason metadata before continuing.
+ *    One account failing never stops the remaining accounts.
  */
 export async function runOperatorPass(input: OperatorPassInput): Promise<OperatorPassReport> {
+  if (!input.admission.treasury.trim()) {
+    throw new Error("Operator admission requires a treasury address");
+  }
   const dryRun = input.dryRun ?? false;
   const networkId: 0 | 1 = networkConfig(input.network).networkId === 1 ? 1 : 0;
 
@@ -245,6 +291,20 @@ export async function runOperatorPass(input: OperatorPassInput): Promise<Operato
           decision: null,
           txHash: null,
           error: "Account is not registered on chain",
+        });
+        continue;
+      }
+
+      const skipReason = checkAdmission(params, status.controlledStake, input.admission);
+      if (skipReason !== null) {
+        reports.push({
+          params,
+          scriptHash: account.scriptHash,
+          rewardAddress: account.rewardAddress,
+          poolBefore,
+          decision: null,
+          txHash: null,
+          skipped: skipReason,
         });
         continue;
       }
