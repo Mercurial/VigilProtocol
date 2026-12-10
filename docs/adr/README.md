@@ -1,0 +1,14 @@
+# Architecture Decision Records
+
+| Number | Title | Status |
+| --- | --- | --- |
+| [0001](0001-per-user-staking-script.md) | One staking script per user as the address stake part | Accepted (2026-12-10) |
+| [0002](0002-owner-independence-from-settings.md) | Owner actions never depend on Settings | Accepted (2026-12-10) |
+| [0003](0003-operator-redelegation-only.md) | Operator limited to in-group stake re-delegation | Accepted (2026-12-10) |
+| [0004](0004-contracts-library-settings-utxo.md) | Curated pool groups and pause flag in ContractsLibrary Settings | Accepted (2026-12-10) |
+| [0005](0005-withdrawal-only-fixed-fee.md) | Withdrawal-only fee fixed per account | Accepted (2026-12-10) |
+| [0006](0006-tagged-fee-outputs.md) | Tag each fee output with the account credential | Accepted (2026-12-10) |
+| [0007](0007-meshjs-off-chain.md) | Off-chain library and CLI built on MeshJS | Accepted (2026-12-10) |
+| [0008](0008-devnet-testing-strategy.md) | Full lifecycle tests on a one-minute-epoch devnet | Accepted (2026-12-10) |
+| [0009](0009-settings-admin-progression.md) | Single team key for Settings first, then multisig and DAO | Accepted (2026-12-10) |
+| [0010](0010-all-rights-reserved-source.md) | Public source with all rights reserved | Accepted (2026-12-10) |
