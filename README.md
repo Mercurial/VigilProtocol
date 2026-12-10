@@ -55,16 +55,27 @@ Working today:
   registering a second pool and an operator pass moving the account with reason
   metadata, account close with 2 ADA deposit refund, and partial and full
   deposit reclaim.
+- Web app (`frontend/`): React + Vite interface backed by `vigil-off-chain` and
+  MeshJS CIP-30 `BrowserWallet`, with live mode (user-supplied Blockfrost or
+  Koios provider) and demo mode (`/app?demo`), offline unit tests, and a
+  separate devnet live-mode end-to-end test (`just test-frontend-e2e`).
+- Preprod deployment: Settings policy
+  `827c819522336bb92eb1850aedcb9f885618b687405ac9cd6fc36b5d`, a group of twelve
+  preprod pools, and an operator that has moved a demo account off a pool that
+  stopped making blocks. The web app's live mode reads this deployment.
 
 Not yet:
 
-- Not deployed to preprod.
-- No web app in this repository.
+- Signing in the web app with a wallet extension has not been tried; the
+  devnet end-to-end test signs with a key wallet.
+- A reward withdrawal on preprod, where rewards take two to three five-day
+  epochs to arrive. The devnet test covers withdrawal and its fee.
 
 ## Repository layout
 
 - `on-chain/` — Aiken validator (`account`), Settings reader, and unit tests; produces `blueprint/plutus.json`.
 - `off-chain/` — TypeScript library (`vigil-off-chain`), CLI, and unit/integration tests.
+- `frontend/` — React + Vite web app (`vigil-frontend`) backed by `vigil-off-chain` and CIP-30 wallets.
 - `devnet/` — Yaci DevKit runner and integration smoke test.
 - `blueprint/` — Generated CIP-57 Plutus blueprint (`plutus.json`, gitignored).
 - `spec/` — Protocol specification ([spec/vigil.md](spec/vigil.md)).
@@ -84,15 +95,17 @@ Tools:
 Build and test from the repository root:
 
 ```bash
-just build                                 # build on-chain blueprint, then off-chain library
-just test                                  # build the validators, then run on-chain, off-chain, and devnet tests
+just build                                 # build on-chain blueprint, off-chain library, and frontend
+just test                                  # build the validators, then run on-chain, off-chain, frontend unit, and devnet tests
 CARDANO_INIT_REQUIRE_DEVNET=1 just test    # fail instead of skipping if yaci-devkit is absent
+just frontend                              # build dependencies and serve the web app locally
+just test-frontend-e2e                     # drive the web app's live API against an ephemeral devnet
 just clean                                 # remove build output and node_modules, stop the devnet, clear its keys in .env
 ```
 
 Individual targets (`just build-on-chain`, `just test-on-chain`,
-`just build-off-chain`, `just test-off-chain`, `just test-integration`) can
-also be run directly.
+`just build-off-chain`, `just test-off-chain`, `just build-frontend`,
+`just test-frontend`, `just test-integration`) can also be run directly.
 
 `just test-integration` starts an ephemeral Yaci DevKit devnet with 60-second
 epochs (`--epoch-length 60`) so real staking rewards arrive, runs the devnet
@@ -157,6 +170,37 @@ funds.
 
 Stop the persistent devnet and clear its connection keys in `.env` with
 `just -f devnet/Justfile clean`.
+
+## Web app
+
+The web app in `frontend/` lets a user connect a CIP-30 Cardano wallet to open a
+Vigil account, deposit ADA, inspect the active pool group and rewards, withdraw
+rewards (showing the exact Vigil fee and network fee before signing), move ADA
+back to their wallet, and close the account.
+
+Start it locally from a fresh clone:
+
+```bash
+just frontend
+```
+
+Live mode is the default and reads its network, Settings deployment, treasury,
+and fee from `frontend/src/deployment.json`, which holds Vigil's preprod deployment.
+Supply a Blockfrost project id or Koios endpoint/token in the app's **Provider**
+dialog (stored only in browser `localStorage`), or copy `frontend/.env.example`
+to `frontend/.env.local` and set `VITE_BLOCKFROST_PROJECT_ID`, `VITE_KOIOS_URL`,
+or `VITE_KOIOS_TOKEN`.
+
+Public Koios (`preprod.koios.rest`, `api.koios.rest`, `preview.koios.rest`)
+currently omits the `Access-Control-Allow-Origin` header on data responses
+(checked 10 Dec 2026), so browsers block direct requests to it. `just frontend`
+proxies `/koios/<network>` through the local Vite server so Koios works out of
+the box; a static deployment needs Blockfrost, a Koios instance that allows the
+origin, or its own proxy.
+
+To explore the interface with sample data and a scenario switcher — without a
+wallet, provider key, or deployment — open `/app?demo` or follow the **Demo**
+link from the landing page.
 
 ## Built with
 
