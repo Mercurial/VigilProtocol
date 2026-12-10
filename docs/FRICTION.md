@@ -15,7 +15,7 @@ Build machine: Apple silicon Mac; all work ran in an Ubuntu 26.04 arm64 containe
 | just | 1.59.0 |
 | Aiken compiler | v1.1.24 |
 | aiken-lang/stdlib | v4.0.0 |
-| input-output-hk/contracts-library-aiken | v0.1.0 |
+| input-output-hk/contracts-library-aiken | v0.2.0 |
 | @contracts-library/meshjs | 0.2.0 |
 | @meshsdk/core | 2.0.1 |
 | dotenv | 16.6.1 |
@@ -165,6 +165,7 @@ The shim shows up in `ps` as `bash`, not `yaci-devkit`.
   Settings validator precompiled.
 - **Workaround:** kept both as generated. All tests pass with this pair, including the
   devnet integration test that launches Settings and redeems a gift card.
+- **Update:** moved the pin to v0.2.0 to use the latest released ContractsLibrary versions as requested by the hackathon hosts.
 
 ### 9. `.yaci-devnet.log` was not ignored
 
