@@ -408,8 +408,9 @@ export async function waitForTx(
 
 /**
  * Wait until the chain (its latest block) reaches `time` (POSIX ms), so a
- * validity range starting there is accepted. Each query has its own timeout
- * and is retried until `timeoutMs`.
+ * validity range starting there is accepted. Sleeps until `time` first, so
+ * `timeoutMs` only bounds how far the chain may lag behind the clock. Each
+ * query has its own timeout and is retried until then.
  */
 export async function waitUntil(
   provider: ChainProvider,
@@ -417,6 +418,8 @@ export async function waitUntil(
   timeoutMs = 600_000,
   options?: WaitOptions,
 ): Promise<void> {
+  const ahead = time - Date.now();
+  if (ahead > 0) await wait(ahead, options?.signal);
   await pollUntil(
     `chain time >= ${time}`,
     () => chainTime(provider),
