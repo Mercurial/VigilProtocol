@@ -5,7 +5,9 @@ import type { Account, Pool, PoolGroup, SetupStatus, WalletSession } from './api
 import { AppScreen } from './AppShell'
 import { AccountPage, ActivityPage, OverviewPage, PoolsTable, type Actions } from './screens'
 import {
+  canOpenTxDialog,
   dialogReqKey,
+  finalizeConfirmedTx,
   initTxDialogState,
   isDialogConfirmReady,
   txDialogReducer,
@@ -168,7 +170,20 @@ describe('UI screens and guards', () => {
     expect(accountHtml).toContain('not in this group')
   })
 
-  it('shows the minimum-stake notice on open accounts below 100 ADA and hides it at or above the floor', () => {
+  it('shows distinct empty-account and below-100-ADA notices and hides both at or above the floor', () => {
+    const emptyAcc = makeAccount({ lovelace: 0n, stakedLovelace: 0n })
+    const emptyOverview = renderToStaticMarkup(
+      <OverviewPage session={SESSION_PREPROD} account={emptyAcc} activity={[]} actions={NOOP_ACTIONS} />,
+    )
+    expect(emptyOverview).toContain('No ADA staked yet')
+    expect(emptyOverview).toContain('Deposit ADA to start earning. Vigil manages accounts with at least 100 ADA.')
+    expect(emptyOverview).not.toContain('It still earns with its current pool.')
+
+    const emptyAccount = renderToStaticMarkup(
+      <AccountPage session={SESSION_PREPROD} account={emptyAcc} actions={NOOP_ACTIONS} />,
+    )
+    expect(emptyAccount).toContain('Deposit ADA to start earning. Vigil manages accounts with at least 100 ADA.')
+
     const below = makeAccount({
       lovelace: DEFAULT_MIN_STAKE_LOVELACE - 1_000_000n,
       stakedLovelace: DEFAULT_MIN_STAKE_LOVELACE - 1_000_000n,
@@ -176,15 +191,16 @@ describe('UI screens and guards', () => {
     const belowHtml = renderToStaticMarkup(
       <OverviewPage session={SESSION_PREPROD} account={below} activity={[]} actions={NOOP_ACTIONS} />,
     )
+    expect(belowHtml).toContain('Below 100 ADA')
     expect(belowHtml).toContain(
-      'Below 100 ADA, Vigil does not move this account. It still earns with its current pool.',
+      'Vigil does not move this account until it reaches 100 ADA. It still earns with its current pool.',
     )
 
     const belowAccountHtml = renderToStaticMarkup(
       <AccountPage session={SESSION_PREPROD} account={below} actions={NOOP_ACTIONS} />,
     )
     expect(belowAccountHtml).toContain(
-      'Below 100 ADA, Vigil does not move this account. It still earns with its current pool.',
+      'Vigil does not move this account until it reaches 100 ADA. It still earns with its current pool.',
     )
 
     const above = makeAccount({
@@ -194,7 +210,8 @@ describe('UI screens and guards', () => {
     const aboveHtml = renderToStaticMarkup(
       <OverviewPage session={SESSION_PREPROD} account={above} activity={[]} actions={NOOP_ACTIONS} />,
     )
-    expect(aboveHtml).not.toContain('Below 100 ADA,')
+    expect(aboveHtml).not.toContain('No ADA staked yet')
+    expect(aboveHtml).not.toContain('Vigil does not move this account')
   })
 
   it('disables the TxDialog confirm button on decline, submit error, review-expired, or epoch-change until rebuild completes', () => {
@@ -296,6 +313,40 @@ describe('UI screens and guards', () => {
       built: { networkFeeLovelace: 280_000n, vigilFeeLovelace: 2_500_000n, withdrawnLovelace: 50_000_000n },
     })
     expect(readyFor(s)).toBe(true)
+  })
+
+  it('refreshes account state before marking a transaction confirmed and blocks non-open dialogs without an account', async () => {
+    const order: string[] = []
+    await finalizeConfirmedTx({
+      confirm: async () => { order.push('confirm') },
+      refreshAfterConfirm: async () => {
+        await new Promise((r) => setTimeout(r, 5))
+        order.push('refresh')
+      },
+      markDone: () => { order.push('confirmed') },
+    })
+    expect(order).toEqual(['confirm', 'refresh', 'confirmed'])
+
+    // A lagging provider failure during refresh must still mark the tx confirmed (never stuck in pending).
+    const orderOnErr: string[] = []
+    await finalizeConfirmedTx({
+      confirm: async () => { orderOnErr.push('confirm') },
+      refreshAfterConfirm: async () => {
+        orderOnErr.push('refresh-fail')
+        throw new Error('provider lagging')
+      },
+      markDone: () => { orderOnErr.push('confirmed') },
+    })
+    expect(orderOnErr).toEqual(['confirm', 'refresh-fail', 'confirmed'])
+
+    // Opening a deposit/reclaim/withdraw/close dialog requires a loaded account; open does not.
+    expect(canOpenTxDialog('open', SESSION_PREPROD, { account: null })).toBe(true)
+    expect(canOpenTxDialog('deposit', SESSION_PREPROD, { account: null })).toBe(false)
+    expect(canOpenTxDialog('reclaim', SESSION_PREPROD, { account: null })).toBe(false)
+    expect(canOpenTxDialog('withdraw', SESSION_PREPROD, { account: null })).toBe(false)
+    expect(canOpenTxDialog('close', SESSION_PREPROD, { account: null })).toBe(false)
+    expect(canOpenTxDialog('deposit', SESSION_PREPROD, { account: makeAccount() })).toBe(true)
+    expect(canOpenTxDialog('open', null, { account: null })).toBe(false)
   })
 
   it('uses network-aware explorer links in AddressAnatomy', () => {

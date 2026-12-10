@@ -143,6 +143,23 @@ function useFigures(account: Account) {
   return { r, fee, floor, afterFee, hist, last, earned, rate, yearly, total }
 }
 
+function MinStakeNotice({ account }: { account: Account }) {
+  if (account.status !== 'open' || account.stakedLovelace >= MIN_STAKE_LOVELACE) return null
+  const floor = wholeAdaText(MIN_STAKE_LOVELACE)
+  if (account.stakedLovelace === 0n) {
+    return (
+      <Notice tone="info" title="No ADA staked yet">
+        Deposit ADA to start earning. Vigil manages accounts with at least {floor} ADA.
+      </Notice>
+    )
+  }
+  return (
+    <Notice tone="info" title={`Below ${floor} ADA`}>
+      Vigil does not move this account until it reaches {floor} ADA. It still earns with its current pool.
+    </Notice>
+  )
+}
+
 function CardLink({ to, children }: { to: string; children: ReactNode }) {
   return <Link className="cardlink" to={to}>{children}<IconArrow size={14} /></Link>
 }
@@ -220,7 +237,6 @@ export function OverviewPage({ session, account, activity, actions }: {
   const { r, hist, last } = f
   const moved = account.advice.action === 'move'
   const empty = account.lovelace === 0n
-  const belowMinStake = account.status === 'open' && account.stakedLovelace < MIN_STAKE_LOVELACE
   const lock = actions.busy ? 'Wait for the pending transaction' : undefined
   const nextPool = group.pools.find((p) => p.id !== pool.id && p.health === 'healthy')
   const lastEpoch = hist[hist.length - 1]
@@ -305,11 +321,7 @@ export function OverviewPage({ session, account, activity, actions }: {
                   : `Checked in epoch ${account.advice.epoch}.`}
               </p>
             </div>
-            {belowMinStake && (
-              <Notice tone="info" title={`Below ${wholeAdaText(MIN_STAKE_LOVELACE)} ADA`}>
-                Below {wholeAdaText(MIN_STAKE_LOVELACE)} ADA, Vigil does not move this account. It still earns with its current pool.
-              </Notice>
-            )}
+            <MinStakeNotice account={account} />
             {account.operatorPaused && (
               <Notice tone="warn" title="Vigil's operator is paused">
                 Your stake will not be moved until it resumes. Your ADA and rewards are unaffected: you can still withdraw, move ADA out or close.
@@ -506,7 +518,6 @@ export function ActivityPage({ account, activity, network = 'preprod' }: { accou
 
 export function AccountPage({ session, account, actions }: { session: WalletSession; account: Account; actions: Actions }) {
   const empty = account.lovelace === 0n
-  const belowMinStake = account.status === 'open' && account.stakedLovelace < MIN_STAKE_LOVELACE
   const lock = actions.busy ? 'Wait for the pending transaction' : undefined
   return (
     <div className="row row-7-5">
@@ -538,11 +549,7 @@ export function AccountPage({ session, account, actions }: { session: WalletSess
             </div>
             <div><dt>Vigil fee</dt><dd>{account.feeBps / 100}% of withdrawn rewards</dd></div>
           </dl>
-          {belowMinStake && (
-            <Notice tone="info" title={`Below ${wholeAdaText(MIN_STAKE_LOVELACE)} ADA`}>
-              Below {wholeAdaText(MIN_STAKE_LOVELACE)} ADA, Vigil does not move this account. It still earns with its current pool.
-            </Notice>
-          )}
+          <MinStakeNotice account={account} />
           <div className="cardactions">
             <Button variant="primary" disabled={actions.busy} title={lock} onClick={() => actions.tx('deposit')}>Deposit</Button>
             <Button disabled={actions.busy || empty} title={lock} onClick={() => actions.tx('reclaim')}>Move ADA out</Button>

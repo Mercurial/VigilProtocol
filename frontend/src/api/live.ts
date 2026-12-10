@@ -3,6 +3,7 @@
 import {
   BrowserWallet,
   type BuiltTx as MeshBuiltTx,
+  cst,
   deserializeAddress,
   KoiosProvider,
   minCoin,
@@ -51,9 +52,13 @@ import {
   createBrowserPoolSource,
   createChainProvider,
   EPOCH_REWARD_CHANGED_MESSAGE,
+  extractErrorDetail,
   formatBrowserProviderError,
   isEpochRewardSubmitError,
+  isRecognisedLedgerRejection,
+  isTimeoutError,
   koiosBaseUrl,
+  PROVIDER_TROUBLE_MESSAGE,
   type ProviderConfig,
   providerLabel,
   resolveProvider,
@@ -74,6 +79,7 @@ import {
   REVIEW_EXPIRED,
   type RewardEpoch,
   type SetupStatus,
+  SUBMIT_UNCERTAIN,
   TX_REJECTED,
   type TxKind,
   type TxResult,
@@ -141,6 +147,7 @@ export interface LiveApiDeps {
   networkInput?: NetworkInput
   confirmIntervalMs?: number
   confirmTimeoutMs?: number
+  submitTimeoutMs?: number
   cacheTtlMs?: number
   loadTimeoutMs?: number
   now?: () => number
@@ -410,6 +417,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
   const now = deps.now ?? Date.now
   const confirmIntervalMs = deps.confirmIntervalMs ?? CONFIRM_INTERVAL_MS
   const confirmTimeoutMs = deps.confirmTimeoutMs ?? CONFIRM_TIMEOUT_MS
+  const submitTimeoutMs = deps.submitTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS
   const cacheTtlMs = deps.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS
   const loadTimeoutMs = deps.loadTimeoutMs ?? DEFAULT_LOAD_TIMEOUT_MS
   const networkId = networkIdFor(deployment.network)
@@ -752,6 +760,25 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     }
   }
 
+  function normalizeReturnedHash(returned: unknown): string | null {
+    if (typeof returned !== 'string') return null
+    const norm = returned.trim().replace(/^"|"$/g, '').toLowerCase()
+    return norm === '' ? null : norm
+  }
+
+  async function checkTxSeenOnChain(provider: VigilProvider, txHash: string): Promise<boolean> {
+    try {
+      const utxos = await withDeadline(
+        provider.fetchUTxOs(txHash),
+        Math.min(submitTimeoutMs, 10_000),
+        'Checking transaction',
+      )
+      return utxos.length > 0
+    } catch {
+      return false
+    }
+  }
+
   async function signAndSubmit(kind: TxKind, built: MeshBuiltTx, lovelace?: bigint): Promise<TxResult> {
     try {
       await built.sign()
@@ -764,46 +791,96 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       throw err instanceof Error ? err : new Error(String(err))
     }
 
-    try {
-      await built.submit()
-    } catch (err) {
+    const signedTx = built.signedTx
+    if (!signedTx) {
+      throw new Error('Signed transaction bytes are missing.')
+    }
+    const txHash = cst.Transaction.fromCbor(cst.HexBlob(signedTx)).getId().toLowerCase()
+    const { config, provider } = requireReady()
+    const wallet = activeWallet?.wallet
+
+    const mapSubmitRejection = (err: unknown): Error => {
       if ((kind === 'withdraw' || kind === 'close') && isEpochRewardSubmitError(err)) {
         clearAccountCache()
         const e = new Error(EPOCH_REWARD_CHANGED_MESSAGE, { cause: err })
         e.name = EPOCH_REWARD_CHANGED
+        return e
+      }
+      const mapped = formatBrowserProviderError(err, config)
+      if (mapped.message === PROVIDER_TROUBLE_MESSAGE || mapped.message.startsWith('Could not reach ')) {
+        return mapped
+      }
+      const detail = extractErrorDetail(err)
+      const mappedDetail = formatBrowserProviderError(detail, config)
+      if (mappedDetail.message !== detail) return mappedDetail
+      return new Error(`Transaction rejected: ${detail}`, { cause: err })
+    }
+
+    const assertHashMatches = (returned: unknown, source: 'wallet' | 'provider') => {
+      const got = normalizeReturnedHash(returned)
+      if (got !== null && got !== txHash) {
+        const e = new Error(
+          `The ${source} returned transaction hash ${got}, which does not match the signed transaction ${txHash}.`,
+        )
+        e.name = 'TxHashMismatch'
         throw e
       }
-      const { config } = requireReady()
-      const mapped = formatBrowserProviderError(err, config)
-      if (mapped !== err) throw mapped
-      let cur: unknown = err
-      const seen = new Set<unknown>()
-      while (cur instanceof Error && cur.cause !== undefined && !seen.has(cur.cause)) {
-        seen.add(cur)
-        cur = cur.cause
+    }
+
+    let anyTimedOut = false
+    let landed = false
+    try {
+      let walletErr: unknown = null
+      if (wallet && typeof wallet.submitTx === 'function') {
+        try {
+          const returned = await withDeadline(wallet.submitTx(signedTx), submitTimeoutMs, 'Wallet submit')
+          assertHashMatches(returned, 'wallet')
+          landed = true
+        } catch (err) {
+          if (err instanceof Error && err.name === 'TxHashMismatch') throw err
+          walletErr = err
+          if (isTimeoutError(err)) anyTimedOut = true
+          if (isRecognisedLedgerRejection(err)) {
+            throw mapSubmitRejection(err)
+          }
+        }
       }
-      const detail =
-        cur instanceof Error
-          ? cur.message
-          : typeof cur === 'string'
-            ? cur
-            : cur && typeof cur === 'object' && typeof (cur as { data?: { message?: unknown } }).data?.message === 'string'
-              ? String((cur as { data: { message: string } }).data.message)
-              : cur && typeof cur === 'object' && typeof (cur as { message?: unknown }).message === 'string'
-                ? String((cur as { message: string }).message)
-                : String(cur)
-      const mappedDetail = formatBrowserProviderError(detail, config)
-      if (mappedDetail.message !== detail) throw mappedDetail
-      throw new Error(`Transaction rejected: ${detail}`, { cause: err })
+
+      if (!landed) {
+        try {
+          const returned = await withDeadline(provider.submitTx(signedTx), submitTimeoutMs, 'Provider submit')
+          assertHashMatches(returned, 'provider')
+          landed = true
+        } catch (providerErr) {
+          if (providerErr instanceof Error && providerErr.name === 'TxHashMismatch') throw providerErr
+          if (isTimeoutError(providerErr)) anyTimedOut = true
+          if (anyTimedOut) {
+            if (await checkTxSeenOnChain(provider, txHash)) {
+              landed = true
+            } else {
+              const e = new Error(
+                `Submitting timed out; the transaction may have been sent (hash ${txHash}). Check your wallet or the explorer before trying again.`,
+                { cause: providerErr },
+              )
+              e.name = SUBMIT_UNCERTAIN
+              throw e
+            }
+          } else if (isRecognisedLedgerRejection(providerErr)) {
+            throw mapSubmitRejection(providerErr)
+          } else {
+            throw new Error(PROVIDER_TROUBLE_MESSAGE, { cause: providerErr ?? walletErr })
+          }
+        }
+      }
     } finally {
       if (preparedTx?.built === built) preparedTx = null
     }
 
     spentByTx.set(
-      built.txHash,
+      txHash,
       new Set(built.inputs.map((i) => `${i.txHash}#${i.outputIndex}`)),
     )
-    const pending: PendingTx = { kind, txHash: built.txHash, lovelace }
+    const pending: PendingTx = { kind, txHash, lovelace }
     storage?.setItem(
       PENDING_STORAGE_KEY,
       JSON.stringify({
@@ -812,7 +889,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
         lovelace: pending.lovelace !== undefined ? pending.lovelace.toString() : undefined,
       }),
     )
-    return { txHash: built.txHash }
+    return { txHash }
   }
 
   async function safeMetadataEntries(config: ProviderConfig): Promise<RawMetadataEntry[]> {
@@ -1211,7 +1288,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
           if (txUtxos.length > 0) {
             if (!walletAddr) {
               markConfirmed(txHash)
-              clearCache()
+              clearAccountCache()
               return
             }
             const addrUtxos = await provider.fetchAddressUTxOs(walletAddr)
@@ -1221,7 +1298,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
               !spent || !addrUtxos.some((u) => spent.has(`${u.input.txHash}#${u.input.outputIndex}`))
             if (hasNewOutput && spentCleared) {
               markConfirmed(txHash)
-              clearCache()
+              clearAccountCache()
               return
             }
           }

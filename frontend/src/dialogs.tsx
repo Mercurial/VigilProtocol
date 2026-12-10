@@ -13,7 +13,7 @@ import {
   saveStoredProvider,
 } from './api/provider'
 import type { Account, Network, PendingTx, Pool, PoolGroup, TxKind, WalletInfo, WalletSession } from './api/types'
-import { isEpochRewardChanged, isReviewExpired, isTxRejected } from './api/types'
+import { isEpochRewardChanged, isReviewExpired, isSubmitUncertain, isTxRejected } from './api/types'
 import {
   KEEP_IN_WALLET, LOVELACE_PER_ADA, MIN_DEPOSIT, MIN_STAKE_LOVELACE, closeQuote, depositQuote, maxDeposit, openQuote, reclaimQuote,
   wholeAdaText, withdrawQuote,
@@ -429,6 +429,8 @@ export function TxDialog({
             dispatch({ type: 'refresh_done' })
           }
         }
+      } else if (isSubmitUncertain(e)) {
+        dispatch({ type: 'submit_uncertain', error: e instanceof Error ? e.message : String(e) })
       } else {
         dispatch({ type: 'submit_error', error: e instanceof Error ? e.message : String(e) })
       }
@@ -630,7 +632,12 @@ export function TxDialog({
               {buildError}
             </Notice>
           )}
-          {state.error && <Notice tone="bad" title="The transaction could not be sent">{state.error} Your ADA is not affected.</Notice>}
+          {state.notice === 'uncertain' && state.error && (
+            <Notice tone="warn" title="The transaction may have been sent">{state.error}</Notice>
+          )}
+          {state.notice !== 'uncertain' && state.error && (
+            <Notice tone="bad" title="The transaction could not be sent">{state.error} Your ADA is not affected.</Notice>
+          )}
           {review}
         </>
       )}

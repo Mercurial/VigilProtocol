@@ -6,6 +6,7 @@ import type {
 } from './api/types'
 import { ConnectDialog, ProviderDialog, TxDialog } from './dialogs'
 import type { TxCtx, TxStep } from './dialogs'
+import { canOpenTxDialog, finalizeConfirmedTx } from './txDialogState'
 import { explorerAddressUrl, explorerTxUrl, formatAda, networkName, truncateMiddle } from './lib/format'
 import { Link, usePath } from './router'
 import {
@@ -185,25 +186,26 @@ export default function AppShell() {
   const track = useCallback((tx: PendingTx) => {
     if (confirmedRef.current.has(tx.txHash)) return
     setPending(tx)
-    void api.awaitConfirmation(tx.txHash).then(
-      async () => {
+    void finalizeConfirmedTx({
+      confirm: () => api.awaitConfirmation(tx.txHash),
+      refreshAfterConfirm: async () => {
+        const s = await api.getSession()
+        if (s) {
+          setSession(s)
+          await refresh(s, true)
+        }
+      },
+      markDone: () => {
         confirmedRef.current.add(tx.txHash)
         setConfirmed((all) => new Set(all).add(tx.txHash))
         setPending((p) => (p?.txHash === tx.txHash ? null : p))
         setToasts((all) => all.filter((t) => t.tone !== 'info'))
         if (!dialogOpen.current) toast({ text: DONE_TEXT[tx.kind], href: explorerTxUrl(tx.txHash, targetNetwork) })
-        try {
-          const s = await api.getSession()
-          if (s) { setSession(s); await refresh(s, true) }
-        } catch {
-          // A lagging provider read after confirmation must never flip the tx back to pending.
-        }
       },
-      (e) => {
-        setPending((p) => (p?.txHash === tx.txHash ? null : p))
-        toast({ tone: 'info', text: e instanceof Error ? e.message : String(e), href: explorerTxUrl(tx.txHash, targetNetwork) })
-      },
-    )
+    }).catch((e) => {
+      setPending((p) => (p?.txHash === tx.txHash ? null : p))
+      toast({ tone: 'info', text: e instanceof Error ? e.message : String(e), href: explorerTxUrl(tx.txHash, targetNetwork) })
+    })
   }, [refresh, toast, targetNetwork])
 
   // Restore the wallet session and load public pool groups independently so Pools never waits for the account.
@@ -229,7 +231,7 @@ export default function AppShell() {
   const ready = load.state === 'ready' ? load.data : null
 
   const openTx = useCallback((kind: TxKind, group?: PoolGroup, forced?: TxStep | 'rejected') => {
-    if (!session || !ready) return
+    if (!canOpenTxDialog(kind, session, ready) || !session || !ready) return
     const g = group ?? ready.groups[0]
     setDialog({
       kind, forced, key: ++counter.current,

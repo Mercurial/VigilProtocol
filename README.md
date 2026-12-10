@@ -94,8 +94,10 @@ Working today:
 
 Not yet:
 
-- Signing in the web app with a wallet extension has not been tried; the
-  devnet end-to-end test signs with a key wallet.
+- Signing with a browser wallet extension has not been tried yet. The web app
+  flow (open, deposit, reclaim, close, and wrong-network handling) has been run
+  in headless Edge on preprod with an injected CIP-30 signing wallet, and on a
+  devnet with a key wallet.
 - A reward withdrawal on preprod, where rewards take two to three five-day
   epochs to arrive. The off-chain devnet lifecycle test covers withdrawal and
   its fee.

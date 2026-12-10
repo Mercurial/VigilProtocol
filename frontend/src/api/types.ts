@@ -158,6 +158,13 @@ export function isReviewExpired(e: unknown): boolean {
   return e instanceof Error && e.name === REVIEW_EXPIRED
 }
 
+export const SUBMIT_UNCERTAIN = 'SubmitUncertain'
+
+/** True when submission timed out and the transaction may still have reached the network. */
+export function isSubmitUncertain(e: unknown): boolean {
+  return e instanceof Error && e.name === SUBMIT_UNCERTAIN
+}
+
 export interface VigilApi {
   getSetupStatus(): SetupStatus
   detectWallets(): Promise<WalletInfo[]>

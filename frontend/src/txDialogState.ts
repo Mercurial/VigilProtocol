@@ -1,9 +1,9 @@
 // Pure review/build/submit state machine for TxDialog so the confirm-button guard
 // can be unit-tested directly without a DOM harness.
-import type { BuiltTx, PendingTx, TxKind } from './api/types'
+import type { Account, BuiltTx, PendingTx, TxKind, WalletSession } from './api/types'
 
 export type TxStep = 'review' | 'signing' | 'pending' | 'confirmed'
-export type TxDialogNotice = 'none' | 'rejected' | 'expired' | 'epochChanged'
+export type TxDialogNotice = 'none' | 'rejected' | 'expired' | 'epochChanged' | 'uncertain'
 
 export interface TxDialogState {
   signing: boolean
@@ -25,6 +25,7 @@ export type TxDialogAction =
   | { type: 'submit_expired'; willRefresh: boolean }
   | { type: 'submit_epoch_changed'; willRefresh: boolean }
   | { type: 'refresh_done' }
+  | { type: 'submit_uncertain'; error: string }
   | { type: 'submit_error'; error: string }
   | { type: 'retry_build' }
 
@@ -88,6 +89,15 @@ export function txDialogReducer(state: TxDialogState, action: TxDialogAction): T
       }
     case 'refresh_done':
       return { ...state, refreshing: false, build: null, buildRev: state.buildRev + 1 }
+    case 'submit_uncertain':
+      return {
+        ...state,
+        signing: false,
+        notice: 'uncertain',
+        error: action.error,
+        build: null,
+        buildRev: state.buildRev + 1,
+      }
     case 'submit_error':
       return {
         ...state,
@@ -148,4 +158,30 @@ export function isDialogConfirmReady(params: {
     !params.nothingArrives &&
     !(params.kind === 'withdraw' && params.rewards === 0n)
   )
+}
+
+/** Wait for tx confirmation, refresh session/account first, then mark confirmed (even if refresh fails). */
+export async function finalizeConfirmedTx(deps: {
+  confirm: () => Promise<void>
+  refreshAfterConfirm: () => Promise<void>
+  markDone: () => void
+}): Promise<void> {
+  await deps.confirm()
+  try {
+    await deps.refreshAfterConfirm()
+  } catch {
+    // A lagging provider read after confirmation must never leave the tx stuck in pending.
+  }
+  deps.markDone()
+}
+
+/** True only when the dialog has the session/account data required to render its review body. */
+export function canOpenTxDialog(
+  kind: TxKind,
+  session: WalletSession | null | undefined,
+  ready: { account: Account | null } | null,
+): boolean {
+  if (!session || !ready) return false
+  if (kind !== 'open' && !ready.account) return false
+  return true
 }

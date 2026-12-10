@@ -156,6 +156,50 @@ const UNREACHABLE_PATTERNS: readonly RegExp[] = [
   /econnrefused|enotfound|econnreset|etimedout/i,
 ]
 
+const TIMEOUT_PATTERNS: readonly RegExp[] = [
+  /timed out|timeout|signal is aborted|aborted|etimedout/i,
+]
+
+const BROKEN_BACKEND_PATTERNS: readonly RegExp[] = [
+  /network\.socket\.connect/i,
+  /txsubmitfail[\s\S]*does not exist/i,
+]
+
+// Recognisable Cardano ledger / script / UTxO rejections (never worth retrying on a second submit path).
+const LEDGER_REJECTION_PATTERNS: readonly RegExp[] = [
+  /BadInputsUTxO/i,
+  /all inputs are spent/i,
+  /already been included/i,
+  /ValueNotConservedUTxO/i,
+  /OutsideValidityIntervalUTxO/i,
+  /ExpiredUTxO/i,
+  /FeeTooSmallUTxO/i,
+  /OutputTooSmallUTxO/i,
+  /OutputBootAddrAttrsTooBig/i,
+  /InsufficientCollateral/i,
+  /CollateralContainsNonADA/i,
+  /NoCollateralInputs/i,
+  /PlutusFailure/i,
+  /ValidationTagMismatch/i,
+  /CollectErrors/i,
+  /ScriptWitnessNotValidatingUTXOW/i,
+  /MissingVKeyWitnessesUTXOW/i,
+  /InvalidWitnessesUTXOW/i,
+  /MissingRequiredSigners/i,
+  /ExtraRedeemers/i,
+  /PPViewHashesDontMatch/i,
+  /StakeKeyNotRegisteredDELEG/i,
+  /StakeKeyAlreadyRegisteredDELEG/i,
+  /StakePoolNotRegisteredDELEG/i,
+  /DelegateeNotRegisteredDELEG/i,
+  /ConwayCertsFailure/i,
+  /ConwayUtxowFailure/i,
+  /ConwayUtxoFailure/i,
+  /ConwayGovCertFailure/i,
+  /ApplyTxError/i,
+  /ShelleyTxValidationError/i,
+]
+
 function browserOrigin(): string | undefined {
   if (typeof window === 'undefined') return undefined
   const origin = window.location?.origin
@@ -281,9 +325,10 @@ function collectErrorTexts(err: unknown): string[] {
       continue
     }
     if (typeof cur === 'object') {
-      const rec = cur as { message?: unknown; data?: { message?: unknown }; cause?: unknown }
+      const rec = cur as { message?: unknown; info?: unknown; data?: { message?: unknown }; cause?: unknown }
       if (typeof rec.data?.message === 'string') texts.push(rec.data.message)
       if (typeof rec.message === 'string') texts.push(rec.message)
+      if (typeof rec.info === 'string') texts.push(rec.info)
       if (texts.length === 0) {
         try {
           texts.push(JSON.stringify(cur))
@@ -303,6 +348,38 @@ function collectErrorTexts(err: unknown): string[] {
 /** True when a withdraw or close submit error came from the rewards balance changing after the tx was built. */
 export function isEpochRewardSubmitError(err: unknown): boolean {
   return collectErrorTexts(err).some((t) => EPOCH_REWARD_PATTERNS.some((re) => re.test(t)))
+}
+
+/** True when an error came from a request timeout or abort. */
+export function isTimeoutError(err: unknown): boolean {
+  return collectErrorTexts(err).some((t) => TIMEOUT_PATTERNS.some((re) => re.test(t)))
+}
+
+/** True when a submit error is recognisably a Cardano ledger rejection (not a broken/unreachable backend). */
+export function isRecognisedLedgerRejection(err: unknown): boolean {
+  const texts = collectErrorTexts(err)
+  if (texts.some((t) => BROKEN_BACKEND_PATTERNS.some((re) => re.test(t)))) return false
+  if (texts.some((t) => EPOCH_REWARD_PATTERNS.some((re) => re.test(t)))) return true
+  return texts.some((t) => LEDGER_REJECTION_PATTERNS.some((re) => re.test(t)))
+}
+
+/** Extract the innermost human-readable detail message from a nested provider or wallet error. */
+export function extractErrorDetail(err: unknown): string {
+  let cur: unknown = err
+  const seen = new Set<unknown>()
+  while (cur instanceof Error && cur.cause !== undefined && !seen.has(cur.cause)) {
+    seen.add(cur)
+    cur = cur.cause
+  }
+  if (cur instanceof Error) return cur.message
+  if (typeof cur === 'string') return cur
+  if (cur && typeof cur === 'object') {
+    const rec = cur as { data?: { message?: unknown }; message?: unknown; info?: unknown }
+    if (typeof rec.data?.message === 'string') return rec.data.message
+    if (typeof rec.message === 'string') return rec.message
+    if (typeof rec.info === 'string') return rec.info
+  }
+  return String(cur)
 }
 
 /** Map stale/broken/unreachable provider errors to plain user messages (never exposing URLs or keys). */
