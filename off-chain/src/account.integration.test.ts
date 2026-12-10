@@ -30,12 +30,12 @@ import {
   abortError,
   pollUntil,
   resolveNetwork,
-  runOperatorPass,
   signAndSubmit,
   waitForTx,
   waitUntil,
   type WaitOptions,
 } from "./node.js";
+import { runOperatorPass } from "./operator.js";
 import type { PoolEpochMetrics, PoolMetrics } from "./optimizer.js";
 import type { PoolSource } from "./pools.js";
 import {

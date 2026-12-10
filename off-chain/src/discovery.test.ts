@@ -3,7 +3,11 @@ import { SETTINGS_TOKEN_NAME } from "@contracts-library/meshjs";
 import { describe, expect, it } from "vitest";
 
 import { deriveAccount, hasBundledBlueprint } from "./account.js";
-import { discoverAccounts, extractLastMoveEpochs } from "./discovery.js";
+import {
+  discoverAccounts,
+  extractLastMoveEpochs,
+  fetchVigilMetadataEntries,
+} from "./discovery.js";
 import { encodeOpenMetadata, encodeRebalanceMetadata, VIGIL_METADATA_LABEL } from "./metadata.js";
 import { settingsAddressFor } from "./settings.js";
 
@@ -240,4 +244,30 @@ describe.runIf(hasBundledBlueprint())("discoverAccounts (offline)", () => {
     expect(lastMoves.get(derived1.scriptHash)).toBe(329);
     expect(lastMoves.has(derived2.scriptHash)).toBe(false);
   });
+});
+
+describe("fetchVigilMetadataEntries read limit", () => {
+  it.each([
+    ["blockfrost", 100],
+    ["yaci", 100],
+    ["koios", 1_000],
+  ] as const)(
+    "refuses a partial list when %s keeps returning full pages",
+    async (kind, pageSize) => {
+      let requests = 0;
+      const fullPage = Array.from({ length: pageSize }, () => ({
+        tx_hash: "ab".repeat(32),
+        json_metadata: null,
+      }));
+      const endless = (async () => {
+        requests++;
+        return jsonResponse(fullPage);
+      }) as typeof fetch;
+
+      await expect(
+        fetchVigilMetadataEntries({ kind, url: "http://indexer.test" }, { fetch: endless }),
+      ).rejects.toThrow(`has ${pageSize * 100} or more entries`);
+      expect(requests).toBe(100);
+    },
+  );
 });

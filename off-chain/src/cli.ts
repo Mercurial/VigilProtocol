@@ -26,18 +26,15 @@ import {
   createProvider,
   createSettingsFromEnv,
   createWalletFromEnv,
-  DEFAULT_OPERATOR_THRESHOLDS,
   DEPLOYMENT_FILE,
   formatProviderError,
   loadAccountParams,
   loadDeployment,
   loadEnv,
   loadProviderEnv,
-  type OperatorThresholds,
   type ProviderEnv,
   providerKindLabel,
   resolveNetwork,
-  runOperatorPass,
   saveAccountParams,
   saveDeployment,
   signAndSubmit,
@@ -47,6 +44,12 @@ import {
   waitForTx,
   waitUntil,
 } from "./node.js";
+import {
+  DEFAULT_OPERATOR_THRESHOLDS,
+  type OperatorPassReport,
+  type OperatorThresholds,
+  runOperatorPass,
+} from "./operator.js";
 import {
   checkPoolEligibility,
   decideRebalance,
@@ -708,7 +711,52 @@ function loadAccountsFile(path: string): AccountParams[] {
   return accounts;
 }
 
-async function runOperator(args: string[]): Promise<void> {
+/** Group names come from unauthenticated metadata: keep control characters out of the log. */
+function printable(text: string): string {
+  return text.replace(/[\u0000-\u001f\u007f-\u009f]/g, "?");
+}
+
+function printOperatorReport(report: OperatorPassReport): void {
+  if (report.status === "paused") {
+    console.log("Operator pass skipped: protocol is paused.");
+  } else if (report.status === "wrong_operator") {
+    console.log(
+      `Operator pass skipped: wallet key ${report.operatorKeyHash} is not the Settings operator ` +
+        `(${report.settings.operator.kind}:${report.settings.operator.hash}).`,
+    );
+  } else {
+    let moved = 0;
+    let stayed = 0;
+    let errors = 0;
+    for (const entry of report.accounts) {
+      const id = entry.rewardAddress || entry.params.ownerKeyHash;
+      if (entry.error !== undefined) {
+        errors++;
+        console.log(`${id} [${printable(entry.params.group)}]: ERROR: ${entry.error}`);
+        continue;
+      }
+      const decision = entry.decision!;
+      const reason = formatDecision(decision);
+      const before = entry.poolBefore ?? "none";
+      if (decision.action === "move") {
+        moved++;
+        const suffix = report.dryRun ? " [dry-run]" : ` tx=${entry.txHash}`;
+        console.log(`${id} [${printable(entry.params.group)}] (${before}): ${reason}${suffix}`);
+      } else {
+        stayed++;
+        console.log(`${id} [${printable(entry.params.group)}] (${before}): ${reason}`);
+      }
+    }
+    const moveLabel = report.dryRun ? "would move" : "moved";
+    const mode = report.dryRun ? " (dry-run)" : "";
+    console.log(
+      `Summary${mode}: ${report.accounts.length} account(s), ${moved} ${moveLabel}, ` +
+        `${stayed} stayed, ${errors} error(s).`,
+    );
+  }
+}
+
+async function runOperator(args: string[], signal?: AbortSignal): Promise<void> {
   const flags = parseArgs(args, {
     usage: USAGE.operator,
     booleanFlags: ["dry-run"],
@@ -792,10 +840,11 @@ async function runOperator(args: string[]): Promise<void> {
     process.on("SIGINT", onSignal);
     process.on("SIGTERM", onSignal);
   }
+  signal?.addEventListener("abort", onSignal, { once: true });
+  if (signal?.aborted) onSignal();
 
   try {
     while (!stop.signal.aborted) {
-      let report: Awaited<ReturnType<typeof runOperatorPass>>;
       try {
         const [latestBlock, entries] = await Promise.all([
           fetchLatestBlock(provider),
@@ -813,7 +862,7 @@ async function runOperator(args: string[]): Promise<void> {
               });
         const lastMoveEpochs = extractLastMoveEpochs(entries, latestBlock.epoch);
 
-        report = await runOperatorPass({
+        const report = await runOperatorPass({
           provider,
           wallet,
           network,
@@ -826,46 +875,13 @@ async function runOperator(args: string[]): Promise<void> {
           lastMoveEpochs,
           formatError: (err) => formatProviderError(err, env.provider).message,
         });
+        printOperatorReport(report);
       } catch (err) {
-        throw formatProviderError(err, env.provider);
-      }
-
-      if (report.status === "paused") {
-        console.log("Operator pass skipped: protocol is paused.");
-      } else if (report.status === "wrong_operator") {
-        console.log(
-          `Operator pass skipped: wallet key ${report.operatorKeyHash} is not the Settings operator ` +
-            `(${report.settings.operator.kind}:${report.settings.operator.hash}).`,
-        );
-      } else {
-        let moved = 0;
-        let stayed = 0;
-        let errors = 0;
-        for (const entry of report.accounts) {
-          const id = entry.rewardAddress || entry.params.ownerKeyHash;
-          if (entry.error !== undefined) {
-            errors++;
-            console.log(`${id} [${entry.params.group}]: ERROR: ${entry.error}`);
-            continue;
-          }
-          const decision = entry.decision!;
-          const reason = formatDecision(decision);
-          const before = entry.poolBefore ?? "none";
-          if (decision.action === "move") {
-            moved++;
-            const suffix = report.dryRun ? " [dry-run]" : ` tx=${entry.txHash}`;
-            console.log(`${id} [${entry.params.group}] (${before}): ${reason}${suffix}`);
-          } else {
-            stayed++;
-            console.log(`${id} [${entry.params.group}] (${before}): ${reason}`);
-          }
-        }
-        const moveLabel = report.dryRun ? "would move" : "moved";
-        const mode = report.dryRun ? " (dry-run)" : "";
-        console.log(
-          `Summary${mode}: ${report.accounts.length} account(s), ${moved} ${moveLabel}, ` +
-            `${stayed} stayed, ${errors} error(s).`,
-        );
+        const failure = formatProviderError(err, env.provider);
+        if (everySeconds === undefined) throw failure;
+        // A long-running operator outlives a failed pass (a provider 500, 429 or
+        // timeout): report it and try again after the wait.
+        console.error(`Operator pass failed: ${failure.message}`);
       }
 
       if (everySeconds === undefined) break;
@@ -880,6 +896,7 @@ async function runOperator(args: string[]): Promise<void> {
       process.off("SIGINT", onSignal);
       process.off("SIGTERM", onSignal);
     }
+    signal?.removeEventListener("abort", onSignal);
   }
 }
 
@@ -937,7 +954,8 @@ async function closeAccount(args: string[]): Promise<void> {
   console.log(`  tx: ${txHash}`);
 }
 
-export async function runCli(argv: string[]): Promise<void> {
+/** Run one CLI command. `options.signal` stops `operator --every`, as SIGINT and SIGTERM do. */
+export async function runCli(argv: string[], options?: { signal?: AbortSignal }): Promise<void> {
   const [command, ...args] = argv;
   switch (command) {
     case undefined:
@@ -971,7 +989,7 @@ export async function runCli(argv: string[]): Promise<void> {
       await rebalance(args);
       break;
     case "operator":
-      await runOperator(args);
+      await runOperator(args, options?.signal);
       break;
     case "withdraw":
       await withdraw(args);

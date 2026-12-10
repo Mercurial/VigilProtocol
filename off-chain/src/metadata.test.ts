@@ -181,6 +181,7 @@ describe("Vigil metadata schema (label 84445)", () => {
     expect(() => decodeVigilMetadata({ ...validOpen, treasury: "0x112233" })).toThrow(/29 or 57/);
     expect(() => decodeVigilMetadata({ ...validOpen, fee_bps: -1 })).toThrow(/fee_bps/);
     expect(() => decodeVigilMetadata({ ...validOpen, fee_bps: 1.5 })).toThrow(/fee_bps/);
+    expect(() => decodeVigilMetadata({ ...validOpen, note: "x" })).toThrow(/Unknown metadata field/);
 
     const validRebalance = toIndexerJson(
       encodeRebalanceMetadata({

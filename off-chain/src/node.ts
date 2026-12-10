@@ -661,5 +661,3 @@ export async function topupOnDevnet(
   }
   return false;
 }
-
-export * from "./operator.js";

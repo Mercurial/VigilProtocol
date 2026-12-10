@@ -26,7 +26,16 @@ export type FetchMetadataOptions = {
 
 const BLOCKFROST_PAGE_SIZE = 100;
 const KOIOS_PAGE_SIZE = 1_000;
+// One read covers at most this many pages. Past that it fails instead of
+// returning a partial list, which would hide later accounts and moves.
 const MAX_PAGES = 100;
+
+function tooManyEntries(limit: number): Error {
+  return new Error(
+    `Metadata label ${VIGIL_METADATA_LABEL} has ${limit} or more entries, past what one read covers; ` +
+      "refusing to continue with a partial list.",
+  );
+}
 
 function trimTrailingSlash(url: string): string {
   return url.replace(/\/+$/, "");
@@ -94,7 +103,8 @@ function unwrapLabelPayload(raw: unknown): unknown {
 
 /**
  * List all transaction metadata entries under label `84445` from the configured
- * provider (`Blockfrost`, `Koios`, or `Yaci Store`).
+ * provider (`Blockfrost`, `Koios`, or `Yaci Store`). Throws when the label holds
+ * more entries than one read covers, rather than return a partial list.
  */
 export async function fetchVigilMetadataEntries(
   source: MetadataLabelSource,
@@ -109,7 +119,8 @@ export async function fetchVigilMetadataEntries(
     const headers: Record<string, string> = { Accept: "application/json" };
     if (source.projectId) headers.project_id = source.projectId;
     const entries: RawMetadataEntry[] = [];
-    for (let page = 1; page <= MAX_PAGES; page++) {
+    for (let page = 1; ; page++) {
+      if (page > MAX_PAGES) throw tooManyEntries(MAX_PAGES * BLOCKFROST_PAGE_SIZE);
       const res = await fetchJson<Array<{ tx_hash: string; json_metadata: unknown }>>(
         base,
         `/metadata/txs/labels/${label}?count=${BLOCKFROST_PAGE_SIZE}&page=${page}`,
@@ -133,7 +144,8 @@ export async function fetchVigilMetadataEntries(
     const headers: Record<string, string> = { Accept: "application/json" };
     if (source.token) headers.Authorization = `Bearer ${source.token}`;
     const txHashes: string[] = [];
-    for (let page = 0; page < MAX_PAGES; page++) {
+    for (let page = 0; ; page++) {
+      if (page >= MAX_PAGES) throw tooManyEntries(MAX_PAGES * KOIOS_PAGE_SIZE);
       const offset = page * KOIOS_PAGE_SIZE;
       const res = await fetchJson<Array<{ tx_hash: string }>>(
         base,
@@ -179,7 +191,8 @@ export async function fetchVigilMetadataEntries(
   // Yaci Store serves `GET /txs/metadata/labels/{label}` (1-indexed pagination).
   const headers: Record<string, string> = { Accept: "application/json" };
   const entries: RawMetadataEntry[] = [];
-  for (let page = 1; page <= MAX_PAGES; page++) {
+  for (let page = 1; ; page++) {
+    if (page > MAX_PAGES) throw tooManyEntries(MAX_PAGES * BLOCKFROST_PAGE_SIZE);
     const res = await fetchJson<
       Array<{ tx_hash: string; body?: unknown; json_metadata?: unknown }>
     >(

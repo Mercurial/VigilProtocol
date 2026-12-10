@@ -148,6 +148,9 @@ just -f off-chain/Justfile pools core                           # rank pools in 
 just -f off-chain/Justfile operator --dry-run                   # discover accounts and evaluate moves (--every <sec>, --accounts <file>, threshold flags)
 ```
 
+With `--every <sec>` the operator keeps running: a pass that fails (a provider
+error or timeout) is reported and the next one starts after the wait.
+
 A partial `reclaim <lovelace>` needs some ADA in the owner wallet for the fee;
 omitting `<lovelace>` reclaims everything and pays the fee from the reclaimed
 funds.

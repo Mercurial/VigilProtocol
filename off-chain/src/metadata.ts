@@ -269,6 +269,12 @@ function asRecord(value: unknown, label: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+function rejectUnknownFields(obj: Record<string, unknown>, known: readonly string[]): void {
+  for (const key of Object.keys(obj)) {
+    if (!known.includes(key)) throw new Error(`Unknown metadata field: "${key}"`);
+  }
+}
+
 function decodeBytes(value: unknown, label: string): Uint8Array {
   let bytes: Uint8Array;
   if (value instanceof Uint8Array) {
@@ -385,6 +391,7 @@ export function decodeVigilMetadata(raw: unknown): VigilMetadata {
   }
 
   if (obj.type === "open") {
+    rejectUnknownFields(obj, ["v", "type", "owner_kind", "owner_hash", "group", "treasury", "fee_bps"]);
     const ownerKind = obj.owner_kind;
     if (ownerKind !== "key" && ownerKind !== "script") {
       throw new Error(`Invalid owner_kind: "${String(ownerKind)}"`);
@@ -409,6 +416,7 @@ export function decodeVigilMetadata(raw: unknown): VigilMetadata {
   }
 
   if (obj.type === "rebalance") {
+    rejectUnknownFields(obj, ["v", "type", "account", "from", "to", "reason", "epoch"]);
     const accountBytes = decodeBytes(obj.account, "account");
     if (accountBytes.length !== 28) {
       throw new Error(`Invalid account length: expected 28 bytes, got ${accountBytes.length}`);

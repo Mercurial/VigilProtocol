@@ -43,6 +43,14 @@ and documented in `spec/vigil.md`:
   differ in how they serve label queries (Blockfrost `/metadata/txs/labels/{label}`,
   Koios `/tx_by_metalabel` + `/tx_metadata`, Yaci Store `/txs/metadata/labels/{label}`),
   and `--accounts <file>` remains available as an explicit fallback.
+- **Known limit:** every pass reads the whole label history, and one read covers
+  at most 100 pages (10,000 entries on Blockfrost and Yaci Store, 100,000 on
+  Koios). Past that the read fails and the operator pass with it, because a
+  partial list would hide later accounts and later moves without a trace.
+  `--accounts <file>` does not lift the limit: the cool-down reads the same
+  history. Reaching it takes spam that costs a fee per entry, or the protocol's
+  own growth; the fix is an index that reads only what is new since the last
+  pass.
 - **Rules out:** Discovering accounts that were opened without attaching the
   label `84445` announcement unless supplied explicitly.
 

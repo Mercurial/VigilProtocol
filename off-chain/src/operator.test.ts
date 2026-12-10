@@ -375,6 +375,29 @@ describe.runIf(hasBundledBlueprint())("runOperatorPass (offline with fakes)", ()
     expect(report.accounts[0]!.txHash).toBeNull();
   });
 
+  it("treats a group named like an Object.prototype member as a group with no pools", async () => {
+    const env = await setupEnv({});
+    const acc = env.makeAccount("5a", "constructor");
+    env.setActivePool(acc, POOL_A);
+    const poolSource: PoolSource = { fetchPools: vi.fn(async () => []) };
+    const submit = vi.fn();
+
+    const report = await runOperatorPass({
+      provider: env.provider,
+      wallet: env.operator.wallet,
+      network: "preview",
+      deployment: DEPLOYMENT,
+      poolSource,
+      accounts: [acc],
+      submit,
+    });
+
+    expect(poolSource.fetchPools).not.toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+    expect(report.accounts[0]!.error).toBeUndefined();
+    expect(report.accounts[0]!.decision?.action).toBe("stay");
+  });
+
   it("reports paused and does nothing when protocol is paused", async () => {
     const env = await setupEnv({ paused: true });
     const acc = env.makeAccount("53");

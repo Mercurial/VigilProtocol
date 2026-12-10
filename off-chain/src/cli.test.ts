@@ -136,7 +136,7 @@ describe("CLI wiring: pools and unreachable providers", () => {
     await expect(runCli(["pools", "core", "--pools", APEX_ID])).rejects.toThrow(/usage: pools/);
   });
 
-  it("reports unreachable providers cleanly by kind without leaking URLs for provider-check, pools, and operator", async () => {
+  it("reports unreachable providers cleanly by kind without leaking URLs, and `operator --every` outlives a failed pass", async () => {
     const secretUrl = "http://127.0.0.1:1/secret-key-token-999";
     setEnv({ CARDANO_NETWORK: "preprod", BLOCKFROST_URL: secretUrl });
 
@@ -171,6 +171,19 @@ describe("CLI wiring: pools and unreachable providers", () => {
       await expect(runCli(["operator", "--dry-run"])).rejects.toThrow(
         /^Could not reach blockfrost-url provider\.$/,
       );
+
+      // With --every the service reports a failed pass and tries again.
+      const stop = new AbortController();
+      const failures: string[] = [];
+      vi.spyOn(console, "error").mockImplementation((message) => {
+        failures.push(String(message));
+        if (failures.length === 2) stop.abort();
+      });
+      await runCli(["operator", "--dry-run", "--every", "0.01"], { signal: stop.signal });
+      expect(failures).toEqual([
+        "Operator pass failed: Could not reach blockfrost-url provider.",
+        "Operator pass failed: Could not reach blockfrost-url provider.",
+      ]);
     } finally {
       process.chdir(origCwd);
       rmSync(tmp, { recursive: true, force: true });

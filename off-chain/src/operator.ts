@@ -165,7 +165,10 @@ export async function runOperatorPass(input: OperatorPassInput): Promise<Operato
   const metricsByGroup = new Map<string, PoolMetrics[]>();
   const groupErrors = new Map<string, string>();
   for (const group of new Set(input.accounts.map((a) => a.group))) {
-    const poolIds = state.config.groups[group];
+    // `group` comes from account parameters, which discovery reads from metadata.
+    const poolIds = Object.hasOwn(state.config.groups, group)
+      ? state.config.groups[group]
+      : undefined;
     if (!poolIds || poolIds.length === 0) {
       metricsByGroup.set(group, []);
       continue;
