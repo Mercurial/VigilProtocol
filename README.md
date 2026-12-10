@@ -129,11 +129,12 @@ hash. The demo account:
 | Operator moved it to GRADA | [`091b25c5…c55e`](https://preprod.cardanoscan.io/transaction/091b25c5236afe883113bfd47a15b62342879af9f497cda2154fc8e7f936c55e) |
 
 Group `core` holds twelve preprod pools. Ten pass Vigil's checks today. Two are
-listed to show what Vigil reacts to: ADACT has made no blocks since epoch 327,
+listed to show what Vigil reacts to: ADACT has made no blocks since epoch 324,
 and RUST1 is above the 90% saturation limit. The demo account was opened on
 ADACT. The operator's next pass moved it to GRADA, the best eligible pool, and
-wrote the reason on chain under metadata label `84445` ("2 of last 2 epochs
-without blocks"). The pass after that left it where it was.
+wrote the reason on chain under metadata label `84445`: code `no_blocks`, with
+no blocks in either of the last two epochs. The pass after that left it where
+it was.
 
 An earlier demo account, opened before the validator checked the Settings
 address itself, went through the rest of the lifecycle on preprod: the
@@ -228,8 +229,11 @@ just -f off-chain/Justfile reclaim                              # move base-addr
 On a public network (Koios or Blockfrost; Yaci DevKit has no stake-pool metrics
 endpoints), inspect pools and run the operator service. The network comes from
 `CARDANO_NETWORK`, in the root `.env` or in the shell, and the provider from
-`off-chain/.env.local` or the shell (see `off-chain/.env.example`). To read the
-preprod deployment with public Koios and no key:
+`off-chain/.env.local` or the shell (see `off-chain/.env.example`). A running
+devnet's `INDEXER_URL` in the root `.env`, or a Blockfrost setting, wins over
+`KOIOS_URL`. To read the preprod deployment with public Koios and no key, run
+this after `just build`; the copy replaces any `off-chain/settings.json` you
+already have:
 
 ```bash
 cp frontend/src/deployment.json off-chain/settings.json
