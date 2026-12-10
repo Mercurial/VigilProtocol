@@ -4,6 +4,12 @@ import { DEFAULT_MIN_STAKE_LOVELACE } from 'vigil-off-chain'
 import type { Account, Pool, PoolGroup, SetupStatus, WalletSession } from './api/types'
 import { AppScreen } from './AppShell'
 import { AccountPage, ActivityPage, OverviewPage, PoolsTable, type Actions } from './screens'
+import {
+  dialogReqKey,
+  initTxDialogState,
+  isDialogConfirmReady,
+  txDialogReducer,
+} from './txDialogState'
 import { AddressAnatomy } from './ui'
 
 const POOL_GRADA: Pool = {
@@ -171,14 +177,14 @@ describe('UI screens and guards', () => {
       <OverviewPage session={SESSION_PREPROD} account={below} activity={[]} actions={NOOP_ACTIONS} />,
     )
     expect(belowHtml).toContain(
-      'Below 100 ADA Vigil does not move this account. It still earns with its current pool.',
+      'Below 100 ADA, Vigil does not move this account. It still earns with its current pool.',
     )
 
     const belowAccountHtml = renderToStaticMarkup(
       <AccountPage session={SESSION_PREPROD} account={below} actions={NOOP_ACTIONS} />,
     )
     expect(belowAccountHtml).toContain(
-      'Below 100 ADA Vigil does not move this account. It still earns with its current pool.',
+      'Below 100 ADA, Vigil does not move this account. It still earns with its current pool.',
     )
 
     const above = makeAccount({
@@ -188,7 +194,108 @@ describe('UI screens and guards', () => {
     const aboveHtml = renderToStaticMarkup(
       <OverviewPage session={SESSION_PREPROD} account={above} activity={[]} actions={NOOP_ACTIONS} />,
     )
-    expect(aboveHtml).not.toContain('Below 100 ADA Vigil does not move this account')
+    expect(aboveHtml).not.toContain('Below 100 ADA,')
+  })
+
+  it('disables the TxDialog confirm button on decline, submit error, review-expired, or epoch-change until rebuild completes', () => {
+    const base = {
+      kind: 'withdraw' as const,
+      needsAmount: false,
+      amount: null,
+      accountRev: 'open:200000000:8000000:275',
+      rewards: 8_000_000n,
+      nothingArrives: false,
+    }
+    const reqFor = (s: ReturnType<typeof initTxDialogState>, rev = base.accountRev) =>
+      dialogReqKey({ kind: base.kind, amount: base.amount, accountRev: rev, buildRev: s.buildRev })
+    const readyFor = (s: ReturnType<typeof initTxDialogState>, rev = base.accountRev) =>
+      isDialogConfirmReady({ ...base, state: s, reqKey: reqFor(s, rev) })
+
+    // Initial state: disabled before build completes, enabled once build_ok matches reqKey.
+    let s = initTxDialogState('withdraw')
+    expect(readyFor(s)).toBe(false)
+    const key0 = reqFor(s)
+    s = txDialogReducer(s, { type: 'build_started', key: key0 })
+    expect(readyFor(s)).toBe(false)
+    s = txDialogReducer(s, {
+      type: 'build_ok',
+      key: key0,
+      built: { networkFeeLovelace: 280_000n, vigilFeeLovelace: 1_140_000n, withdrawnLovelace: 8_000_000n },
+    })
+    expect(readyFor(s)).toBe(true)
+
+    // Wallet decline: button MUST be disabled immediately until a fresh rebuild for the new reqKey returns.
+    s = txDialogReducer(s, { type: 'submit_start' })
+    expect(readyFor(s)).toBe(false)
+    s = txDialogReducer(s, { type: 'submit_rejected' })
+    expect(s.notice).toBe('rejected')
+    expect(s.signing).toBe(false)
+    expect(readyFor(s)).toBe(false)
+
+    // A stale build_ok carrying the previous reqKey must NOT re-enable the button.
+    s = txDialogReducer(s, {
+      type: 'build_ok',
+      key: key0,
+      built: { networkFeeLovelace: 280_000n, vigilFeeLovelace: 1_140_000n, withdrawnLovelace: 8_000_000n },
+    })
+    expect(readyFor(s)).toBe(false)
+
+    // Once the rebuild for the new reqKey completes, the button re-enables.
+    const key1 = reqFor(s)
+    expect(key1).not.toBe(key0)
+    s = txDialogReducer(s, { type: 'build_started', key: key1 })
+    expect(readyFor(s)).toBe(false)
+    s = txDialogReducer(s, {
+      type: 'build_ok',
+      key: key1,
+      built: { networkFeeLovelace: 280_000n, vigilFeeLovelace: 1_140_000n, withdrawnLovelace: 8_000_000n },
+    })
+    expect(readyFor(s)).toBe(true)
+
+    // Generic submit error also disables the button until rebuilt.
+    s = txDialogReducer(s, { type: 'submit_start' })
+    s = txDialogReducer(s, { type: 'submit_error', error: 'Transaction rejected: BadInputsUTxO' })
+    expect(s.error).toContain('BadInputsUTxO')
+    expect(readyFor(s)).toBe(false)
+    const key2 = reqFor(s)
+    s = txDialogReducer(s, {
+      type: 'build_ok',
+      key: key2,
+      built: { networkFeeLovelace: 280_000n, vigilFeeLovelace: 1_140_000n, withdrawnLovelace: 8_000_000n },
+    })
+    expect(readyFor(s)).toBe(true)
+
+    // Review expired with async account refresh: button stays disabled during refresh AND rebuild.
+    s = txDialogReducer(s, { type: 'submit_start' })
+    s = txDialogReducer(s, { type: 'submit_expired', willRefresh: true })
+    expect(s.notice).toBe('expired')
+    expect(s.refreshing).toBe(true)
+    expect(readyFor(s)).toBe(false)
+    s = txDialogReducer(s, { type: 'refresh_done' })
+    expect(s.refreshing).toBe(false)
+    expect(readyFor(s)).toBe(false)
+    const key3 = reqFor(s)
+    s = txDialogReducer(s, {
+      type: 'build_ok',
+      key: key3,
+      built: { networkFeeLovelace: 280_000n, vigilFeeLovelace: 2_500_000n, withdrawnLovelace: 50_000_000n },
+    })
+    expect(readyFor(s)).toBe(true)
+
+    // Epoch/rewards balance changed with async refresh: button stays disabled until refresh + rebuild complete.
+    s = txDialogReducer(s, { type: 'submit_start' })
+    s = txDialogReducer(s, { type: 'submit_epoch_changed', willRefresh: true })
+    expect(s.notice).toBe('epochChanged')
+    expect(readyFor(s)).toBe(false)
+    s = txDialogReducer(s, { type: 'refresh_done' })
+    expect(readyFor(s)).toBe(false)
+    const key4 = reqFor(s)
+    s = txDialogReducer(s, {
+      type: 'build_ok',
+      key: key4,
+      built: { networkFeeLovelace: 280_000n, vigilFeeLovelace: 2_500_000n, withdrawnLovelace: 50_000_000n },
+    })
+    expect(readyFor(s)).toBe(true)
   })
 
   it('uses network-aware explorer links in AddressAnatomy', () => {

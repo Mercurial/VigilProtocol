@@ -307,7 +307,7 @@ export function OverviewPage({ session, account, activity, actions }: {
             </div>
             {belowMinStake && (
               <Notice tone="info" title={`Below ${wholeAdaText(MIN_STAKE_LOVELACE)} ADA`}>
-                Below {wholeAdaText(MIN_STAKE_LOVELACE)} ADA Vigil does not move this account. It still earns with its current pool.
+                Below {wholeAdaText(MIN_STAKE_LOVELACE)} ADA, Vigil does not move this account. It still earns with its current pool.
               </Notice>
             )}
             {account.operatorPaused && (
@@ -540,7 +540,7 @@ export function AccountPage({ session, account, actions }: { session: WalletSess
           </dl>
           {belowMinStake && (
             <Notice tone="info" title={`Below ${wholeAdaText(MIN_STAKE_LOVELACE)} ADA`}>
-              Below {wholeAdaText(MIN_STAKE_LOVELACE)} ADA Vigil does not move this account. It still earns with its current pool.
+              Below {wholeAdaText(MIN_STAKE_LOVELACE)} ADA, Vigil does not move this account. It still earns with its current pool.
             </Notice>
           )}
           <div className="cardactions">

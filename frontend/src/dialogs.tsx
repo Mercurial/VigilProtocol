@@ -1,23 +1,33 @@
 // The connect dialog, provider settings dialog, and the transaction dialog every action goes through:
 // review -> sign in wallet -> waiting for the network -> confirmed.
-import { useEffect, useState } from 'react'
+import { useEffect, useReducer, useState } from 'react'
 import type { ReactNode } from 'react'
 import { api } from './api'
 import {
   clearStoredProvider,
+  EPOCH_REWARD_CHANGED_MESSAGE,
   KOIOS_PUBLIC_URLS,
   loadStoredProvider,
   type ProviderConfig,
+  REVIEW_EXPIRED_MESSAGE,
   saveStoredProvider,
 } from './api/provider'
-import type { Account, BuiltTx, Network, PendingTx, Pool, PoolGroup, TxKind, WalletInfo, WalletSession } from './api/types'
-import { isEpochRewardChanged, isTxRejected } from './api/types'
+import type { Account, Network, PendingTx, Pool, PoolGroup, TxKind, WalletInfo, WalletSession } from './api/types'
+import { isEpochRewardChanged, isReviewExpired, isTxRejected } from './api/types'
 import {
   KEEP_IN_WALLET, LOVELACE_PER_ADA, MIN_DEPOSIT, MIN_STAKE_LOVELACE, closeQuote, depositQuote, maxDeposit, openQuote, reclaimQuote,
   wholeAdaText, withdrawQuote,
 } from './lib/fees'
 import type { Quote } from './lib/fees'
 import { adaInputValue, explorerTxUrl, formatAda, formatAdaTrim, parseAda, percent, shortHash, truncateMiddle } from './lib/format'
+import {
+  dialogReqKey,
+  initTxDialogState,
+  isDialogConfirmReady,
+  selectDialogBuild,
+  txDialogReducer,
+  type TxStep,
+} from './txDialogState'
 import {
   Ada, AddressAnatomy, Button, Dialog, ExtLink, HealthChip, IconCheck, Notice, Permissions, Receipt, Skeleton, Spinner, Stepper,
 } from './ui'
@@ -221,7 +231,7 @@ export function ConnectDialog({ network = 'preprod', onClose, onConnected }: { n
 
 /* ---------- transactions ---------- */
 
-export type TxStep = 'review' | 'signing' | 'pending' | 'confirmed'
+export type { TxStep }
 /** The figures the dialog was opened with. Frozen, so "confirmed" still shows what was agreed. */
 export interface TxCtx {
   session: WalletSession
@@ -301,13 +311,7 @@ export function TxDialog({
   const [lockedAccount, setLockedAccount] = useState<Account | null>(null)
   const account = lockedAccount ?? liveAccount ?? ctx.account
   const closed = account?.status === 'closed'
-  const [signing, setSigning] = useState(forced === 'signing')
-  const [tx, setTx] = useState<PendingTx | null>(forced === 'pending' || forced === 'confirmed' ? { kind, txHash: DEMO_HASH } : null)
-  const [rejected, setRejected] = useState(forced === 'rejected')
-  const [epochChanged, setEpochChanged] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [buildRev, setBuildRev] = useState(0)
-  const [buildState, setBuildState] = useState<{ key: string; built?: BuiltTx; error?: string } | null>(null)
+  const [state, dispatch] = useReducer(txDialogReducer, undefined, () => initTxDialogState(kind, forced, DEMO_HASH))
   const [text, setText] = useState(() => {
     if (kind === 'reclaim' && account && (closed || forced)) return adaInputValue(account.lovelace)
     if (kind === 'deposit' && forced) return session.lovelace >= 600_000_000n ? '500' : '25'
@@ -329,42 +333,47 @@ export function TxDialog({
       amountError = 'An address cannot hold less than about 1 ADA. Move everything, or leave at least 1 ADA.'
   }
   const amount = needsAmount && parsed !== null && !amountError ? parsed : null
+  const accountLovelace = account?.lovelace ?? null
+  const groupId = ctx.group?.id
+  const startPoolId = ctx.startPool?.id
   const accountRev = account
     ? `${account.status}:${account.lovelace}:${account.rewardsLovelace}:${account.currentEpoch}`
     : ''
-  const reqKey = `${kind}:${amount ?? ''}:${ctx.group?.id ?? ''}:${ctx.startPool?.id ?? ''}:${accountRev}:${buildRev}`
+  const reqKey = dialogReqKey({ kind, amount, groupId, startPoolId, accountRev, buildRev: state.buildRev })
+  const submitted = state.tx !== null
+  const forcedSigning = forced === 'signing'
 
   // Build the transaction once for review; the exact built tx is what gets signed.
-  // Matching against `reqKey` disables submission the moment inputs or account state change.
+  // Dependencies are primitives only (`account` identity and `signing` are excluded) so a refresh
+  // with unchanged values never triggers a needless rebuild, while any decline/error bumps `buildRev`.
   useEffect(() => {
-    if (tx !== null || signing) return
+    if (submitted || forcedSigning || state.refreshing) return
     if (needsAmount && amount === null) return
     let live = true
+    dispatch({ type: 'build_started', key: reqKey })
     const timer = setTimeout(() => {
       const opts =
         kind === 'open'
-          ? { groupId: ctx.group?.id, poolId: ctx.startPool?.id }
-          : kind === 'reclaim' && account && amount !== null
-            ? { lovelace: amount === account.lovelace ? ('all' as const) : amount }
+          ? { groupId, poolId: startPoolId }
+          : kind === 'reclaim' && accountLovelace !== null && amount !== null
+            ? { lovelace: amount === accountLovelace ? ('all' as const) : amount }
             : amount !== null
               ? { lovelace: amount }
               : undefined
       void api.buildTx(kind, opts).then(
         (built) => {
-          if (live) setBuildState({ key: reqKey, built })
+          if (live) dispatch({ type: 'build_ok', key: reqKey, built })
         },
         (e) => {
-          if (live) setBuildState({ key: reqKey, error: e instanceof Error ? e.message : String(e) })
+          if (live) dispatch({ type: 'build_err', key: reqKey, error: e instanceof Error ? e.message : String(e) })
         },
       )
     }, needsAmount ? 350 : 0)
     return () => { live = false; clearTimeout(timer) }
-  }, [kind, needsAmount, amount, account, ctx.group?.id, ctx.startPool?.id, reqKey, tx, signing])
+  }, [kind, needsAmount, amount, accountLovelace, groupId, startPoolId, reqKey, submitted, forcedSigning, state.refreshing])
 
   const readyToBuild = !needsAmount || amount !== null
-  const currentBuild = readyToBuild && buildState?.key === reqKey ? buildState : null
-  const built = currentBuild?.built ?? null
-  const buildError = currentBuild?.error ?? null
+  const { built, buildError } = selectDialogBuild(state, reqKey, readyToBuild)
   const nf = built?.networkFeeLovelace ?? null
   const builtFee = built?.vigilFeeLovelace
   const builtRewards = built?.withdrawnLovelace
@@ -378,22 +387,18 @@ export function TxDialog({
 
   const rewards = builtRewards ?? account?.rewardsLovelace ?? 0n
   const nothingArrives = kind === 'withdraw' && quote.totalLovelace === 0n
-  const ready =
-    nf !== null &&
-    !buildError &&
-    (!needsAmount || amount !== null) &&
-    !nothingArrives &&
-    !(kind === 'withdraw' && rewards === 0n)
+  const ready = isDialogConfirmReady({ state, reqKey, kind, needsAmount, amount, rewards, nothingArrives })
 
-  const step: TxStep = tx ? (forced === 'confirmed' || confirmed.has(tx.txHash) ? 'confirmed' : 'pending') : signing ? 'signing' : 'review'
-  const seen = tx?.lovelace ?? (kind === 'deposit' ? amount : quote.totalLovelace) ?? 0n
+  const step: TxStep = state.tx
+    ? (forced === 'confirmed' || confirmed.has(state.tx.txHash) ? 'confirmed' : 'pending')
+    : state.signing
+      ? 'signing'
+      : 'review'
+  const seen = state.tx?.lovelace ?? (kind === 'deposit' ? amount : quote.totalLovelace) ?? 0n
 
   const submit = async () => {
-    setRejected(false)
-    setEpochChanged(false)
-    setError(null)
     setLockedAccount(account)
-    setSigning(true)
+    dispatch({ type: 'submit_start' })
     try {
       let res
       if (kind === 'open') res = await api.open(ctx.group!.id, ctx.startPool!.id)
@@ -405,21 +410,28 @@ export function TxDialog({
         kind, txHash: res.txHash,
         lovelace: kind === 'open' ? undefined : kind === 'deposit' ? amount! : quote.totalLovelace ?? undefined,
       }
-      setTx(sent)
+      dispatch({ type: 'submit_ok', tx: sent })
       onSubmitted(sent)
     } catch (e) {
       setLockedAccount(null)
-      if (isTxRejected(e)) setRejected(true)
-      else if (isEpochRewardChanged(e)) {
-        setEpochChanged(true)
-        setError(null)
-        void onRefreshAccount?.()
-        setBuildRev((n) => n + 1)
+      if (isTxRejected(e)) {
+        dispatch({ type: 'submit_rejected' })
+      } else if (isReviewExpired(e) || isEpochRewardChanged(e)) {
+        const willRefresh = Boolean(onRefreshAccount)
+        dispatch({
+          type: isReviewExpired(e) ? 'submit_expired' : 'submit_epoch_changed',
+          willRefresh,
+        })
+        if (onRefreshAccount) {
+          try {
+            await onRefreshAccount()
+          } finally {
+            dispatch({ type: 'refresh_done' })
+          }
+        }
       } else {
-        setError(e instanceof Error ? e.message : String(e))
+        dispatch({ type: 'submit_error', error: e instanceof Error ? e.message : String(e) })
       }
-    } finally {
-      setSigning(false)
     }
   }
 
@@ -601,19 +613,24 @@ export function TxDialog({
       <Stepper active={stepIndex} />
       {step === 'review' && (
         <>
-          {rejected && <Notice tone="warn" title="You declined in your wallet">Nothing was sent. You can try again or close this.</Notice>}
-          {epochChanged && (
-            <Notice tone="warn" title="New rewards arrived while you were reviewing. Nothing was sent.">
+          {state.notice === 'rejected' && <Notice tone="warn" title="You declined in your wallet">Nothing was sent. You can try again or close this.</Notice>}
+          {state.notice === 'expired' && (
+            <Notice tone="warn" title={REVIEW_EXPIRED_MESSAGE}>
+              Review the updated amounts below before signing again.
+            </Notice>
+          )}
+          {state.notice === 'epochChanged' && (
+            <Notice tone="warn" title={EPOCH_REWARD_CHANGED_MESSAGE}>
               Review the updated amounts below before signing again.
             </Notice>
           )}
           {buildError && (
             <Notice tone="bad" title="Could not build transaction"
-              action={<Button size="sm" onClick={() => setBuildRev((n) => n + 1)}>Try again</Button>}>
+              action={<Button size="sm" onClick={() => dispatch({ type: 'retry_build' })}>Try again</Button>}>
               {buildError}
             </Notice>
           )}
-          {error && <Notice tone="bad" title="The transaction could not be sent">{error} Your ADA is not affected.</Notice>}
+          {state.error && <Notice tone="bad" title="The transaction could not be sent">{state.error} Your ADA is not affected.</Notice>}
           {review}
         </>
       )}
@@ -623,16 +640,16 @@ export function TxDialog({
           <Receipt quote={quote} />
         </TxState>
       )}
-      {step === 'pending' && tx && (
+      {step === 'pending' && state.tx && (
         <TxState icon={<Spinner size={28} />} title="Submitted. Waiting for the network.">
           <p>This usually takes under a minute. You can close this window; the transaction carries on.</p>
-          <p className="txhash">Transaction <ExtLink href={explorerTxUrl(tx.txHash, session.network)}><span className="mono">{shortHash(tx.txHash)}</span></ExtLink></p>
+          <p className="txhash">Transaction <ExtLink href={explorerTxUrl(state.tx.txHash, session.network)}><span className="mono">{shortHash(state.tx.txHash)}</span></ExtLink></p>
         </TxState>
       )}
-      {step === 'confirmed' && tx && (
+      {step === 'confirmed' && state.tx && (
         <TxState icon={<span className="okmark"><IconCheck size={22} /></span>} title={doneTitle[kind]}>
           {done}
-          <p className="txhash">Transaction <ExtLink href={explorerTxUrl(tx.txHash, session.network)}><span className="mono">{truncateMiddle(tx.txHash, 8, 8)}</span></ExtLink></p>
+          <p className="txhash">Transaction <ExtLink href={explorerTxUrl(state.tx.txHash, session.network)}><span className="mono">{truncateMiddle(state.tx.txHash, 8, 8)}</span></ExtLink></p>
         </TxState>
       )}
     </Dialog>

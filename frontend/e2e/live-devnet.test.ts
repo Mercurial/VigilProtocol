@@ -250,6 +250,8 @@ describe('Frontend liveApi end-to-end on Yaci devnet', () => {
       expect(afterClose!.lovelace).toBe(7_000_000n)
 
       // 7. Reclaim all remaining ADA (fee deducted from moved ADA); account disappears
+      const sweepQuote = await api.buildTx('reclaim', { lovelace: 'all' })
+      expect(sweepQuote.networkFeeLovelace).toBeGreaterThan(0n)
       const swept = await api.reclaim('all')
       await api.awaitConfirmation(swept.txHash)
 

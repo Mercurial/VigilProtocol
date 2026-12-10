@@ -119,9 +119,12 @@ export const PROVIDER_TROUBLE_MESSAGE =
   'The provider answered with stale or broken data. Nothing was sent. Try again in a few seconds.'
 
 export const EPOCH_REWARD_CHANGED_MESSAGE =
-  'New rewards arrived while you were reviewing. Nothing was sent.'
+  'Your rewards balance changed while you were reviewing. Nothing was sent.'
 
-// Ledger errors when a reward withdrawal or deregistration is submitted after an epoch boundary added rewards.
+export const REVIEW_EXPIRED_MESSAGE =
+  'The transaction figures were out of date. Nothing was sent.'
+
+// Ledger errors when a reward withdrawal or deregistration fails because the rewards balance changed after building.
 const EPOCH_REWARD_PATTERNS: readonly RegExp[] = [
   /ConwayIncompleteWithdrawals/i,
   /WithdrawalsNotInRewards/i,
@@ -297,7 +300,7 @@ function collectErrorTexts(err: unknown): string[] {
   return texts
 }
 
-/** True when a withdraw or close submit error came from new epoch rewards arriving after the tx was built. */
+/** True when a withdraw or close submit error came from the rewards balance changing after the tx was built. */
 export function isEpochRewardSubmitError(err: unknown): boolean {
   return collectErrorTexts(err).some((t) => EPOCH_REWARD_PATTERNS.some((re) => re.test(t)))
 }
