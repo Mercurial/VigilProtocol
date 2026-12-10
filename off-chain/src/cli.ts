@@ -4,18 +4,25 @@ import {
   type AccountParams,
   calculateFee,
   DEFAULT_FEE_BPS,
+  deriveAccount,
+  fetchAccountStatus,
   getBundledAccountValidator,
   hasBundledBlueprint,
 } from "./account.js";
 import {
   ACCOUNT_FILE,
   createAccountFromEnv,
+  createPoolSource,
+  createProvider,
   createSettingsFromEnv,
   createWalletFromEnv,
   DEPLOYMENT_FILE,
   loadAccountParams,
   loadDeployment,
   loadEnv,
+  loadProviderEnv,
+  type ProviderEnv,
+  providerKindLabel,
   resolveNetwork,
   saveAccountParams,
   saveDeployment,
@@ -26,7 +33,18 @@ import {
   waitUntil,
 } from "./node.js";
 import {
+  checkPoolEligibility,
+  decideRebalance,
+  DEFAULT_OPTIMIZER_THRESHOLDS,
+  formatDecision,
+  formatIneligibility,
+  scorePool,
+} from "./optimizer.js";
+import {
   configsEqual,
+  decodeSettings,
+  fetchLatestBlock,
+  findSettingsUtxo,
   launchSettings,
   settingsRefFor,
   toPoolKeyHash,
@@ -35,6 +53,8 @@ import {
 
 // CLI entry point for Vigil off-chain commands:
 //   status
+//   provider-check <stake-address>
+//   pools <group> | pools --pools <id,id,...>
 //   settings-init [--delay <ms>] [--operator <pkh>] [--paused true|false] [--groups <json>] [--group <id=p1,p2>]
 //   settings-set  [--operator <pkh>] [--paused true|false] [--groups <json>] [--group <id=p1,p2>]
 //   open <group> <pool> [--treasury <addr>] [--fee-bps <n>]
@@ -46,6 +66,8 @@ import {
 
 const USAGE = {
   status: "usage: status",
+  providerCheck: "usage: provider-check <stake-address>",
+  pools: "usage: pools <group> | pools --pools <id,id,...>",
   settingsInit:
     "usage: settings-init [--delay <ms>] [--operator <pkh>] [--paused true|false] [--groups <json>] [--group <id=p1,p2>]",
   settingsSet:
@@ -154,6 +176,14 @@ function parseGroupsPatch(flags: ParsedFlags, base: Record<string, string[]>): R
   return groups;
 }
 
+function requireProviderEnv(): ProviderEnv {
+  const env = loadProviderEnv();
+  if (!env.ok) {
+    throw new Error(`Missing required configuration: ${env.missing.join(", ")}. See .env.example.`);
+  }
+  return env.env;
+}
+
 function requireEnv(): VigilEnv {
   if (!hasBundledBlueprint()) {
     throw new Error(
@@ -250,6 +280,132 @@ async function printStatus(args: string[]): Promise<void> {
     console.log(`  pool:     ${st.poolId ?? "(none)"}`);
     console.log(`  stake:    ${st.controlledStake} lovelace`);
     console.log(`  rewards:  ${st.withdrawableRewards} lovelace`);
+  }
+}
+
+async function providerCheck(args: string[]): Promise<void> {
+  const flags = parseArgs(args, { usage: USAGE.providerCheck, minPos: 1, maxPos: 1 });
+  const stakeAddress = flags.positionals[0]!;
+  const env = requireProviderEnv();
+  const provider = createProvider(env.provider);
+
+  const [block, params, costModels, status] = await Promise.all([
+    fetchLatestBlock(provider),
+    provider.fetchProtocolParameters(),
+    provider.fetchCostModels(),
+    fetchAccountStatus(provider, stakeAddress),
+  ]);
+
+  console.log(`provider: ${providerKindLabel(env.provider)}`);
+  console.log(`network:  ${env.network}`);
+  console.log(`latest:   epoch ${block.epoch}, slot ${block.slot}`);
+  console.log(
+    `params:   epoch=${params.epoch} minFeeA=${params.minFeeA} minFeeB=${params.minFeeB} ` +
+      `coinsPerUtxoSize=${params.coinsPerUtxoSize} keyDeposit=${params.keyDeposit} ` +
+      `maxTxSize=${params.maxTxSize} priceMem=${params.priceMem} priceStep=${params.priceStep} ` +
+      `costModels=${costModels.map((m) => m.length).join("/")}`,
+  );
+  console.log(`stake:    ${stakeAddress}`);
+  console.log(`  active:  ${status.active}`);
+  console.log(`  pool:    ${status.poolId ?? "(none)"}`);
+  console.log(`  stake:   ${status.controlledStake} lovelace`);
+  console.log(`  rewards: ${status.withdrawableRewards} lovelace`);
+}
+
+async function listPools(args: string[]): Promise<void> {
+  const flags = parseArgs(args, {
+    usage: USAGE.pools,
+    minPos: 0,
+    maxPos: 1,
+    valueFlags: ["pools"],
+  });
+  const group = flags.positionals[0];
+  const explicitPoolsRaw = lastFlag(flags, "pools");
+  if ((group === undefined && explicitPoolsRaw === undefined) || (group !== undefined && explicitPoolsRaw !== undefined)) {
+    throw new Error(USAGE.pools);
+  }
+
+  const env = requireProviderEnv();
+  const source = createPoolSource(env.provider);
+  if (source === null) {
+    console.log(
+      "Yaci DevKit (Yaci Store) does not expose stake-pool metrics endpoints. " +
+        "Configure a Koios or Blockfrost provider to inspect pools.",
+    );
+    return;
+  }
+
+  const provider = createProvider(env.provider);
+  let poolIds: string[];
+  let heading: string;
+  if (explicitPoolsRaw !== undefined) {
+    poolIds = explicitPoolsRaw
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    if (poolIds.length === 0) {
+      throw new Error(`--pools requires at least one pool id\n${USAGE.pools}`);
+    }
+    heading = `Pools (${poolIds.length} specified via --pools)`;
+  } else {
+    const deployment = requireDeployment();
+    const ref = settingsRefFor(deployment, env.networkId);
+    const utxo = await findSettingsUtxo(provider, ref);
+    if (utxo === undefined || !utxo.output.plutusData) {
+      throw new Error(`Settings UTxO not found at ${ref.address}.`);
+    }
+    const { state } = decodeSettings(utxo.output.plutusData);
+    const groupPools = state.config.groups[group!];
+    if (!groupPools || groupPools.length === 0) {
+      throw new Error(`Group "${group}" not found or empty in Settings.`);
+    }
+    poolIds = groupPools;
+    heading = `Pools for group "${group}" (${poolIds.length})`;
+  }
+
+  const metrics = await source.fetchPools(poolIds);
+  const thresholds = DEFAULT_OPTIMIZER_THRESHOLDS;
+  const rows = metrics
+    .map((m) => ({
+      metrics: m,
+      ineligible: checkPoolEligibility(m, thresholds),
+      score: scorePool(m),
+    }))
+    .sort((a, b) => {
+      if ((a.ineligible === null) !== (b.ineligible === null)) {
+        return a.ineligible === null ? -1 : 1;
+      }
+      return b.score - a.score;
+    });
+
+  console.log(`${heading} [${providerKindLabel(env.provider)} / ${env.network}]:`);
+  rows.forEach((row, index) => {
+    const m = row.metrics;
+    const label = m.ticker ? `${m.ticker}${m.name ? ` (${m.name})` : ""}` : "(no ticker)";
+    const statusText =
+      row.ineligible === null ? "eligible" : `ineligible: ${formatIneligibility(row.ineligible)}`;
+    const blocks = m.recent.map((e) => e.blocks).join(",");
+    console.log(
+      `  ${index + 1}. ${label}  ${m.id}\n` +
+        `     status: ${statusText} | return: ${(row.score * 100).toFixed(2)}% | ` +
+        `sat: ${(m.saturation * 100).toFixed(2)}% | margin: ${(m.margin * 100).toFixed(2)}% | ` +
+        `pledge: ${m.pledgeMet ? "met" : "NOT met"} | blocks: [${blocks}]`,
+    );
+  });
+
+  const savedAccount = loadAccountParams();
+  if (savedAccount !== null) {
+    if (!hasBundledBlueprint()) {
+      console.log("");
+      console.log("Saved account found, but no blueprint is bundled; skipping rebalance decision.");
+    } else {
+      const derived = deriveAccount(savedAccount, env.networkId);
+      const accountStatus = await fetchAccountStatus(provider, derived.rewardAddress);
+      const decision = decideRebalance(metrics, accountStatus.poolId, thresholds);
+      console.log("");
+      console.log(`Saved account (${derived.rewardAddress}): ${accountStatus.poolId ?? "(not delegated)"}`);
+      console.log(`Decision: ${formatDecision(decision)}`);
+    }
   }
 }
 
@@ -538,6 +694,12 @@ async function main(): Promise<void> {
     case "status":
       await printStatus(args);
       break;
+    case "provider-check":
+      await providerCheck(args);
+      break;
+    case "pools":
+      await listPools(args);
+      break;
     case "settings-init":
       await settingsInit(args);
       break;
@@ -565,7 +727,7 @@ async function main(): Promise<void> {
     default:
       throw new Error(
         `Unknown command "${command}". ` +
-          "Use: settings-init | settings-set | open | deposit | reclaim | rebalance | withdraw | close | status",
+          "Use: provider-check | pools | settings-init | settings-set | open | deposit | reclaim | rebalance | withdraw | close | status",
       );
   }
 }

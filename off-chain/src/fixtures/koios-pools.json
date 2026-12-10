@@ -1,0 +1,306 @@
+{
+  "pool_info": [
+    {
+      "pool_id_bech32": "pool107k26e3wrqxwghju2py40ngngx2qcu48ppeg7lk0cm35jl2aenx",
+      "pool_id_hex": "7facad662e180ce45e5c504957cd1341940c72a708728f7ecfc6e349",
+      "active_epoch_no": 74,
+      "vrf_key_hash": "96c5e6a9fb8315143834eb2e446c06c18d39b61f284c1abf049ae202e19b9992",
+      "margin": 0.1,
+      "fixed_cost": "340000000",
+      "pledge": "100000000000",
+      "deposit": null,
+      "reward_addr": "stake_test1up97ct2wt8jqlly2cnkhuwc7tvevmjpp7h6ts3rucpksy8c8cnspn",
+      "reward_addr_delegated_drep": "drep1yfm474fdqxgnnynxdyg99ll2ad3x0cjuuyqeyxdumarl6xcfe4tyr",
+      "owners": [
+        "stake_test1up97ct2wt8jqlly2cnkhuwc7tvevmjpp7h6ts3rucpksy8c8cnspn"
+      ],
+      "relays": [
+        {
+          "dns": "pp-relay1.apexpool.info",
+          "srv": null,
+          "ipv4": null,
+          "ipv6": null,
+          "port": 4001
+        }
+      ],
+      "meta_url": "https://apexpool.info/preprod/poolmetadata.json",
+      "meta_hash": "a207f23a6255eeb0b508945e5170b169eb5c3220109d7fa17a7d88d462c8a199",
+      "meta_json": {
+        "name": "Apex Cardano Pool",
+        "ticker": "APEX",
+        "homepage": "https://apexpool.info/",
+        "description": "APEX Stake Pool: Low fees - 340 Fixed Cost and 10% Margin (variable fee). SPO with 24 years of IT experience, supporting the Cardano community and the decentralization of Cardano. Delegate to APEX Stake Pool!"
+      },
+      "pool_status": "registered",
+      "retiring_epoch": null,
+      "op_cert": "1cdea5fdab25e978ab9be617ab6c97d1ece88fc340e68dbd139a22e203d3bb1e",
+      "op_cert_counter": 17,
+      "active_stake": "7883068686640",
+      "sigma": 0.004956106743276259,
+      "block_count": 84382,
+      "live_pledge": "314058916525",
+      "live_stake": "7901748510635",
+      "live_delegators": 181,
+      "live_saturation": 12.27,
+      "voting_power": "7901536895118"
+    },
+    {
+      "pool_id_bech32": "pool19h8ak9gu37rgsdvmy5srf2v84km749fwalg4vts050tt6quzd9t",
+      "pool_id_hex": "2dcfdb151c8f8688359b252034a987adb7ea952eefd1562e0fa3d6bd",
+      "active_epoch_no": 332,
+      "vrf_key_hash": "544a0e0979dbdcbbcfe8c2c93cf7c2007de142f25b4e7dc3afb1560410bee7b0",
+      "margin": 0.05,
+      "fixed_cost": "340000000",
+      "pledge": "1000000000",
+      "deposit": "500000000",
+      "reward_addr": "stake_test1up4up7mm70akxgfahqt9tgea3398c8r7f0t4lsel79m8sjcs4vmjm",
+      "reward_addr_delegated_drep": "drep1yvvxuvh64q9zdqgrjt76d42eclk5wgdxtnsun4808cwg0dquhj65s",
+      "owners": [
+        "stake_test1up4up7mm70akxgfahqt9tgea3398c8r7f0t4lsel79m8sjcs4vmjm"
+      ],
+      "relays": [
+        {
+          "dns": null,
+          "srv": null,
+          "ipv4": "127.0.0.1",
+          "ipv6": "2504:4523:0:a12c:6705:0:b523:7356",
+          "port": 6000
+        }
+      ],
+      "meta_url": "https://example.com/pool-metadata.json",
+      "meta_hash": "9ac2217288d1ae0b4e15c41b58d3e05a13206fd9ab81cb15943e4174bf30c90b",
+      "meta_json": null,
+      "pool_status": "retiring",
+      "retiring_epoch": 331,
+      "op_cert": null,
+      "op_cert_counter": null,
+      "active_stake": null,
+      "sigma": null,
+      "block_count": null,
+      "live_pledge": null,
+      "live_stake": null,
+      "live_delegators": 0,
+      "live_saturation": null,
+      "voting_power": null
+    },
+    {
+      "pool_id_bech32": "pool1wn6a6f23ctq06udwhw27ravdpd6zcr7jlut3yez0wzdackz3222",
+      "pool_id_hex": "74f5dd2551c2c0fd71aebb95e1f58d0b742c0fd2ff1712644f709bdc",
+      "active_epoch_no": 126,
+      "vrf_key_hash": "7cc0d9a8931e434c5632d5a696a2c50483d7ed86f4f2e97e558f14e863a2ccbf",
+      "margin": 0.22,
+      "fixed_cost": "777000000",
+      "pledge": "44400000000",
+      "deposit": null,
+      "reward_addr": "stake_test1uzn083tm8erradk0lwzzkegewdtwj6mukk2ep2r03g9j87g0020y2",
+      "reward_addr_delegated_drep": null,
+      "owners": [
+        "stake_test1uzn083tm8erradk0lwzzkegewdtwj6mukk2ep2r03g9j87g0020y2"
+      ],
+      "relays": [
+        {
+          "dns": "preprod-relay1.angelstakepool.net",
+          "srv": null,
+          "ipv4": null,
+          "ipv6": null,
+          "port": 3001
+        }
+      ],
+      "meta_url": "https://angelstakepool.net/preprod/angel.json",
+      "meta_hash": "bf44709dd714742688eeff2b6ca5573fe312a2e5f49d564c4c2311923c63952c",
+      "meta_json": {
+        "name": "ANGEL stake pool",
+        "ticker": "ANGEL",
+        "homepage": "https://www.angelstakepool.net",
+        "description": "ANGEL pool at pre-production"
+      },
+      "pool_status": "registered",
+      "retiring_epoch": null,
+      "op_cert": "9fe92645da985ea7ce51209dd49bb2dcea38ede622bef8341e8ac35a951a1256",
+      "op_cert_counter": 17,
+      "active_stake": "2204165868907",
+      "sigma": 0.0013857650821567976,
+      "block_count": 25300,
+      "live_pledge": "291618416910",
+      "live_stake": "2206603232669",
+      "live_delegators": 151,
+      "live_saturation": 3.43,
+      "voting_power": "2206239597853"
+    }
+  ],
+  "pool_history": {
+    "pool107k26e3wrqxwghju2py40ngngx2qcu48ppeg7lk0cm35jl2aenx": [
+      {
+        "epoch_no": 328,
+        "active_stake": "8005357012531",
+        "active_stake_pct": 0.5042514742452423,
+        "saturation_pct": 12.44,
+        "block_cnt": 112,
+        "delegator_cnt": 180,
+        "margin": 0.1,
+        "fixed_cost": "340000000",
+        "pool_fees": "912135199",
+        "deleg_rewards": "5149216791",
+        "member_rewards": "4949327673",
+        "epoch_ros": 4.80591928
+      },
+      {
+        "epoch_no": 327,
+        "active_stake": "7999609910941",
+        "active_stake_pct": 0.5043336272974599,
+        "saturation_pct": 12.43,
+        "block_cnt": 111,
+        "delegator_cnt": 180,
+        "margin": 0.1,
+        "fixed_cost": "340000000",
+        "pool_fees": "906107868",
+        "deleg_rewards": "5094970816",
+        "member_rewards": "4897715529",
+        "epoch_ros": 4.75761594
+      },
+      {
+        "epoch_no": 326,
+        "active_stake": "7961046034109",
+        "active_stake_pct": 0.5026751568348624,
+        "saturation_pct": 12.37,
+        "block_cnt": 108,
+        "delegator_cnt": 176,
+        "margin": 0.1,
+        "fixed_cost": "340000000",
+        "pool_fees": "889353496",
+        "deleg_rewards": "4944181465",
+        "member_rewards": "4752539535",
+        "epoch_ros": 4.636508858
+      },
+      {
+        "epoch_no": 325,
+        "active_stake": "7945648079120",
+        "active_stake_pct": 0.5018570108932445,
+        "saturation_pct": 12.35,
+        "block_cnt": 104,
+        "delegator_cnt": 175,
+        "margin": 0.1,
+        "fixed_cost": "340000000",
+        "pool_fees": "868172896",
+        "deleg_rewards": "4753556068",
+        "member_rewards": "4569558902",
+        "epoch_ros": 4.462696857
+      },
+      {
+        "epoch_no": 324,
+        "active_stake": "7939617626947",
+        "active_stake_pct": 0.5020040206243015,
+        "saturation_pct": 12.35,
+        "block_cnt": 115,
+        "delegator_cnt": 175,
+        "margin": 0.1,
+        "fixed_cost": "340000000",
+        "pool_fees": "927387740",
+        "deleg_rewards": "5286489664",
+        "member_rewards": "5082424467",
+        "epoch_ros": 4.978975666
+      },
+      {
+        "epoch_no": 323,
+        "active_stake": "7799848180897",
+        "active_stake_pct": 0.4935932040457749,
+        "saturation_pct": 12.13,
+        "block_cnt": 100,
+        "delegator_cnt": 175,
+        "margin": 0.1,
+        "fixed_cost": "340000000",
+        "pool_fees": "846187300",
+        "deleg_rewards": "4555685704",
+        "member_rewards": "4377268770",
+        "epoch_ros": 4.354641717
+      }
+    ],
+    "pool1wn6a6f23ctq06udwhw27ravdpd6zcr7jlut3yez0wzdackz3222": [
+      {
+        "epoch_no": 328,
+        "active_stake": "2180543598025",
+        "active_stake_pct": 0.1373508167392145,
+        "saturation_pct": 3.39,
+        "block_cnt": 20,
+        "delegator_cnt": 147,
+        "margin": 0.22,
+        "fixed_cost": "777000000",
+        "pool_fees": "844123106",
+        "deleg_rewards": "237981920",
+        "member_rewards": "206489423",
+        "epoch_ros": 0.799851651
+      },
+      {
+        "epoch_no": 327,
+        "active_stake": "2179242567857",
+        "active_stake_pct": 0.13738986291133637,
+        "saturation_pct": 3.39,
+        "block_cnt": 37,
+        "delegator_cnt": 148,
+        "margin": 0.22,
+        "fixed_cost": "777000000",
+        "pool_fees": "1046025550",
+        "deleg_rewards": "953817858",
+        "member_rewards": "827944012",
+        "epoch_ros": 3.245956554
+      },
+      {
+        "epoch_no": 326,
+        "active_stake": "2148272746096",
+        "active_stake_pct": 0.13564591071840573,
+        "saturation_pct": 3.34,
+        "block_cnt": 28,
+        "delegator_cnt": 146,
+        "margin": 0.22,
+        "fixed_cost": "777000000",
+        "pool_fees": "938701663",
+        "deleg_rewards": "573305895",
+        "member_rewards": "496799827",
+        "epoch_ros": 1.966973624
+      },
+      {
+        "epoch_no": 325,
+        "active_stake": "2136673138897",
+        "active_stake_pct": 0.1349549318148879,
+        "saturation_pct": 3.32,
+        "block_cnt": 25,
+        "delegator_cnt": 144,
+        "margin": 0.22,
+        "fixed_cost": "777000000",
+        "pool_fees": "903286209",
+        "deleg_rewards": "447742015",
+        "member_rewards": "387883177",
+        "epoch_ros": 1.541319791
+      },
+      {
+        "epoch_no": 324,
+        "active_stake": "2137360202460",
+        "active_stake_pct": 0.13514043944832577,
+        "saturation_pct": 3.32,
+        "block_cnt": 22,
+        "delegator_cnt": 143,
+        "margin": 0.22,
+        "fixed_cost": "777000000",
+        "pool_fees": "867446304",
+        "deleg_rewards": "320673261",
+        "member_rewards": "277855356",
+        "epoch_ros": 1.101173065
+      },
+      {
+        "epoch_no": 323,
+        "active_stake": "2251263182619",
+        "active_stake_pct": 0.14246536364396378,
+        "saturation_pct": 3.5,
+        "block_cnt": 29,
+        "delegator_cnt": 143,
+        "margin": 0.22,
+        "fixed_cost": "777000000",
+        "pool_fees": "950484444",
+        "deleg_rewards": "615081210",
+        "member_rewards": "537383247",
+        "epoch_ros": 2.014221775
+      }
+    ],
+    "pool19h8ak9gu37rgsdvmy5srf2v84km749fwalg4vts050tt6quzd9t": []
+  }
+}

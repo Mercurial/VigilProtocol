@@ -1,4 +1,5 @@
 import {
+  type BlockInfo,
   type BuiltTx,
   type Data,
   deserializeAddress,
@@ -143,12 +144,44 @@ export function configsEqual(a: VigilConfig, b: VigilConfig): boolean {
   return true;
 }
 
+/** Read the latest block through the provider interface (falling back to raw `blocks/latest`). */
+export async function fetchLatestBlock(fetcher: IFetcher): Promise<BlockInfo> {
+  if (typeof fetcher.fetchLatestBlock === "function") {
+    return fetcher.fetchLatestBlock();
+  }
+  const block = (await fetcher.get("blocks/latest")) as {
+    epoch?: number;
+    slot?: string | number;
+    time?: number;
+    hash?: string;
+    height?: number;
+  };
+  return {
+    confirmations: 0,
+    epoch: Number(block.epoch ?? 0),
+    epochSlot: "0",
+    fees: "0",
+    hash: String(block.hash ?? ""),
+    height: block.height,
+    nextBlock: "",
+    operationalCertificate: "",
+    output: "0",
+    previousBlock: "",
+    size: 0,
+    slot: String(block.slot ?? "0"),
+    slotLeader: "",
+    time: Number(block.time ?? 0),
+    txCount: 0,
+    VRFKey: "",
+  };
+}
+
 /**
  * The chain's "now": the latest block's time (POSIX ms). Validity ranges built
  * from it never start ahead of the slot the node checks them against.
  */
 export async function chainTime(fetcher: IFetcher): Promise<number> {
-  const block = await fetcher.get("blocks/latest");
+  const block = await fetchLatestBlock(fetcher);
   return Number(block.time) * 1000;
 }
 

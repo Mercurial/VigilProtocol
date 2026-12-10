@@ -8,4 +8,5 @@
 // browser bundle.
 export * from "./account.js";
 export * from "./optimizer.js";
+export * from "./pools.js";
 export * from "./settings.js";

@@ -33,6 +33,14 @@ dev: _install
 status: _install
     npx tsx src/cli.ts status
 
+# Check the configured provider: latest block, protocol parameters, and status of <stake-address>.
+provider-check stake_address: _install
+    npx tsx src/cli.ts provider-check {{stake_address}}
+
+# Fetch and rank pools for <group> from Settings (or pass --pools <id,id,...>).
+pools *args="": _install
+    npx tsx src/cli.ts pools {{args}}
+
 # Launch the Settings instance owned by your wallet's key and save it to
 # settings.json. Accepts optional flags:
 # --delay <ms> --operator <pkh> --paused true|false --groups <json> --group <id=p1,p2>
