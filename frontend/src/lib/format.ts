@@ -1,5 +1,5 @@
 import type { Network, Pool } from '../api/types'
-import { LOVELACE_PER_ADA } from './fees'
+import { LOVELACE_PER_ADA } from './constants'
 
 export function splitAda(lovelace: bigint) {
   const negative = lovelace < 0n
@@ -87,6 +87,7 @@ export const explorerTxUrl = (hash: string, network: Network = 'preprod') =>
 
 export function healthWord(pool: Pool | null): string {
   if (!pool) return 'Not delegated'
+  if (pool.outsideGroup) return pool.id ? 'Not in this group' : 'Not delegated'
   return {
     healthy: 'Healthy',
     saturated: 'Saturated',
@@ -98,6 +99,11 @@ export function healthWord(pool: Pool | null): string {
 
 export function statusSentence(pool: Pool | null, currentEpoch: number): string {
   if (!pool) return 'This wallet is not delegated, so it earns no rewards.'
+  if (pool.outsideGroup) {
+    return pool.id
+      ? 'This pool is not in this group.'
+      : 'This account is not delegated to a stake pool.'
+  }
   const sat = percent(pool.saturation)
   const n = pool.retiringEpoch ?? currentEpoch
   switch (pool.health) {
@@ -135,8 +141,15 @@ export const rateText = (r: number, digits = 2) => `${(r * 100).toFixed(digits)}
 
 export const EPOCHS_PER_YEAR = 73
 
-/** Sum of the last n per-epoch return rates. */
-export function recentReturn(pool: Pool, n = 6): number {
-  return pool.history.slice(-n).reduce((s, e) => s + e.returnRate, 0)
+/** Mean annualised delegator return over recent completed epochs, matching `optimizer.ts` and the CLI. */
+export function annualisedReturn(pool: Pool, n = 5, epochsPerYear = EPOCHS_PER_YEAR): number | null {
+  if (pool.annualisedReturn !== undefined) {
+    return Number.isFinite(pool.annualisedReturn) ? pool.annualisedReturn : null
+  }
+  const slice = pool.history.slice(-n)
+  if (slice.length === 0) return null
+  const meanPerEpoch = slice.reduce((s, e) => s + e.returnRate, 0) / slice.length
+  const ann = meanPerEpoch * epochsPerYear
+  return Number.isFinite(ann) ? ann : null
 }
 export const lastEpochBlocks = (pool: Pool) => pool.history[pool.history.length - 1]?.blocks ?? 0

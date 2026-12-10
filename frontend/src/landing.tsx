@@ -3,7 +3,7 @@ import type { ReactNode, RefObject } from 'react'
 import { DEMO_HREF } from './api/mode'
 import { Link } from './router'
 import { IconArrow, Logo } from './ui'
-import { vigilFee } from './lib/fees'
+import { EXAMPLE_FEE_LOVELACE, EXAMPLE_REWARDS_LOVELACE } from './lib/constants'
 
 /* ---------- scroll progress ----------
    Each scene is a tall section with a sticky stage. One listener writes the scene's progress
@@ -55,8 +55,8 @@ function Scene({ id, className = '', mode = 'pin', on, children }: {
 
 /* ---------- example figures (the same rules as the app) ---------- */
 
-const EXAMPLE_REWARDS = 61_730_215n
-const EXAMPLE_FEE = vigilFee(EXAMPLE_REWARDS)
+const EXAMPLE_REWARDS = EXAMPLE_REWARDS_LOVELACE
+const EXAMPLE_FEE = EXAMPLE_FEE_LOVELACE
 const EXAMPLE_NET = EXAMPLE_REWARDS - EXAMPLE_FEE
 
 function six(lovelace: bigint) {

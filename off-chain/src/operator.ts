@@ -10,6 +10,7 @@ import {
   Account,
   type AccountParams,
   DEFAULT_FEE_BPS,
+  DEFAULT_MIN_STAKE_LOVELACE,
   deriveAccount,
 } from "./account.js";
 import {
@@ -47,8 +48,7 @@ export const DEFAULT_OPERATOR_THRESHOLDS: OperatorThresholds = {
   recentEpochs: DEFAULT_RECENT_EPOCHS,
 };
 
-/** Default minimum controlled stake for the operator to serve an account (100 ADA). */
-export const DEFAULT_MIN_STAKE_LOVELACE = 100_000_000n;
+export { DEFAULT_MIN_STAKE_LOVELACE };
 
 /**
  * Admission policy enforced by the operator before deciding or submitting a

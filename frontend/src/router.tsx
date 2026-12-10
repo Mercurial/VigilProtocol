@@ -20,7 +20,7 @@ export function usePath() {
 
 /** A path with the current query carried over, minus one-off dialog parameters. */
 export function href(path: string) {
-  const q = new URLSearchParams(window.location.search)
+  const q = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '')
   for (const k of TRANSIENT) q.delete(k)
   const s = q.toString()
   return s ? `${path}?${s}` : path

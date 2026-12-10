@@ -275,8 +275,9 @@ Live mode is the default and reads its network, Settings deployment, treasury,
 and fee from `frontend/src/deployment.json`, which holds Vigil's preprod deployment.
 Supply a Blockfrost project id or Koios endpoint/token in the app's **Provider**
 dialog (stored only in browser `localStorage`), or copy `frontend/.env.example`
-to `frontend/.env.local` and set `VITE_BLOCKFROST_PROJECT_ID`, `VITE_KOIOS_URL`,
-or `VITE_KOIOS_TOKEN`.
+to `frontend/.env.local` and set `VITE_BLOCKFROST_PROJECT_ID`,
+`VITE_BLOCKFROST_URL`, `VITE_KOIOS_URL`, `VITE_KOIOS_TOKEN`, or
+`VITE_INDEXER_URL` (for a local devnet).
 
 Public Koios (`preprod.koios.rest`, `api.koios.rest`, `preview.koios.rest`)
 currently omits the `Access-Control-Allow-Origin` header on data responses

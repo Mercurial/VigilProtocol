@@ -1,7 +1,7 @@
 // Small shared pieces: figures, buttons, chips, cards, dialog shell, receipt, notices.
 import { useEffect, useRef, useState } from 'react'
 import type { ButtonHTMLAttributes, ReactNode } from 'react'
-import type { Pool, PoolHealth } from './api/types'
+import type { Network, Pool, PoolHealth } from './api/types'
 import type { Quote } from './lib/fees'
 import { explorerAddressUrl, healthWord, percent, splitAda } from './lib/format'
 
@@ -149,6 +149,33 @@ export function Card({ title, sub, action, children, className = '', flush }: {
 
 export function Skeleton({ w = '100%', h = 14 }: { w?: number | string; h?: number }) {
   return <span className="skel" style={{ width: w, height: h }} />
+}
+
+export function TableSkeleton() {
+  return (
+    <div className="tableskel" aria-hidden="true">
+      {[0, 1, 2, 3, 4].map((i) => (
+        <div key={i}><Skeleton w={28} /><Skeleton w={140} /><Skeleton w={120} /><Skeleton w={60} /><Skeleton w={80} /><Skeleton w={90} /></div>
+      ))}
+    </div>
+  )
+}
+
+export function Loading() {
+  return (
+    <div aria-busy="true" aria-label="Loading your account">
+      <div className="stats">
+        {[0, 1, 2, 3].map((i) => (
+          <section className="stat" key={i}><Skeleton w={110} h={12} /><Skeleton w={180} h={30} /><Skeleton w={150} h={12} /></section>
+        ))}
+      </div>
+      <div className="row row-7-5">
+        <Card title="Your pool"><Skeleton w="60%" h={22} /><Skeleton h={64} /><Skeleton w="80%" /></Card>
+        <Card title="Your account"><Skeleton h={48} /><Skeleton w="70%" /><Skeleton w="50%" /></Card>
+      </div>
+      <Card title="Pools" flush><TableSkeleton /></Card>
+    </div>
+  )
 }
 
 export function Notice({ tone = 'info', title, children, action }: {
@@ -313,7 +340,19 @@ function addressParts(address: string) {
   return { payment: address.slice(0, cut), stake: address.slice(cut) }
 }
 
-export function AddressAnatomy({ address, compact, plain, closed }: { address: string; compact?: boolean; plain?: boolean; closed?: boolean }) {
+export function AddressAnatomy({
+  address,
+  network = 'preprod',
+  compact,
+  plain,
+  closed,
+}: {
+  address: string
+  network?: Network
+  compact?: boolean
+  plain?: boolean
+  closed?: boolean
+}) {
   const { payment, stake } = addressParts(address)
   const [copied, setCopied] = useState(false)
   const copy = () => {
@@ -343,7 +382,7 @@ export function AddressAnatomy({ address, compact, plain, closed }: { address: s
       {!compact && !plain && (
         <div className="anatomy-actions">
           <LinkButton onClick={copy}><IconCopy size={14} />{copied ? 'Copied' : 'Copy address'}</LinkButton>
-          <ExtLink href={explorerAddressUrl(address)}>View on explorer</ExtLink>
+          <ExtLink href={explorerAddressUrl(address, network)}>View on explorer</ExtLink>
         </div>
       )}
     </div>

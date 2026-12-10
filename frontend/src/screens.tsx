@@ -3,16 +3,18 @@ import { useState } from 'react'
 import type { ReactNode } from 'react'
 import { DEMO_HREF } from './api/mode'
 import type { Account, ActivityItem, Delegation, Network, Pool, PoolGroup, TxKind, WalletSession } from './api/types'
-import { DEPOSIT_LOVELACE, FEE_BPS, MIN_WALLET_TO_OPEN, feeIsFloor, feeLabel, vigilFee, wholeAdaText } from './lib/fees'
+import { DEPOSIT_LOVELACE, FEE_BPS, MIN_STAKE_LOVELACE, MIN_WALLET_TO_OPEN, feeIsFloor, feeLabel, vigilFee, wholeAdaText } from './lib/fees'
 import {
-  EPOCHS_PER_YEAR, compactAda, explorerAddressUrl, explorerTxUrl, formatAda, formatAbout, formatDate, lastEpochBlocks, marginText, networkName, percent, rateText,
-  recentReturn, relativeTime, shortHash, statusSentence,
+  EPOCHS_PER_YEAR, annualisedReturn, compactAda, explorerAddressUrl, explorerTxUrl, formatAda, formatDate, lastEpochBlocks, marginText, networkName, percent, rateText,
+  relativeTime, shortHash, statusSentence,
 } from './lib/format'
 import { RewardsChart, Sparkbars, Sparkline } from './charts'
 import { Link } from './router'
 import {
-  Ada, AddressAnatomy, Button, Card, Chip, ExtLink, HealthChip, IconArrow, Meter, Notice, Permissions, Skeleton,
+  Ada, AddressAnatomy, Button, Card, Chip, ExtLink, HealthChip, IconArrow, Loading, Meter, Notice, Permissions, TableSkeleton,
 } from './ui'
+
+export { Loading }
 
 /* ---------- the pools of a group, in the operator's order ---------- */
 
@@ -34,7 +36,7 @@ export function PoolsTable({ pools, currentId }: { pools: Pool[]; currentId?: st
             <th className="num col-fixed">Fixed cost</th>
             <th className="num col-pledge">Pledge</th>
             <th className="num col-blocks">Blocks, last epoch</th>
-            <th className="num">Return, last {span} epochs</th>
+            <th className="num" title={span ? `Mean annualised delegator return over the last ${span} completed epochs` : 'Annualised delegator return'}>Annualised return</th>
             <th className="col-status">Status</th>
           </tr>
         </thead>
@@ -42,6 +44,7 @@ export function PoolsTable({ pools, currentId }: { pools: Pool[]; currentId?: st
           {rows.map((p) => {
             const mine = p.id === currentId
             const order = others.indexOf(p) + 1
+            const ann = annualisedReturn(p, span || 5)
             return (
               <tr key={p.id} className={mine ? 'is-current' : ''}>
                 <td className="col-order" data-label="Order">
@@ -62,10 +65,10 @@ export function PoolsTable({ pools, currentId }: { pools: Pool[]; currentId?: st
                 <td className="num col-fixed" data-label="Fixed cost"><span className="nowrap">{compactAda(p.fixedCost)} <span className="unit">ADA</span></span></td>
                 <td className="num col-pledge" data-label="Pledge"><span className="nowrap">{compactAda(p.pledge)} <span className="unit">ADA</span></span></td>
                 <td className="num col-blocks" data-label="Blocks, last epoch">{lastEpochBlocks(p)}</td>
-                <td className="num col-return" data-label={`Return, last ${span} epochs`}>
+                <td className="num col-return" data-label="Annualised return">
                   <span className="returncell">
                     <Sparkline values={p.history.map((h) => h.returnRate)} label={`Return per epoch over ${p.history.length} epochs`} />
-                    <span>{rateText(recentReturn(p, span))}</span>
+                    <span>{ann === null ? '—' : rateText(ann)}</span>
                   </span>
                 </td>
                 <td className="col-status" data-label="Status">
@@ -217,6 +220,7 @@ export function OverviewPage({ session, account, activity, actions }: {
   const { r, hist, last } = f
   const moved = account.advice.action === 'move'
   const empty = account.lovelace === 0n
+  const belowMinStake = account.status === 'open' && account.stakedLovelace < MIN_STAKE_LOVELACE
   const lock = actions.busy ? 'Wait for the pending transaction' : undefined
   const nextPool = group.pools.find((p) => p.id !== pool.id && p.health === 'healthy')
   const lastEpoch = hist[hist.length - 1]
@@ -225,7 +229,13 @@ export function OverviewPage({ session, account, activity, actions }: {
     <>
       <div className="stats">
         <Stat label="In your account"
-          foot={empty ? 'Nothing deposited yet. Minimum deposit is 5 ADA.' : <>Staked with {pool.ticker}. Only your wallet can move it.</>}
+          foot={
+            empty
+              ? 'Nothing deposited yet. Minimum deposit is 5 ADA.'
+              : pool.outsideGroup
+                ? (pool.id ? 'Delegated outside this group. Only your wallet can move it.' : 'Not delegated. Only your wallet can move it.')
+                : <>Staked with {pool.ticker}. Only your wallet can move it.</>
+          }
           action={
             <>
               <Button variant="primary" size="sm" disabled={actions.busy} title={lock} onClick={() => actions.tx('deposit')}>Deposit</Button>
@@ -239,13 +249,17 @@ export function OverviewPage({ session, account, activity, actions }: {
           <Ada lovelace={r} className="ada-lg" />
         </Stat>
         <Stat label="Current pool"
-          foot={<span className="satcell satcell-wide"><Meter value={pool.saturation} /><span>{percent(pool.saturation)}% saturated</span></span>}
+          foot={
+            pool.outsideGroup
+              ? (pool.id ? 'Not in this group' : 'Not delegated')
+              : <span className="satcell satcell-wide"><Meter value={pool.saturation} /><span>{percent(pool.saturation)}% saturated</span></span>
+          }
           action={<span className="stat-more"><span>{nextPool ? <>Next in line <b>{nextPool.ticker}</b></> : 'No other healthy pool'}</span><Link className="cardlink" to="/app/pools" aria-label="All pools in the group"><IconArrow size={14} /></Link></span>}>
           <span className="stat-pool">
             <span className="stat-ticker">{pool.ticker}</span>
             <HealthChip pool={pool} />
           </span>
-          <span className="stat-sub">{pool.name}</span>
+          <span className="stat-sub">{pool.outsideGroup ? <span className="mono">{pool.id || '—'}</span> : pool.name}</span>
         </Stat>
         <Stat label={earnedLabel(last.length)}
           foot={
@@ -268,12 +282,20 @@ export function OverviewPage({ session, account, activity, actions }: {
           <Card title="Your pool" sub={`${group.name} group, epoch ${account.currentEpoch}`} action={<CardLink to="/app/pools">All pools in the group</CardLink>}>
             <div className="poolhead">
               <span className="poolhead-ticker">{pool.ticker}</span>
-              <span className="poolhead-name">{pool.name}</span>
-              {pool.blocksMinted !== undefined && (
+              <span className="poolhead-name">{pool.outsideGroup ? <span className="mono">{pool.id || 'Not delegated'}</span> : pool.name}</span>
+              {!pool.outsideGroup && pool.blocksMinted !== undefined && (
                 <span className="poolhead-minted">{pool.blocksMinted.toLocaleString('en-US')} blocks minted</span>
               )}
             </div>
-            <PoolFacts pool={pool} />
+            {pool.outsideGroup ? (
+              <p className="card-note">
+                {pool.id
+                  ? 'This pool is not in this group. No pool metrics are shown.'
+                  : 'This account is not delegated to a stake pool.'}
+              </p>
+            ) : (
+              <PoolFacts pool={pool} />
+            )}
             <div className="why">
               <h3>{moved ? `Why Vigil would move your stake in epoch ${account.advice.epoch}` : 'Why Vigil keeps your stake here'}</h3>
               <p>
@@ -283,6 +305,11 @@ export function OverviewPage({ session, account, activity, actions }: {
                   : `Checked in epoch ${account.advice.epoch}.`}
               </p>
             </div>
+            {belowMinStake && (
+              <Notice tone="info" title={`Below ${wholeAdaText(MIN_STAKE_LOVELACE)} ADA`}>
+                Below {wholeAdaText(MIN_STAKE_LOVELACE)} ADA Vigil does not move this account. It still earns with its current pool.
+              </Notice>
+            )}
             {account.operatorPaused && (
               <Notice tone="warn" title="Vigil's operator is paused">
                 Your stake will not be moved until it resumes. Your ADA and rewards are unaffected: you can still withdraw, move ADA out or close.
@@ -290,7 +317,7 @@ export function OverviewPage({ session, account, activity, actions }: {
             )}
           </Card>
 
-          <Card title="Recent activity" sub="When Vigil last moved your stake" flush
+          <Card title="Recent activity" sub="Published re-delegation records for this account" flush
             action={activity.length > 0 && <CardLink to="/app/activity">All activity</CardLink>}>
             {activity.length === 0
               ? <p className="empty">Vigil has not moved your stake yet.</p>
@@ -312,7 +339,7 @@ export function OverviewPage({ session, account, activity, actions }: {
           </Card>
 
           <Card title="Account address" sub="Where your ADA is and who controls it" action={<CardLink to="/app/account">Account</CardLink>}>
-            <AddressAnatomy address={account.address} compact />
+            <AddressAnatomy address={account.address} network={session.network} compact />
             <dl className="kv kv-tight">
               <div><dt>Refundable deposit, returned when you close</dt><dd><Ada lovelace={account.depositLovelace} /></dd></div>
               <div><dt>In your wallet ({session.walletName})</dt><dd><Ada lovelace={session.lovelace} /></dd></div>
@@ -345,7 +372,7 @@ export function PoolsPage({ groups, currentId, myGroupId, walletPool }: {
     <>
       <div className="pagehead">
         <p className="pagehead-text">
-          The pools Vigil watches, by group, ranked by eligibility and recent delegator return.
+          The pools Vigil watches, by group, ranked by eligibility and recent annualised delegator return.
           Vigil moves stake when the current pool becomes ineligible, or when another eligible pool beats it by more than 5% relative after a 3-epoch cool-down.
         </p>
         {groups && (
@@ -452,7 +479,7 @@ export function RewardsPage({ account, activity, actions }: { account: Account; 
 export function ActivityPage({ account, activity, network = 'preprod' }: { account: Account; activity: ActivityItem[]; network?: Network }) {
   return (
     <div className="row row-8-4">
-      <Card title="Re-delegations" sub="Every time Vigil moved your stake, and why" flush>
+      <Card title="Re-delegations" sub="Re-delegation records published for your account" flush>
         {activity.length === 0
           ? <p className="empty">Vigil has not moved your stake yet.</p>
           : <ActivityList items={activity} network={network} />}
@@ -460,15 +487,15 @@ export function ActivityPage({ account, activity, network = 'preprod' }: { accou
       <div className="col">
         <Card title="What is listed here">
           <p className="prose">
-            Only the transactions Vigil's operator signed: changes of pool inside the {account.group.name} group. Each one names the pool it left, the pool it chose and the reason.
+            Re-delegation records published on chain under Vigil&apos;s metadata label (84445) that name this account in the {account.group.name} group. Each record names the pool left, the pool chosen and the reason; use the transaction link to check the on-chain re-delegation.
           </p>
           <p className="prose">
-            Your own deposits, withdrawals and moves are signed by your wallet. They are in your wallet's history and on the explorer.
+            Your own deposits, withdrawals and moves are signed by your wallet. They are in your wallet&apos;s history and on the explorer.
           </p>
           <ExtLink href={explorerAddressUrl(account.address, network)}>Account address on the explorer</ExtLink>
         </Card>
         <Card title="After a move">
-          <p className="prose">Rewards follow a pool change after 2 to 3 epochs (10 to 15 days). Until then the earlier pool's rewards keep arriving.</p>
+          <p className="prose">Rewards follow a pool change after 2 to 3 epochs (10 to 15 days). Until then the earlier pool&apos;s rewards keep arriving.</p>
         </Card>
       </div>
     </div>
@@ -479,12 +506,13 @@ export function ActivityPage({ account, activity, network = 'preprod' }: { accou
 
 export function AccountPage({ session, account, actions }: { session: WalletSession; account: Account; actions: Actions }) {
   const empty = account.lovelace === 0n
+  const belowMinStake = account.status === 'open' && account.stakedLovelace < MIN_STAKE_LOVELACE
   const lock = actions.busy ? 'Wait for the pending transaction' : undefined
   return (
     <div className="row row-7-5">
       <div className="col">
         <Card title="Account address" sub="One address, two parts. Deposits go here.">
-          <AddressAnatomy address={account.address} />
+          <AddressAnatomy address={account.address} network={session.network} />
         </Card>
         <Card title="What Vigil can and cannot do">
           <Permissions />
@@ -501,9 +529,20 @@ export function AccountPage({ session, account, actions }: { session: WalletSess
             <div><dt>Refundable deposit</dt><dd><Ada lovelace={account.depositLovelace} /></dd></div>
             <div><dt>In your wallet ({session.walletName})</dt><dd><Ada lovelace={session.lovelace} /></dd></div>
             <div><dt>Pool group</dt><dd>{account.group.name}</dd></div>
-            <div><dt>Current pool</dt><dd><span className="pool-ticker">{account.pool.ticker}</span></dd></div>
+            <div>
+              <dt>Current pool</dt>
+              <dd>
+                <span className="pool-ticker">{account.pool.outsideGroup ? (account.pool.id || 'None') : account.pool.ticker}</span>
+                {account.pool.outsideGroup && account.pool.id && <span className="muted"> (not in this group)</span>}
+              </dd>
+            </div>
             <div><dt>Vigil fee</dt><dd>{account.feeBps / 100}% of withdrawn rewards</dd></div>
           </dl>
+          {belowMinStake && (
+            <Notice tone="info" title={`Below ${wholeAdaText(MIN_STAKE_LOVELACE)} ADA`}>
+              Below {wholeAdaText(MIN_STAKE_LOVELACE)} ADA Vigil does not move this account. It still earns with its current pool.
+            </Notice>
+          )}
           <div className="cardactions">
             <Button variant="primary" disabled={actions.busy} title={lock} onClick={() => actions.tx('deposit')}>Deposit</Button>
             <Button disabled={actions.busy || empty} title={lock} onClick={() => actions.tx('reclaim')}>Move ADA out</Button>
@@ -615,7 +654,7 @@ export function Closed({ session, account, actions }: { session: WalletSession; 
         <Notice tone="warn" title="This ADA earns nothing while it stays here">
           It is yours, and only your wallet can move it. Moving it is one transaction signed by {session.walletName} alone.
         </Notice>
-        <AddressAnatomy address={account.address} closed />
+        <AddressAnatomy address={account.address} network={session.network} closed />
         <div className="closed-actions">
           <Button variant="primary" size="lg" disabled={actions.busy} onClick={() => actions.tx('reclaim')}>Move ADA to your wallet</Button>
           <span className="muted">In your wallet now: <Ada lovelace={session.lovelace} /></span>
@@ -697,6 +736,7 @@ export function NoAccount({ session, delegation, groups, actions }: {
           <p>
             Costs a refundable <strong>{wholeAdaText(DEPOSIT_LOVELACE)} ADA</strong> deposit plus the network fee. Opening moves none of your ADA.
             The fee is {FEE_BPS / 100}% of rewards, taken only when you withdraw them.
+            Vigil&apos;s operator moves accounts with at least {wholeAdaText(MIN_STAKE_LOVELACE)} ADA.
           </p>
           <Button variant="primary" size="lg" disabled={tooPoor || actions.busy} onClick={() => actions.open(group)}>Open account</Button>
         </div>
@@ -759,33 +799,6 @@ export function WrongNetwork({ session, expectedNetwork = 'preprod', onDisconnec
   )
 }
 
-function TableSkeleton() {
-  return (
-    <div className="tableskel" aria-hidden="true">
-      {[0, 1, 2, 3, 4].map((i) => (
-        <div key={i}><Skeleton w={28} /><Skeleton w={140} /><Skeleton w={120} /><Skeleton w={60} /><Skeleton w={80} /><Skeleton w={90} /></div>
-      ))}
-    </div>
-  )
-}
-
-export function Loading() {
-  return (
-    <div aria-busy="true" aria-label="Loading your account">
-      <div className="stats">
-        {[0, 1, 2, 3].map((i) => (
-          <section className="stat" key={i}><Skeleton w={110} h={12} /><Skeleton w={180} h={30} /><Skeleton w={150} h={12} /></section>
-        ))}
-      </div>
-      <div className="row row-7-5">
-        <Card title="Your pool"><Skeleton w="60%" h={22} /><Skeleton h={64} /><Skeleton w="80%" /></Card>
-        <Card title="Your account"><Skeleton h={48} /><Skeleton w="70%" /><Skeleton w="50%" /></Card>
-      </div>
-      <Card title="Pools" flush><TableSkeleton /></Card>
-    </div>
-  )
-}
-
 export function LoadError({ title = 'Vigil could not load your account', message, onRetry }: {
   title?: string; message: string; onRetry: () => void
 }) {
@@ -800,5 +813,3 @@ export function LoadError({ title = 'Vigil could not load your account', message
     </div>
   )
 }
-
-export const aboutAda = formatAbout

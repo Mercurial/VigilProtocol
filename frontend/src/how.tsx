@@ -1,13 +1,20 @@
 import { DEMO_HREF } from './api/mode'
 import { Link } from './router'
 import { Ada, AddressAnatomy, IconArrow, Logo, Permissions } from './ui'
-import { DEPOSIT_LOVELACE, MIN_WITHDRAWAL_FEE, vigilFee } from './lib/fees'
+import {
+  DEPOSIT_LOVELACE,
+  EXAMPLE_FEE_LOVELACE,
+  EXAMPLE_REWARDS_LOVELACE,
+  MIN_WITHDRAWAL_FEE,
+  SMALL_EXAMPLE_FEE_LOVELACE,
+  SMALL_EXAMPLE_REWARDS_LOVELACE,
+} from './lib/constants'
 
 /* An address of the right shape for the picture on this page. It is not a real account. */
 const EXAMPLE_ADDRESS = 'addr_test1yr8p30wgx9mzp9dwpv6wu3q2m43fd4x9cxkksza8c9jhvyzwj9wxc3ah2hkd3y202ac3w5rwz5e3yd5dleafsg0smehwgl9r8f'
 
-const EXAMPLE_REWARDS = 61_730_215n
-const SMALL_REWARDS = 8_000_000n
+const EXAMPLE_REWARDS = EXAMPLE_REWARDS_LOVELACE
+const SMALL_REWARDS = SMALL_EXAMPLE_REWARDS_LOVELACE
 
 const SECTIONS: [string, string][] = [
   ['how', 'How it works'],
@@ -26,8 +33,8 @@ function Launch({ large }: { large?: boolean }) {
 }
 
 export function How() {
-  const fee = vigilFee(EXAMPLE_REWARDS)
-  const smallFee = vigilFee(SMALL_REWARDS)
+  const fee = EXAMPLE_FEE_LOVELACE
+  const smallFee = SMALL_EXAMPLE_FEE_LOVELACE
   return (
     <div className="home">
       <header className="hnav">
