@@ -196,3 +196,21 @@ The shim shows up in `ps` as `bash`, not `yaci-devkit`.
 - **Cause:** the test waits for the Settings proposal's `applyAfter` time before applying it,
   on top of devnet startup.
 - **Fix:** none; expected behaviour.
+
+### 13. Yaci Store stalls on account queries, faucet races, and heavy-load epoch boundaries
+
+- **What happened:** the off-chain lifecycle test occasionally hung until its 660 s timeout
+  without reporting where, failed during wallet funding on back-to-back faucet top-ups, or
+  stalled at an epoch boundary under heavy CPU load.
+- **Cause:** Yaci Store serves `GET /accounts/{stake}` through a node local-state query that
+  now and then hangs or returns HTTP 500 ("Current state [Idle] doesn't support this message")
+  while the very next request succeeds in ~100 ms; MeshJS's `YaciProvider` sets no HTTP
+  timeout, so one hung request stalled the whole test. The devnet faucet also fails if a
+  second top-up is requested before the indexer sees the first, and under heavy CPU load the
+  indexer itself can freeze at an epoch boundary.
+- **Workaround:** kept entirely in `off-chain/src/account.integration.test.ts` (product code
+  unchanged). The test wraps each lifecycle phase in a timed `step` with progress logging and
+  polls with a 15 s per-attempt timeout that retries any error or timeout until the step's
+  deadline, reporting the last value or error on failure. Wallet top-ups run one at a time,
+  waiting until each top-up is indexed before requesting the next, and Settings proposals use
+  a 30 s TTL. Indexer freezes under heavy CPU load remain a Yaci Store limitation.
