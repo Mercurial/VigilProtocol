@@ -330,7 +330,6 @@ async function discoverDevnetPool(provider: YaciProvider): Promise<{
           network: "preview",
           networkId: 0,
           provider: { kind: "yaci", url: indexerUrl, adminUrl },
-          mnemonic: admin.words,
         },
         provider,
       )));

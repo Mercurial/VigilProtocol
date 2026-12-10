@@ -4,6 +4,8 @@ import {
   certificate,
   deserializeAddress,
   guard,
+  type IFetcher,
+  KoiosProvider,
   mConStr0,
   minCoin,
   networkConfig,
@@ -22,6 +24,7 @@ import {
   type TxWallet,
   type UTxO,
   withdrawal,
+  YaciProvider,
 } from "@meshsdk/core";
 import { addressToData, credentialToData } from "@contracts-library/meshjs";
 
@@ -242,6 +245,62 @@ function isNotFoundError(err: unknown): boolean {
 
 function lovelaceOf(utxo: UTxO): bigint {
   return BigInt(utxo.output.amount.find((a) => a.unit === "lovelace")?.quantity ?? "0");
+}
+
+const INACTIVE_ACCOUNT_STATUS: AccountStatus = {
+  active: false,
+  poolId: null,
+  controlledStake: 0n,
+  withdrawableRewards: 0n,
+};
+
+/**
+ * Read current delegation, controlled stake, and withdrawable rewards for any
+ * bech32 stake address across Blockfrost, Koios, and Yaci providers.
+ */
+export async function fetchAccountStatus(
+  provider: IFetcher,
+  rewardAddress: string,
+): Promise<AccountStatus> {
+  // YaciProvider.fetchAccountInfo computes `data.active || data.active_epoch !== null`,
+  // which reports deregistered accounts as active when Yaci omits `active_epoch`.
+  const useRawYaci =
+    provider instanceof YaciProvider || typeof provider.fetchAccountInfo !== "function";
+
+  try {
+    if (useRawYaci) {
+      const data = (await provider.get(`accounts/${rewardAddress}`)) as {
+        active?: boolean;
+        pool_id?: string | null;
+        controlled_amount?: string | number | null;
+        withdrawable_amount?: string | number | null;
+      };
+      const poolId = data.pool_id ? serializePoolId(toPoolKeyHash(data.pool_id)) : null;
+      return {
+        active: typeof data.active === "boolean" ? data.active : poolId !== null,
+        poolId,
+        controlledStake: BigInt(data.controlled_amount ?? 0),
+        withdrawableRewards: BigInt(data.withdrawable_amount ?? 0),
+      };
+    }
+
+    const info = await provider.fetchAccountInfo(rewardAddress);
+    const poolId = info.poolId ? serializePoolId(toPoolKeyHash(info.poolId)) : null;
+    return {
+      active: Boolean(info.active),
+      poolId,
+      controlledStake: BigInt(info.balance ?? 0),
+      withdrawableRewards: BigInt(info.rewards ?? 0),
+    };
+  } catch (err) {
+    // MeshJS 2.0.1's KoiosProvider.fetchAccountInfo dereferences `data[0]` without
+    // checking length when Koios returns `200 []` for an unseen stake address, and
+    // parseHttpError serializes the resulting TypeError to "{}".
+    if (isNotFoundError(err) || (provider instanceof KoiosProvider && err === "{}")) {
+      return { ...INACTIVE_ACCOUNT_STATUS };
+    }
+    throw err;
+  }
 }
 
 /** High-level API for a single Vigil non-custodial staking account. */
@@ -529,30 +588,6 @@ export class Account {
 
   /** Read current delegation, controlled stake, and withdrawable rewards. */
   async status(): Promise<AccountStatus> {
-    try {
-      const data = (await this.provider.get(`accounts/${this.rewardAddress}`)) as {
-        active?: boolean;
-        pool_id?: string | null;
-        controlled_amount?: string | number | null;
-        withdrawable_amount?: string | number | null;
-      };
-      const poolId = data.pool_id ? serializePoolId(toPoolKeyHash(data.pool_id)) : null;
-      return {
-        active: typeof data.active === "boolean" ? data.active : poolId !== null,
-        poolId,
-        controlledStake: BigInt(data.controlled_amount ?? 0),
-        withdrawableRewards: BigInt(data.withdrawable_amount ?? 0),
-      };
-    } catch (err) {
-      if (isNotFoundError(err)) {
-        return {
-          active: false,
-          poolId: null,
-          controlledStake: 0n,
-          withdrawableRewards: 0n,
-        };
-      }
-      throw err;
-    }
+    return fetchAccountStatus(this.provider, this.rewardAddress);
   }
 }

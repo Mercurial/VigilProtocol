@@ -1,0 +1,370 @@
+{
+  "pools": {
+    "pool107k26e3wrqxwghju2py40ngngx2qcu48ppeg7lk0cm35jl2aenx": {
+      "pool_id": "pool107k26e3wrqxwghju2py40ngngx2qcu48ppeg7lk0cm35jl2aenx",
+      "hex": "7facad662e180ce45e5c504957cd1341940c72a708728f7ecfc6e349",
+      "vrf_key": "96c5e6a9fb8315143834eb2e446c06c18d39b61f284c1abf049ae202e19b9992",
+      "blocks_minted": 84383,
+      "blocks_epoch": 76,
+      "live_stake": "7901748483637",
+      "live_size": 0.0048984318276906955,
+      "live_saturation": 0.12271127936617955,
+      "live_delegators": 195,
+      "active_stake": "7865933448520",
+      "active_size": 0.004946843665417645,
+      "declared_pledge": "100000000000",
+      "live_pledge": "314058912887",
+      "margin_cost": 0.1,
+      "fixed_cost": "340000000",
+      "reward_account": "stake_test1up97ct2wt8jqlly2cnkhuwc7tvevmjpp7h6ts3rucpksy8c8cnspn",
+      "owners": [
+        "stake_test1up97ct2wt8jqlly2cnkhuwc7tvevmjpp7h6ts3rucpksy8c8cnspn"
+      ],
+      "registration": [
+        "f6e95aa570d79360581d9632be5d0a60efc18c7e1f202bebaea9cf9adc38640e",
+        "8c89df90290139cbfcc15a448e12bf8bf7a8469dfe4d497418593fa24fa447df",
+        "d45b924526068132f5220c9433e3ba7070a5784bcb49cbf2eb22f44a16c9cc34",
+        "e6127821f82371fcbc9ee54554e97c9352fd3d2e018b62baace567146d8e8efe",
+        "cb2a3dc9b05945684e4336c816a0ce9fe09ac1bfed1a0787fdd01573055b89d6",
+        "94d22cb75cfe3d5bc734b48bc6e479367b2c5f7f0a4495b036de456334590d8d",
+        "f0693ef4147fb23cbc42b836cc74648cac733149d991a926aa7f796ee45895d8",
+        "7ba85129a64a54a9420d82f5e82af6dd8bbcd3c9d8bf2daead914e0b2585fe67",
+        "ee3a009032ba19671d6980fc353bfd4e49d40b1bf275d9658b67430bf0df4a91",
+        "b9966c87a37db47e29527762838a8e6b3569d986b3272f8ac162f1e0b70c1c7d",
+        "e81f310ed9e23585e1148863fcb47f6697d4aaad1b7894f1015ad827a0595558",
+        "394b076716026987c75bb90112e99f677fd75d6a96628a104b4a40c097d9a6d3",
+        "2bb6dacde08dcc4971683b91b4136ef24c3407528583ae0298edc01c959552de"
+      ],
+      "retirement": [],
+      "calidus_key": null
+    },
+    "pool1wn6a6f23ctq06udwhw27ravdpd6zcr7jlut3yez0wzdackz3222": {
+      "pool_id": "pool1wn6a6f23ctq06udwhw27ravdpd6zcr7jlut3yez0wzdackz3222",
+      "hex": "74f5dd2551c2c0fd71aebb95e1f58d0b742c0fd2ff1712644f709bdc",
+      "vrf_key": "7cc0d9a8931e434c5632d5a696a2c50483d7ed86f4f2e97e558f14e863a2ccbf",
+      "blocks_minted": 25300,
+      "blocks_epoch": 27,
+      "live_stake": "2226971543050",
+      "live_size": 0.0013805385363033678,
+      "live_saturation": 0.03458405791144067,
+      "live_delegators": 163,
+      "active_stake": "2181871927627",
+      "active_size": 0.001372167638408512,
+      "declared_pledge": "44400000000",
+      "live_pledge": "291618413466",
+      "margin_cost": 0.22,
+      "fixed_cost": "777000000",
+      "reward_account": "stake_test1uzn083tm8erradk0lwzzkegewdtwj6mukk2ep2r03g9j87g0020y2",
+      "owners": [
+        "stake_test1uzn083tm8erradk0lwzzkegewdtwj6mukk2ep2r03g9j87g0020y2"
+      ],
+      "registration": [
+        "ec46ebbe69288a007df2a9fd1dc173cfe5fd679e00c8ed9f652ac2c190d1ceb5",
+        "0c3f02c9e08ed3687481f71e0581efca147813d5f0a0eb3716b7342e545b3f9e",
+        "ad60a94036d8df76705ce77e2c4ee4f7653f2c450d256a3b66f0b54ee288511c"
+      ],
+      "retirement": [],
+      "calidus_key": null
+    },
+    "pool19h8ak9gu37rgsdvmy5srf2v84km749fwalg4vts050tt6quzd9t": {
+      "pool_id": "pool19h8ak9gu37rgsdvmy5srf2v84km749fwalg4vts050tt6quzd9t",
+      "hex": "2dcfdb151c8f8688359b252034a987adb7ea952eefd1562e0fa3d6bd",
+      "vrf_key": "544a0e0979dbdcbbcfe8c2c93cf7c2007de142f25b4e7dc3afb1560410bee7b0",
+      "blocks_minted": 0,
+      "blocks_epoch": 0,
+      "live_stake": "0",
+      "live_size": 0,
+      "live_saturation": 0,
+      "live_delegators": 0,
+      "active_stake": "0",
+      "active_size": 0,
+      "declared_pledge": "1000000000",
+      "live_pledge": "0",
+      "margin_cost": 0.05,
+      "fixed_cost": "340000000",
+      "reward_account": "stake_test1up4up7mm70akxgfahqt9tgea3398c8r7f0t4lsel79m8sjcs4vmjm",
+      "owners": [
+        "stake_test1up4up7mm70akxgfahqt9tgea3398c8r7f0t4lsel79m8sjcs4vmjm"
+      ],
+      "registration": [
+        "9b8645157a8a4698df057b0fa564f32f2c0cfa3da9d9c86eec1b52721756c17a",
+        "eb4a9fb44924633a784b2864fbeedcba6bd246636747deed24b4f2c436a80277",
+        "e8cdd059049f87cbdd18ddb72ac0d9e4cd14f32ec3bfecd4244bb9899670b411",
+        "0c1c420d3d7fc8a5e94c6cb241f86568a5d62975c793ff2f41e3e1f097b7e17b",
+        "00e21bab86289978b862d6664aabc04bcf03a962bff9fe7df91be0f6b4500ba8",
+        "f131df3994201637f573ded80a24baa22c8d34eddf9585ea5f2635a223b69f44",
+        "7e8d69c04e80c089909e93ef973efec2dee82944ad078a2947fe3f52ea0b7d80",
+        "d352ec3e0d6edeba0bb321871d1c43f114b7ddf6942478f824e9a15d04121a37",
+        "8b242d158622a382a5564be107a1dbcd8933baa3afee307a05b1c05fbc2cc2cb",
+        "56110ef5d1e0ad405b82362d362b727323d2793f2fecf9619bfc34c4047c3d17",
+        "9cb3736c59306edb271211ac804f12abe88daceef990d992520e5c5ec8962cee",
+        "728f643177634c116c0799ca6728e8111c58fee76c0a4c59305749c494ec52be",
+        "6dc9df9f6a243deb1b853c744e22e54f84a97d6bfb6c8181e8b0df1954338da3",
+        "4088dffae344f15dab85ab914b535b9c0d9d3641cb2e4cb014b5545c77c4a188",
+        "841eb85d36d6c02e5171db9efc83e17d5102086559545260297d71f8e3a837e3"
+      ],
+      "retirement": [
+        "c379bc86550515f58afa7f85ec7d022a68b33195bfe95a9d181634f1378c985a",
+        "876639a90e15b84283330d19fff93d03c9214a7337aa997be0d6a13c542cf114",
+        "69bce6228bcc0e60a43437d7839bfd114376bb8f507320d4019b288f0e0df06a",
+        "7c392914dec55e7c780accd3b15ad7390bc4b2b748ad1228778e428e5e71f385",
+        "4a2ac3865d330d8556dc9ae1d7efc51c6411681da672ca424c7e527a2d485d17",
+        "1401a8f9ea4624479f9b751a38f13ecbdd4a7c2d8ae53d40a9802747d325d9d6",
+        "cd7d50881a0a3c319157b9dbceef320e2ce0137af511d95f340bc5538234e3f5",
+        "9cc079b1a4a8c5c2d122b8f6c6bdd03cd081cbd9693eff7849e4d561ec8a93f7",
+        "b718e22eaffefbc26a300f6d9bba3c81dbd072b313b68ef9e58236ae7bd9a97d",
+        "c761472d2c7f1634f75e84678bca85abb00bc0b0b0e15974c3f7f22a69dfbca8",
+        "f992e1a8247351be4e10df14288ba572389a4f8fe46cbe178a870f779ac80f4f",
+        "1ae7a99c7137cf422511aa3453f47d7d08836cac87ecebacf16431933dc7dadb",
+        "0cb0781e3bcdb6552fda58a0d65c01d931402cb5feb479cde9fd4e2b862db756",
+        "60a74399e4b085d8802bf7be051568ebe66b8967fb93a7c3490cbbb7d1251075",
+        "1b9e2a463de87bf8409eb769b2cd74a8803b545be7c2653d6a79a249c1a2f030",
+        "af34e007521ec98a1bb1371812b5e5b60974d6b68883220727d604826b7e3950",
+        "04210e4485846edc83eccf7367a779c95d4561172f0d6971ddcfac42e4534c91"
+      ],
+      "calidus_key": null
+    },
+    "pool1547tew8vmuj0g6vj3k5jfddudextcw6hsk2hwgg6pkhk7lwphe6": {
+      "pool_id": "pool1547tew8vmuj0g6vj3k5jfddudextcw6hsk2hwgg6pkhk7lwphe6",
+      "hex": "a57cbcb8ecdf24f469928da924b5bc6e4cbc3b57859577211a0daf6f",
+      "vrf_key": "868173d343611103acbdb3452b922bbca5e580d08da4e8f7abf3fb0f2284338a",
+      "blocks_minted": 142530,
+      "blocks_epoch": 0,
+      "live_stake": "1030174504730",
+      "live_size": 0.0006386231594810594,
+      "live_saturation": 0.015998235290280095,
+      "live_delegators": 11,
+      "active_stake": "0",
+      "active_size": 0,
+      "declared_pledge": "100000000000000",
+      "live_pledge": "1000000000000",
+      "margin_cost": 1,
+      "fixed_cost": "500000000",
+      "reward_account": "stake_test1uzkdwx64sjkt6xxtzye00y3k2m9wn5zultsguadaf4ggmssadyunp",
+      "owners": [
+        "stake_test1uztg6yppa0t30rslkrneva5c9qju40rhndjnuy356kxw83s6n95nu"
+      ],
+      "registration": [
+        "a3d6f2627a56fe7921eeda546abfe164321881d41549b7f2fbf09ea0b718d758"
+      ],
+      "retirement": [
+        "5eaf1d1d538a15e192f82e5f5c4f3effafc59980f9b1f37e3e1b6f1fd84a8a61"
+      ],
+      "calidus_key": null
+    }
+  },
+  "metadata": {
+    "pool107k26e3wrqxwghju2py40ngngx2qcu48ppeg7lk0cm35jl2aenx": {
+      "pool_id": "pool107k26e3wrqxwghju2py40ngngx2qcu48ppeg7lk0cm35jl2aenx",
+      "hex": "7facad662e180ce45e5c504957cd1341940c72a708728f7ecfc6e349",
+      "url": "https://apexpool.info/preprod/poolmetadata.json",
+      "hash": "a207f23a6255eeb0b508945e5170b169eb5c3220109d7fa17a7d88d462c8a199",
+      "ticker": "APEX",
+      "name": "Apex Cardano Pool",
+      "description": "APEX Stake Pool: Low fees - 340 Fixed Cost and 10% Margin (variable fee). SPO with 24 years of IT experience, supporting the Cardano community and the decentralization of Cardano. Delegate to APEX Stake Pool!",
+      "homepage": "https://apexpool.info/"
+    },
+    "pool1wn6a6f23ctq06udwhw27ravdpd6zcr7jlut3yez0wzdackz3222": {
+      "pool_id": "pool1wn6a6f23ctq06udwhw27ravdpd6zcr7jlut3yez0wzdackz3222",
+      "hex": "74f5dd2551c2c0fd71aebb95e1f58d0b742c0fd2ff1712644f709bdc",
+      "url": "https://angelstakepool.net/preprod/angel.json",
+      "hash": "bf44709dd714742688eeff2b6ca5573fe312a2e5f49d564c4c2311923c63952c",
+      "ticker": "ANGEL",
+      "name": "ANGEL stake pool",
+      "description": "ANGEL pool at pre-production",
+      "homepage": "https://www.angelstakepool.net"
+    },
+    "pool19h8ak9gu37rgsdvmy5srf2v84km749fwalg4vts050tt6quzd9t": {
+      "pool_id": "pool19h8ak9gu37rgsdvmy5srf2v84km749fwalg4vts050tt6quzd9t",
+      "hex": "2dcfdb151c8f8688359b252034a987adb7ea952eefd1562e0fa3d6bd",
+      "url": "https://example.com/pool-metadata.json",
+      "hash": "9ac2217288d1ae0b4e15c41b58d3e05a13206fd9ab81cb15943e4174bf30c90b",
+      "error": {
+        "code": "HTTP_RESPONSE_ERROR",
+        "message": "Error Offchain Pool: HTTP Response error from https://example.com/pool-metadata.json resulted in HTTP status code : 404 \"Not Found\""
+      },
+      "ticker": null,
+      "name": null,
+      "description": null,
+      "homepage": null
+    },
+    "pool1547tew8vmuj0g6vj3k5jfddudextcw6hsk2hwgg6pkhk7lwphe6": {}
+  },
+  "history": {
+    "pool107k26e3wrqxwghju2py40ngngx2qcu48ppeg7lk0cm35jl2aenx": [
+      {
+        "epoch": 329,
+        "blocks": 120,
+        "active_stake": "7865933448520",
+        "active_size": 0.004950073272481616,
+        "delegators_count": 194,
+        "rewards": "6489460049",
+        "fees": "954946004"
+      },
+      {
+        "epoch": 328,
+        "blocks": 112,
+        "active_stake": "8005356985552",
+        "active_size": 0.005042514732182602,
+        "delegators_count": 195,
+        "rewards": "6061351986",
+        "fees": "912135198"
+      },
+      {
+        "epoch": 327,
+        "blocks": 111,
+        "active_stake": "7999609883969",
+        "active_size": 0.005043336262700569,
+        "delegators_count": 195,
+        "rewards": "6001078679",
+        "fees": "906107867"
+      },
+      {
+        "epoch": 326,
+        "blocks": 108,
+        "active_stake": "7961046007290",
+        "active_size": 0.005026751558132701,
+        "delegators_count": 191,
+        "rewards": "5833534952",
+        "fees": "889353495"
+      },
+      {
+        "epoch": 325,
+        "blocks": 104,
+        "active_stake": "7945648052307",
+        "active_size": 0.005018570098705695,
+        "delegators_count": 189,
+        "rewards": "5621728958",
+        "fees": "868172895"
+      },
+      {
+        "epoch": 324,
+        "blocks": 115,
+        "active_stake": "7939617600140",
+        "active_size": 0.005020040196009335,
+        "delegators_count": 189,
+        "rewards": "6213877396",
+        "fees": "927387739"
+      }
+    ],
+    "pool1wn6a6f23ctq06udwhw27ravdpd6zcr7jlut3yez0wzdackz3222": [
+      {
+        "epoch": 329,
+        "blocks": 19,
+        "active_stake": "2181871927627",
+        "active_size": 0.001373063474743292,
+        "delegators_count": 152,
+        "rewards": "1027232907",
+        "fees": "832051239"
+      },
+      {
+        "epoch": 328,
+        "blocks": 20,
+        "active_stake": "2180543587761",
+        "active_size": 0.0013735081627584624,
+        "delegators_count": 152,
+        "rewards": "1082105025",
+        "fees": "844123105"
+      },
+      {
+        "epoch": 327,
+        "blocks": 37,
+        "active_stake": "2179242557593",
+        "active_size": 0.0013738986244759357,
+        "delegators_count": 153,
+        "rewards": "1999843406",
+        "fees": "1046025549"
+      },
+      {
+        "epoch": 326,
+        "blocks": 28,
+        "active_stake": "2148272735832",
+        "active_size": 0.0013564591025160412,
+        "delegators_count": 150,
+        "rewards": "1512007557",
+        "fees": "938701662"
+      },
+      {
+        "epoch": 325,
+        "blocks": 25,
+        "active_stake": "2136673128634",
+        "active_size": 0.0013495493134706776,
+        "delegators_count": 148,
+        "rewards": "1351028224",
+        "fees": "903286209"
+      },
+      {
+        "epoch": 324,
+        "blocks": 22,
+        "active_stake": "2137360192192",
+        "active_size": 0.0013514043897989347,
+        "delegators_count": 147,
+        "rewards": "1188434751",
+        "fees": "867515645"
+      }
+    ],
+    "pool19h8ak9gu37rgsdvmy5srf2v84km749fwalg4vts050tt6quzd9t": [],
+    "pool1547tew8vmuj0g6vj3k5jfddudextcw6hsk2hwgg6pkhk7lwphe6": [
+      {
+        "epoch": 105,
+        "blocks": 93,
+        "active_stake": "1050112771182",
+        "active_size": 0.0039758669144510485,
+        "delegators_count": 11,
+        "rewards": "0",
+        "fees": "0"
+      },
+      {
+        "epoch": 104,
+        "blocks": 87,
+        "active_stake": "1040113172777",
+        "active_size": 0.003984308754182011,
+        "delegators_count": 9,
+        "rewards": "0",
+        "fees": "0"
+      },
+      {
+        "epoch": 103,
+        "blocks": 93,
+        "active_stake": "1040112172777",
+        "active_size": 0.004017569212082954,
+        "delegators_count": 9,
+        "rewards": "0",
+        "fees": "0"
+      },
+      {
+        "epoch": 102,
+        "blocks": 86,
+        "active_stake": "1040112172777",
+        "active_size": 0.004116241285857806,
+        "delegators_count": 9,
+        "rewards": "0",
+        "fees": "0"
+      },
+      {
+        "epoch": 101,
+        "blocks": 109,
+        "active_stake": "1040110843778",
+        "active_size": 0.004163366765969166,
+        "delegators_count": 9,
+        "rewards": "0",
+        "fees": "0"
+      },
+      {
+        "epoch": 100,
+        "blocks": 92,
+        "active_stake": "1040110843778",
+        "active_size": 0.004102798406775127,
+        "delegators_count": 9,
+        "rewards": "0",
+        "fees": "0"
+      }
+    ]
+  },
+  "retiring": [
+    {
+      "pool_id": "pool19h8ak9gu37rgsdvmy5srf2v84km749fwalg4vts050tt6quzd9t",
+      "epoch": 331
+    }
+  ]
+}

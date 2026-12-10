@@ -113,12 +113,14 @@ just -f devnet/Justfile dev
 2. Copy `off-chain/.env.example` to `off-chain/.env.local` and set:
 
 - `MNEMONIC` — space-separated seed words for a throwaway wallet (`settings-init`
-  and `open` fund it from the devnet faucet automatically).
+  and `open` fund it from the devnet faucet automatically; not needed for
+  read-only commands `provider-check` and `pools`).
 - `VIGIL_TREASURY` — bech32 treasury address for reward withdrawal fees
   (required by `open` unless `--treasury <addr>` is passed).
-- `DEMETER_API_KEY` — only needed when `INDEXER_URL` is blank in `.env` and you
-  target a public network via `CARDANO_NETWORK` (`preview`, `preprod`, or
-  `mainnet`).
+- A public chain provider when `INDEXER_URL` is blank in `.env` (target network
+  set by `CARDANO_NETWORK`: `preview`, `preprod`, or `mainnet`), chosen in order:
+  `BLOCKFROST_PROJECT_ID`, `BLOCKFROST_URL`, `KOIOS_URL` / `KOIOS_TOKEN` (token
+  optional, URL defaults to public Koios for the network), or `DEMETER_API_KEY`.
 
 3. Run `just build` once, then the CLI recipes from the repository root in
    lifecycle order. On a devnet, `<pool>` is its only stake pool: the

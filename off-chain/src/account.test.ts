@@ -9,10 +9,12 @@ import {
   DEFAULT_FEE_BPS,
   deriveAccount,
   feeOutputLovelace,
+  fetchAccountStatus,
   getBundledAccountValidator,
   hasBundledBlueprint,
 } from "./account.js";
 import type { VigilProvider } from "./settings.js";
+import { KoiosProvider } from "@meshsdk/core";
 
 const bundled = hasBundledBlueprint();
 
@@ -142,5 +144,48 @@ describe("Account.status error handling", () => {
       status: 500,
     });
     await expect(mockAccount(serverError).status()).rejects.toBe(serverError);
+  });
+
+  it("uses fetchAccountInfo on non-Yaci providers and handles 404 and Koios empty-array errors", async () => {
+    const stakeAddr = "stake_test17qfrg4ncjz4ummcjx3t83y9tehh3ydzk0zg2hn00zg69v7qhsla6c";
+    const poolHex = "aa".repeat(28);
+
+    const registeredProvider = {
+      fetchAccountInfo: async () => ({
+        active: true,
+        poolId: poolHex,
+        balance: "5000000",
+        rewards: "123456",
+        withdrawals: "0",
+      }),
+    } as unknown as VigilProvider;
+    const status = await fetchAccountStatus(registeredProvider, stakeAddr);
+    expect(status.active).toBe(true);
+    expect(status.poolId?.startsWith("pool1")).toBe(true);
+    expect(status.controlledStake).toBe(5_000_000n);
+    expect(status.withdrawableRewards).toBe(123_456n);
+
+    const notFoundProvider = {
+      fetchAccountInfo: async () => {
+        throw JSON.stringify({ status: 404, data: { message: "Not Found" } });
+      },
+    } as unknown as VigilProvider;
+    await expect(fetchAccountStatus(notFoundProvider, stakeAddr)).resolves.toEqual({
+      active: false,
+      poolId: null,
+      controlledStake: 0n,
+      withdrawableRewards: 0n,
+    });
+
+    const koiosEmpty = Object.create(KoiosProvider.prototype) as KoiosProvider;
+    koiosEmpty.fetchAccountInfo = async () => {
+      throw "{}";
+    };
+    await expect(fetchAccountStatus(koiosEmpty, stakeAddr)).resolves.toEqual({
+      active: false,
+      poolId: null,
+      controlledStake: 0n,
+      withdrawableRewards: 0n,
+    });
   });
 });
