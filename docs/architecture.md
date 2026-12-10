@@ -60,7 +60,7 @@ stateDiagram-v2
     Open --> Open : deposit, rebalance, withdraw, partial reclaim
     Open --> Paused : admin settings-set --paused true
     Paused --> Open : admin settings-set --paused false
-    Paused --> Paused : owner deposit, delegate, withdraw, partial reclaim
+    Paused --> Paused : owner deposit, withdraw, partial reclaim
     Open --> Closed : owner close (withdraw remaining, refund 2 ADA)
     Paused --> Closed : owner close (never blocked by pause)
     Closed --> Reclaimed : owner reclaim (all base-address ADA)
@@ -113,7 +113,7 @@ sequenceDiagram
     participant Account as account validator
 
     Operator->>OffChain: rebalance(pool)
-    OffChain->>Settings: findSettingsUtxo(settings_policy, settings_token_name)
+    OffChain->>Settings: findSettingsUtxo(provider, settingsRef)
     Settings-->>OffChain: Settings UTxO (reference input)
     OffChain->>Operator: sign tx (DelegateBlockProduction + Settings ref input)
     Operator->>Ledger: submit rebalance tx
@@ -128,10 +128,11 @@ sequenceDiagram
 
 ### Reward withdrawal with fee output
 
-`withdraw` runs under owner authorisation and never reads Settings. For any
-positive reward withdrawal, the script computes the clamped, rounded-up fee and
-requires an output to `treasury` carrying at least `fee` lovelace and
-`InlineDatum(reward_account)`; a zero withdrawal requires no fee output.
+`withdraw` runs under owner authorisation and never reads Settings. The script
+computes the clamped, rounded-up fee; whenever the fee is positive, it requires
+an output to `treasury` carrying at least `fee` lovelace and
+`InlineDatum(reward_account)`. A zero withdrawal, or a rate of 0, requires no
+fee output.
 
 ```mermaid
 sequenceDiagram
@@ -171,7 +172,7 @@ flowchart LR
         Stake["Stake part: Script(account_hash)"]
     end
 
-    Spend["Spending ADA (deposit, reclaim)"]
+    Spend["Receiving and spending ADA (deposit, reclaim)"]
     Staking["Certificates and reward withdrawals"]
 
     Payment -->|"checked by ledger, script never runs"| Spend

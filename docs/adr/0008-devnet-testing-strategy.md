@@ -22,7 +22,7 @@ runs against an ephemeral local Yaci DevKit devnet configured with 60-second
 epochs (`--epoch-length 60`). It exercises Settings launch, account open,
 deposit, operator rebalance, unauthorized operator rejections, pause and
 unpause, real reward accrual (~4 epochs), reward withdrawal with fee, close
-with 2 ADA deposit refund, and partial and full deposit reclaim in about 4.5
+with 2 ADA deposit refund, and partial and full deposit reclaim in about five
 minutes. Preprod is reserved for deployment and for testing everything except
 real reward payouts (a zero withdrawal works there via `withdraw --allow-zero`).
 
@@ -32,7 +32,7 @@ real reward payouts (a zero withdrawal works there via `withdraw --allow-zero`).
   Blockfrost-compatible indexer, including real reward distribution, in minutes
   instead of weeks.
 - **Costs:** Requires Yaci DevKit (and a local Docker shim on Linux arm64; see
-  `docs/FRICTION.md` entries 3–5), takes about 4.5 minutes per full run, and
+  `docs/FRICTION.md` entries 3–5), takes about five minutes per full run, and
   must cope with Yaci Store query stalls and sequential faucet top-ups (entry
   13).
 - **Rules out:** Verifying real staking reward payouts automatically on preprod

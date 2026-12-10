@@ -27,16 +27,19 @@ through `@contracts-library/meshjs` (`off-chain/src/settings.ts`).
 ## Consequences
 
 - **Buys:** Reuses an existing shared Settings validator and off-chain builders,
-  gives account owners on-chain visibility and reaction time before updates
-  apply, and lets all accounts read one reference UTxO without spending it.
+  makes every change visible on chain as a proposal before it applies, and lets
+  all accounts read one reference UTxO without spending it. The notice owners
+  get is the `applyDelay` chosen at launch (0 unless `settings-init --delay` is
+  given) plus what is left of the proposal's validity window, which the
+  proposer chooses (60 s in Vigil's builder).
 - **Costs:** Depends on pre-release, unaudited ContractsLibrary packages, wraps
   `Config` in single-field `VigilSettings` to satisfy `settings_typed`'s
   `Constr(0, [_])` predicate, and ties off-chain Settings transactions to MeshJS.
   Because `settings_typed` is precompiled inside `@contracts-library/meshjs`, it
   is not part of `blueprint/plutus.json`.
-- **Rules out:** Instant, unannounced Settings changes (even with `applyDelay`
-  set to `0`, `apply` waits for the proposal's validity window to close) and
-  per-user custom pool whitelists on-chain.
+- **Rules out:** Per-user custom pool whitelists on-chain. It does not rule
+  out short notice: with `applyDelay` at `0` a change can apply seconds after
+  it is proposed, and closing Settings needs no proposal and no delay.
 
 ## Alternatives considered
 

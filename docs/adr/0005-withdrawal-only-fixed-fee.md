@@ -22,7 +22,7 @@ Delegation changes carry no fee. The `account` validator
 `off-chain/src/account.ts`), clamped on-chain to `[0, 1_000]` bps (10% maximum),
 and rounded up (`(amount * rate + 9_999) / 10_000`). A zero withdrawal owes `0`
 and requires no fee output. There is no dust waiver: any positive withdrawal
-owes at least 1 lovelace, and off-chain `feeOutputLovelace` raises positive fees
+at a non-zero rate owes at least 1 lovelace, and off-chain `feeOutputLovelace` raises positive fees
 below the ledger minimum output to that minimum.
 
 ## Consequences

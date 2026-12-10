@@ -37,11 +37,14 @@ Today that single key cannot:
 - **Buys:** Simple, fast operational setup while the protocol is brought up,
   with strict on-chain bounds on what the admin key can affect.
 - **Costs:** Single point of failure for Settings updates today; a compromised
-  admin key could schedule a hostile operator and pool group after the delay or
-  close Settings, forcing owners to notice and exit. Because `proposeAuth` and
-  `applyAuth` are fixed parameters of ContractsLibrary's `settings_typed`
-  validator, moving from a key to a multisig or DAO requires deploying a new
-  Settings instance (unless a script credential is used from launch).
+  admin key could install a hostile operator and pool group after the
+  configured delay (0 by default), or close Settings, which stops the operator
+  and leaves owners in control. Because `proposeAuth` and `applyAuth` are fixed
+  parameters of ContractsLibrary's `settings_typed` validator, and every
+  account is parameterised by the Settings instance it reads, moving from a key
+  to a multisig or DAO means deploying a new Settings instance and every owner
+  opening a new account at a new address (unless a script credential is used
+  from launch).
 - **Rules out:** Decentralised Settings governance in the current version.
 
 ## Alternatives considered

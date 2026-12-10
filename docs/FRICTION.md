@@ -215,3 +215,5 @@ The shim shows up in `ps` as `bash`, not `yaci-devkit`.
   deadline, reporting the last value or error on failure. Wallet top-ups run one at a time,
   waiting until each top-up is indexed before requesting the next, and Settings proposals use
   a 30 s TTL. Indexer freezes under heavy CPU load remain a Yaci Store limitation.
+- **Update:** the CLI's `waitForTx` and `waitUntil` in `off-chain/src/node.ts` now also give each
+  attempt its own timeout and retry, so a stalled request no longer hangs a command.
