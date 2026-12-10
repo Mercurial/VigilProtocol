@@ -68,6 +68,8 @@ Not yet:
 - `blueprint/` — Generated CIP-57 Plutus blueprint (`plutus.json`, gitignored).
 - `spec/` — Protocol specification ([spec/vigil.md](spec/vigil.md)).
 - `docs/` — Build and environment notes ([docs/FRICTION.md](docs/FRICTION.md)).
+  - [docs/architecture.md](docs/architecture.md) — Component, lifecycle, sequence, and address diagrams.
+  - [docs/adr/](docs/adr/) — Architecture decision records.
 
 ## Requirements and quick start
 
