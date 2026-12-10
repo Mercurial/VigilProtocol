@@ -1,5 +1,5 @@
 # On-chain component (Aiken + contracts-library, beta)
-# Part of cardano-devx-defi
+# Part of Vigil
 #
 # The Settings validator that Vigil accounts read is not built here: it ships
 # precompiled in @contracts-library/meshjs. Deploy and update it from the

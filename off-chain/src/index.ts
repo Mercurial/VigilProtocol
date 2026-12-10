@@ -1,10 +1,10 @@
 // Library entry point. Re-exports the framework-agnostic core so the package
 // can be imported from a backend or a frontend:
 //
-//   import { Account, ProtocolSettings, decideRebalance } from "cardano-devx-defi-off-chain";
+//   import { Account, ProtocolSettings, decideRebalance } from "vigil-off-chain";
 //
 // Node-only helpers (env loading, wallet setup, deployment persistence) live
-// behind the "cardano-devx-defi-off-chain/node" subpath so they never reach a
+// behind the "vigil-off-chain/node" subpath so they never reach a
 // browser bundle.
 export * from "./account.js";
 export * from "./optimizer.js";

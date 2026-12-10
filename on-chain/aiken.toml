@@ -1,13 +1,13 @@
-name = "cardano-devx-defi/on-chain"
+name = "vigil/on-chain"
 version = "0.0.0"
 compiler = "v1.1.24"
 plutus = "v3"
 license = "LicenseRef-All-Rights-Reserved"
-description = "On-chain validators for cardano-devx-defi"
+description = "On-chain validators for Vigil"
 
 [repository]
-user = "cardano-devx-defi"
-project = "on-chain"
+user = "Mercurial"
+project = "VigilProtocol"
 platform = "github"
 
 [[dependencies]]

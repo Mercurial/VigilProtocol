@@ -1,5 +1,5 @@
 # Devnet component (Yaci DevKit) — local devnet + integration smoke test
-# Part of cardano-devx-defi
+# Part of Vigil
 #
 # This component lives at devnet/, so the project root is one level up (../).
 #
