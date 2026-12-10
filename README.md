@@ -50,14 +50,17 @@ just test-off-chain
 
 ## contracts-library (beta)
 
-The gift card is gated by a **Settings** instance from IOG's [contracts-library](https://github.com/input-output-hk/contracts-library): while its `pause_protocol` flag is `true`, no gift card can be redeemed. The Settings validator ships precompiled in `@contracts-library/meshjs`, so it isn't in `blueprint/plutus.json`. Drive it from the off-chain component, launching Settings before creating any gift card:
+Vigil accounts read a **Settings** instance from IOG's [contracts-library](https://github.com/input-output-hk/contracts-library) for the operator credential, pause flag, and curated pool groups. The Settings validator ships precompiled in `@contracts-library/meshjs`, so it isn't in `blueprint/plutus.json`. Drive Settings and Vigil accounts from the off-chain component:
 
 ```bash
-just -f off-chain/Justfile settings-init          # launch Settings (unpaused); saves settings.json
-just -f off-chain/Justfile create <name> <lovelace>
-just -f off-chain/Justfile pause                  # redeeming now fails
-just -f off-chain/Justfile unpause
-just -f off-chain/Justfile redeem <create-tx-hash>
+just -f off-chain/Justfile settings-init          # launch Settings; saves settings.json
+just -f off-chain/Justfile settings-set --group core=<pool>
+just -f off-chain/Justfile open core <pool> <treasury>
+just -f off-chain/Justfile deposit <lovelace>
+just -f off-chain/Justfile rebalance <pool>
+just -f off-chain/Justfile withdraw
+just -f off-chain/Justfile close
+just -f off-chain/Justfile status
 ```
 
 The library is pre-release and not audited: its behavior and script hashes may change between v0.x versions.

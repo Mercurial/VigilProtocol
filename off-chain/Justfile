@@ -1,21 +1,10 @@
-# Off-chain component (MeshJS + contracts-library, beta) — GiftCard gated by
-# the Settings protocol's pause flag
+# Off-chain component (MeshJS + contracts-library, beta) — Vigil staking accounts
 # Part of cardano-devx-defi
 #
 # @meshsdk/core is pinned exactly in package.json, within the Mesh 2 peer
-# range of @contracts-library/meshjs, whose Settings parts src/settings.ts
-# builds with a Mesh TxBuilder. Since 1.9.2, MeshWallet caches the wallet's
-# UTxOs for 10 s; a submit clears that cache as long as the wallet and the
-# contracts share one provider object (see src/node.ts). Otherwise a
-# transaction built right after another one spends UTxOs that one already
-# spent ("Unknown transaction input"). Re-run the devnet integration test
-# before bumping either package.
+# range of @contracts-library/meshjs. MeshWallet and TxBuilder share one
+# provider instance (see src/node.ts) so submits invalidate cached UTxOs.
 
-# Install dependencies only when needed — node_modules is missing, or
-# package.json changed since the last install. Keeps repeat runs fast and quiet
-# (no npm output at all when deps are already up to date).
-#`--no-fund --no-audit --loglevel=error` trims npm's noise when it does run.
-# Delete node_modules (or `just clean`) to force a fresh install.
 _install:
     @if [ ! -d node_modules ] || [ package.json -nt node_modules ]; then npm install --no-fund --no-audit --loglevel=error; fi
 
@@ -26,35 +15,43 @@ build: _install
 test: _install
     @npm run --silent test
 
-# Status: the loaded blueprint, env readiness and the current Settings value.
+# Status: the loaded blueprint, Settings config, and configured account.
 dev: _install
     npm run start
 
-# Launch the Settings instance (pause_protocol = false), owned by your wallet's
-# key, and save it to settings.json. Gift cards are bound to it. <delay> is the
-# minimum ms between proposing a change and applying it.
-settings-init delay="0": _install
-    npx tsx src/cli.ts settings-init {{delay}}
+status: _install
+    npx tsx src/cli.ts status
 
-# Pause the protocol: propose pause_protocol = true, then apply it.
-pause: _install
-    npx tsx src/cli.ts pause
+# Launch Vigil Settings (saves settings.json). Accepts optional flags:
+# --delay <ms> --operator <pkh> --paused true|false --groups <json> --group <id=p1,p2>
+settings-init *args="": _install
+    npx tsx src/cli.ts settings-init {{args}}
 
-# Unpause the protocol: propose pause_protocol = false, then apply it.
-unpause: _install
-    npx tsx src/cli.ts unpause
+# Update Vigil Settings (propose + apply). Accepts:
+# --operator <pkh> --paused true|false --groups <json> --group <id=p1,p2>
+settings-set *args="": _install
+    npx tsx src/cli.ts settings-set {{args}}
 
-# Create a gift card: mint a token and lock <lovelace> at the script address.
-# Submits to the local devnet if one is running (INDEXER_URL in ../.env), else
-# to Demeter (needs DEMETER_API_KEY). Needs MNEMONIC either way — see
-# .env.example.
-create token lovelace: _install
-    npx tsx src/cli.ts create {{token}} {{lovelace}}
+# Open a Vigil account: register stake credential, delegate to <pool>, and
+# delegate vote to always-abstain (saves account.json).
+open group pool treasury="" fee_bps="500": _install
+    npx tsx src/cli.ts open "{{group}}" "{{pool}}" "{{treasury}}" "{{fee_bps}}"
 
-# Redeem the gift card produced by the create transaction <txhash>. Fails while
-# the protocol is paused.
-redeem txhash: _install
-    npx tsx src/cli.ts redeem {{txhash}}
+# Deposit <lovelace> from the owner's wallet to the account's base address.
+deposit lovelace: _install
+    npx tsx src/cli.ts deposit {{lovelace}}
+
+# Operator rebalance: re-delegate an account to <pool> within its group.
+rebalance pool *args="": _install
+    npx tsx src/cli.ts rebalance {{pool}} {{args}}
+
+# Owner withdraws all staking rewards and pays the tagged treasury fee output.
+withdraw: _install
+    npx tsx src/cli.ts withdraw
+
+# Owner withdraws any remaining rewards and deregisters the stake credential.
+close: _install
+    npx tsx src/cli.ts close
 
 clean:
     @rm -rf node_modules dist

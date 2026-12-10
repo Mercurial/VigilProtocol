@@ -1,0 +1,438 @@
+import {
+  applyParamsToScript,
+  type BuiltTx,
+  certificate,
+  deserializeAddress,
+  guard,
+  mConStr0,
+  minCoin,
+  networkConfig,
+  type NetworkInput,
+  output,
+  pubKeyAddress,
+  referenceInput,
+  resolveScriptHash,
+  serializeAddressObj,
+  serializePoolId,
+  serializeRewardAddress,
+  stringToHex,
+  TxBuilder,
+  type TxPart,
+  type TxWallet,
+  withdrawal,
+} from "@meshsdk/core";
+import { addressToData, credentialToData } from "@contracts-library/meshjs";
+
+import { bundledBlueprint } from "./blueprint.generated.js";
+import {
+  findSettingsUtxo,
+  settingsAddressFor,
+  type SettingsRef,
+  toPoolKeyHash,
+  type VigilProvider,
+} from "./settings.js";
+
+// Framework-agnostic bindings for the Vigil `account` staking validator.
+// No Node-only imports; safe for both backend and browser bundles.
+
+export const LANGUAGE_VERSION = "V3" as const;
+
+/** Maximum protocol reward fee rate in basis points (10%), matching `account.ak`. */
+export const MAX_FEE_BPS = 1_000;
+
+/** Default protocol reward fee rate in basis points (5%). */
+export const DEFAULT_FEE_BPS = 500;
+
+const BPS_DENOMINATOR = 10_000n;
+const HEX_28_BYTES = /^[0-9a-fA-F]{56}$/;
+const UNIT_REDEEMER = { data: mConStr0([]) };
+
+/** Minimal CIP-57 blueprint shape read by this library. */
+export type Blueprint = {
+  validators: { title: string; compiledCode: string; [key: string]: unknown }[];
+  [key: string]: unknown;
+};
+
+/** The blueprint inlined at build time, or null if on-chain has not been built. */
+export { bundledBlueprint };
+
+export function hasBundledBlueprint(): boolean {
+  return bundledBlueprint !== null;
+}
+
+/** Find a validator's compiled CBOR by `<validator>.<purpose>` suffix. */
+export function findValidator(blueprint: Blueprint, suffix: string): string {
+  const validator = blueprint.validators.find(
+    (v) => v.title === suffix || v.title.endsWith(`.${suffix}`),
+  );
+  if (!validator) {
+    const known = blueprint.validators.map((v) => v.title).join(", ");
+    throw new Error(`Validator "${suffix}" not found in blueprint. Available: ${known}`);
+  }
+  return validator.compiledCode;
+}
+
+/** Pull the compiled `account` validator out of a blueprint. */
+export function getAccountValidator(blueprint: Blueprint): string {
+  return findValidator(blueprint, "account.publish");
+}
+
+/** Return the bundled `account` validator CBOR, or throw if none was bundled. */
+export function getBundledAccountValidator(): string {
+  if (bundledBlueprint === null) {
+    throw new Error(
+      "No blueprint was bundled into this build. Build the on-chain component " +
+        "(its `just build` writes ../blueprint/plutus.json), then run the " +
+        "off-chain `just build`.",
+    );
+  }
+  return getAccountValidator(bundledBlueprint);
+}
+
+/**
+ * Reward withdrawal fee in lovelace, matching `calculate_fee` in `account.ak`:
+ * `fee_bps` clamped to `[0, 1_000]`, rounded up (`ceil(amount * rate / 10_000)`).
+ */
+export function calculateFee(amount: bigint, feeBps: number): bigint {
+  if (amount <= 0n) return 0n;
+  const rate = BigInt(Math.max(0, Math.min(MAX_FEE_BPS, Math.trunc(feeBps))));
+  if (rate === 0n) return 0n;
+  return (amount * rate + BPS_DENOMINATOR - 1n) / BPS_DENOMINATOR;
+}
+
+/**
+ * Exact lovelace to send to the treasury for a withdrawal: 0 when no fee is
+ * owed, otherwise `max(fee, minUtxoLovelace)` so the output satisfies the
+ * ledger minimum UTxO rule.
+ */
+export function feeOutputLovelace(
+  amount: bigint,
+  feeBps: number,
+  minUtxoLovelace: bigint,
+): bigint {
+  const fee = calculateFee(amount, feeBps);
+  if (fee === 0n) return 0n;
+  return fee > minUtxoLovelace ? fee : minUtxoLovelace;
+}
+
+/** Parameters identifying a single Vigil account (matching `account.ak`). */
+export type AccountParams = {
+  /** Owner payment verification key hash (56 hex chars). */
+  ownerKeyHash: string;
+  /** Settings NFT policy id (56 hex chars). */
+  settingsPolicy: string;
+  /** Settings NFT token name in hex (e.g. `SETTINGS_TOKEN_NAME`). */
+  settingsTokenName: string;
+  /** Curated pool group id (UTF-8 string, e.g. "core"). */
+  group: string;
+  /** Reward fee in basis points (clamped on-chain to 0..1000). */
+  feeBps: number;
+  /** Exact bech32 treasury address receiving withdrawal fees. */
+  treasury: string;
+};
+
+/** Purely derived script and addresses for an account. */
+export type DerivedAccount = {
+  scriptCode: string;
+  script: { code: string; version: typeof LANGUAGE_VERSION };
+  scriptHash: string;
+  rewardAddress: string;
+  baseAddress: string;
+};
+
+/** Live on-chain staking status of a Vigil account. */
+export type AccountStatus = {
+  active: boolean;
+  poolId: string | null;
+  controlledStake: bigint;
+  withdrawableRewards: bigint;
+};
+
+function assertHash28(value: string, label: string): string {
+  const norm = value.trim().toLowerCase();
+  if (!HEX_28_BYTES.test(norm)) {
+    throw new Error(`Invalid ${label}: expected 56 hex chars, got "${value}"`);
+  }
+  return norm;
+}
+
+/**
+ * Derive the parameterised `account` script, its hash, its reward address, and
+ * the owner's base address (owner payment key + script stake credential).
+ * Pure: requires no wallet or network access.
+ */
+export function deriveAccount(
+  params: AccountParams,
+  networkId: 0 | 1 = 0,
+  compiledCode?: string,
+): DerivedAccount {
+  const ownerKeyHash = assertHash28(params.ownerKeyHash, "ownerKeyHash");
+  const settingsPolicy = assertHash28(params.settingsPolicy, "settingsPolicy");
+  if (!Number.isSafeInteger(params.feeBps)) {
+    throw new Error(`Invalid feeBps: expected safe integer, got ${params.feeBps}`);
+  }
+
+  const baseCode = compiledCode ?? getBundledAccountValidator();
+  const scriptCode = applyParamsToScript(
+    baseCode,
+    [
+      credentialToData({ kind: "key", hash: ownerKeyHash }),
+      settingsPolicy,
+      params.settingsTokenName.toLowerCase(),
+      stringToHex(params.group),
+      params.feeBps,
+      addressToData(params.treasury),
+    ],
+    "Mesh",
+  );
+  const scriptHash = resolveScriptHash(scriptCode, LANGUAGE_VERSION);
+  return {
+    scriptCode,
+    script: { code: scriptCode, version: LANGUAGE_VERSION },
+    scriptHash,
+    rewardAddress: serializeRewardAddress(scriptHash, true, networkId),
+    baseAddress: serializeAddressObj(pubKeyAddress(ownerKeyHash, scriptHash, true), networkId),
+  };
+}
+
+export type AccountInput = {
+  params: AccountParams;
+  provider: VigilProvider;
+  network: NetworkInput;
+  /** Default wallet for building transactions; individual methods may override it. */
+  wallet?: TxWallet;
+  /** Optional override for the compiled `account` validator CBOR hex. */
+  compiledCode?: string;
+};
+
+function isNotFoundError(err: unknown): boolean {
+  if (typeof err === "string") {
+    try {
+      const parsed = JSON.parse(err) as { status?: number; status_code?: number };
+      if (parsed.status === 404 || parsed.status_code === 404) return true;
+    } catch {
+      // fall through
+    }
+    return err.includes("404");
+  }
+  if (err && typeof err === "object") {
+    const obj = err as { status?: number; status_code?: number; message?: string };
+    if (obj.status === 404 || obj.status_code === 404) return true;
+    if (typeof obj.message === "string" && obj.message.includes("404")) return true;
+  }
+  return false;
+}
+
+/** High-level API for a single Vigil non-custodial staking account. */
+export class Account {
+  readonly params: AccountParams;
+  readonly networkId: 0 | 1;
+  readonly derived: DerivedAccount;
+  readonly script: { code: string; version: typeof LANGUAGE_VERSION };
+  readonly scriptHash: string;
+  readonly rewardAddress: string;
+  readonly baseAddress: string;
+  readonly settingsRef: SettingsRef;
+
+  private readonly provider: VigilProvider;
+  private readonly defaultWallet?: TxWallet;
+  private readonly builder: TxBuilder;
+
+  constructor(input: AccountInput) {
+    this.params = input.params;
+    this.provider = input.provider;
+    this.defaultWallet = input.wallet;
+    this.networkId = networkConfig(input.network).networkId === 1 ? 1 : 0;
+    this.builder = new TxBuilder({ network: input.network, provider: input.provider });
+    this.derived = deriveAccount(input.params, this.networkId, input.compiledCode);
+    this.script = this.derived.script;
+    this.scriptHash = this.derived.scriptHash;
+    this.rewardAddress = this.derived.rewardAddress;
+    this.baseAddress = this.derived.baseAddress;
+    this.settingsRef = {
+      policyId: assertHash28(input.params.settingsPolicy, "settingsPolicy"),
+      tokenName: input.params.settingsTokenName.toLowerCase(),
+      address: settingsAddressFor(input.params.settingsPolicy, this.networkId),
+    };
+  }
+
+  private resolveWallet(wallet?: TxWallet): TxWallet {
+    const w = wallet ?? this.defaultWallet;
+    if (!w) throw new Error("No wallet provided to build this transaction");
+    return w;
+  }
+
+  private async payerKeyHash(payer: TxWallet): Promise<string> {
+    const { changeAddress } = await this.builder.readPayer(payer);
+    const { pubKeyHash } = deserializeAddress(changeAddress);
+    if (!pubKeyHash) throw new Error("Payer change address has no payment key hash");
+    return pubKeyHash;
+  }
+
+  private witness() {
+    return { plutus: this.script, redeemer: UNIT_REDEEMER };
+  }
+
+  private async buildFeeOutput(fee: bigint): Promise<TxPart> {
+    const datum = {
+      type: "inline" as const,
+      data: credentialToData({ kind: "script", hash: this.scriptHash }),
+    };
+    const draft = output({
+      address: this.params.treasury,
+      value: { lovelace: fee },
+      datum,
+      label: "treasuryFee",
+    });
+    const { params } = await this.builder.chain();
+    const minLovelace = minCoin(draft, params);
+    const lovelace = fee > minLovelace ? fee : minLovelace;
+    return lovelace === fee
+      ? draft
+      : output({
+          address: this.params.treasury,
+          value: { lovelace },
+          datum,
+          label: "treasuryFee",
+        });
+  }
+
+  /**
+   * Open the account in one owner-signed transaction: register the stake
+   * credential, delegate stake to `poolId`, and delegate vote to always-abstain.
+   */
+  async open(poolId: string, wallet?: TxWallet): Promise<BuiltTx> {
+    const payer = this.resolveWallet(wallet);
+    const payerPkh = await this.payerKeyHash(payer);
+    const pool = toPoolKeyHash(poolId);
+    return this.builder.build(
+      [
+        certificate.stakeRegistration({ stake: this.rewardAddress, witness: this.witness() }),
+        certificate.stakeDelegation({ stake: this.rewardAddress, pool, witness: this.witness() }),
+        certificate.voteDelegation({
+          stake: this.rewardAddress,
+          drep: "alwaysAbstain",
+          witness: this.witness(),
+        }),
+        guard.pubKey({ keyHash: payerPkh }),
+      ],
+      { payer },
+    );
+  }
+
+  /** Send `lovelace` from the owner's wallet to the account's base address. */
+  async deposit(lovelace: bigint, wallet?: TxWallet): Promise<BuiltTx> {
+    if (lovelace <= 0n) throw new Error("Deposit amount must be positive");
+    const payer = this.resolveWallet(wallet);
+    return this.builder.build(
+      [output({ address: this.baseAddress, value: { lovelace }, label: "deposit" })],
+      { payer },
+    );
+  }
+
+  /**
+   * Operator transaction: re-delegate the account to `poolId` with the live
+   * Settings UTxO as a reference input, signed only by the operator.
+   */
+  async rebalance(poolId: string, operatorWallet?: TxWallet): Promise<BuiltTx> {
+    const payer = this.resolveWallet(operatorWallet);
+    const payerPkh = await this.payerKeyHash(payer);
+    const settingsUtxo = await findSettingsUtxo(this.provider, this.settingsRef);
+    if (settingsUtxo === undefined) {
+      throw new Error(
+        `Settings UTxO not found at ${this.settingsRef.address}. ` +
+          "Launch it first (`just settings-init`).",
+      );
+    }
+    const pool = toPoolKeyHash(poolId);
+    return this.builder.build(
+      [
+        certificate.stakeDelegation({ stake: this.rewardAddress, pool, witness: this.witness() }),
+        referenceInput({ utxo: settingsUtxo, label: "settings" }),
+        guard.pubKey({ keyHash: payerPkh }),
+      ],
+      { payer },
+    );
+  }
+
+  /**
+   * Owner transaction: withdraw all staking rewards and pay the tagged
+   * treasury fee output when `fee > 0`. Zero balance needs no fee output.
+   */
+  async withdraw(wallet?: TxWallet): Promise<BuiltTx> {
+    const payer = this.resolveWallet(wallet);
+    const payerPkh = await this.payerKeyHash(payer);
+    const { withdrawableRewards } = await this.status();
+    const fee = calculateFee(withdrawableRewards, this.params.feeBps);
+
+    const parts: TxPart[] = [
+      withdrawal.plutus({
+        script: this.script,
+        redeemer: UNIT_REDEEMER,
+        rewardAddress: this.rewardAddress,
+        amount: withdrawableRewards,
+      }),
+      guard.pubKey({ keyHash: payerPkh }),
+    ];
+    if (fee > 0n) parts.push(await this.buildFeeOutput(fee));
+    return this.builder.build(parts, { payer });
+  }
+
+  /**
+   * Owner transaction: withdraw any remaining rewards (paying the fee output
+   * if required) and deregister the stake credential, refunding the deposit.
+   */
+  async close(wallet?: TxWallet): Promise<BuiltTx> {
+    const payer = this.resolveWallet(wallet);
+    const payerPkh = await this.payerKeyHash(payer);
+    const { withdrawableRewards } = await this.status();
+
+    const parts: TxPart[] = [];
+    if (withdrawableRewards > 0n) {
+      parts.push(
+        withdrawal.plutus({
+          script: this.script,
+          redeemer: UNIT_REDEEMER,
+          rewardAddress: this.rewardAddress,
+          amount: withdrawableRewards,
+        }),
+      );
+      const fee = calculateFee(withdrawableRewards, this.params.feeBps);
+      if (fee > 0n) parts.push(await this.buildFeeOutput(fee));
+    }
+    parts.push(
+      certificate.stakeDeregistration({ stake: this.rewardAddress, witness: this.witness() }),
+      guard.pubKey({ keyHash: payerPkh }),
+    );
+    return this.builder.build(parts, { payer });
+  }
+
+  /** Read current delegation, controlled stake, and withdrawable rewards. */
+  async status(): Promise<AccountStatus> {
+    try {
+      const data = (await this.provider.get(`accounts/${this.rewardAddress}`)) as {
+        active?: boolean;
+        pool_id?: string | null;
+        controlled_amount?: string | number | null;
+        withdrawable_amount?: string | number | null;
+      };
+      const poolId = data.pool_id ? serializePoolId(toPoolKeyHash(data.pool_id)) : null;
+      return {
+        active: typeof data.active === "boolean" ? data.active : poolId !== null,
+        poolId,
+        controlledStake: BigInt(data.controlled_amount ?? 0),
+        withdrawableRewards: BigInt(data.withdrawable_amount ?? 0),
+      };
+    } catch (err) {
+      if (isNotFoundError(err)) {
+        return {
+          active: false,
+          poolId: null,
+          controlledStake: 0n,
+          withdrawableRewards: 0n,
+        };
+      }
+      throw err;
+    }
+  }
+}

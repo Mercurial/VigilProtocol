@@ -1,44 +1,150 @@
-import { getBundledValidators, hasBundledBlueprint } from "./contract.js";
+import { deserializeAddress } from "@meshsdk/core";
+
 import {
-  createGiftCardContractFromEnv,
+  Account,
+  type AccountParams,
+  DEFAULT_FEE_BPS,
+  getBundledAccountValidator,
+  hasBundledBlueprint,
+} from "./account.js";
+import {
+  ACCOUNT_FILE,
+  createSettingsFromEnv,
   createWalletFromEnv,
   DEPLOYMENT_FILE,
-  type GiftCardEnv,
+  loadAccountParams,
   loadDeployment,
   loadEnv,
   resolveNetwork,
+  saveAccountParams,
   saveDeployment,
+  signAndSubmit,
   topupOnDevnet,
+  type VigilEnv,
   waitForTx,
   waitUntil,
 } from "./node.js";
-import { launchSettings } from "./settings.js";
+import {
+  configsEqual,
+  launchSettings,
+  settingsRefFor,
+  toPoolKeyHash,
+  type VigilConfig,
+} from "./settings.js";
 
-// Runnable entry point for `just dev` / `npm start` and the Settings and gift
-// card commands. It submits real transactions when the blueprint is bundled and
-// the required environment variables are present, and degrades to guidance
-// otherwise. The blueprint is bundled from ../blueprint/plutus.json before this
-// runs (the npm "pre" hooks call scripts/bundle-blueprint.mjs).
-//
-//   npm start                                 # status: blueprint + env + settings
-//   npx tsx src/cli.ts settings-init [delayMs] # launch the Settings instance
-//   npx tsx src/cli.ts pause | unpause         # propose + apply the pause flag
-//   npx tsx src/cli.ts create <name> <lovelace>
-//   npx tsx src/cli.ts redeem <createTxHash>
+// CLI entry point for Vigil off-chain commands:
+//   status
+//   settings-init [--delay <ms>] [--operator <pkh>] [--paused true|false] [--groups <json>] [--group <id=p1,p2>]
+//   settings-set  [--operator <pkh>] [--paused true|false] [--groups <json>] [--group <id=p1,p2>]
+//   open <group> <pool> [treasury] [feeBps]
+//   deposit <lovelace>
+//   rebalance <pool> [--owner <pkh>] [--group <id>] [--treasury <addr>] [--fee-bps <n>]
+//   withdraw
+//   close
+
+type ParsedFlags = {
+  positionals: string[];
+  values: Map<string, string[]>;
+};
+
+function parseArgs(args: string[]): ParsedFlags {
+  const positionals: string[] = [];
+  const values = new Map<string, string[]>();
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg.startsWith("--")) {
+      const eq = arg.indexOf("=");
+      const key = eq >= 0 ? arg.slice(2, eq) : arg.slice(2);
+      const val = eq >= 0 ? arg.slice(eq + 1) : args[++i];
+      if (val === undefined) throw new Error(`Missing value for --${key}`);
+      const list = values.get(key) ?? [];
+      list.push(val);
+      values.set(key, list);
+    } else {
+      positionals.push(arg);
+    }
+  }
+  return { positionals, values };
+}
+
+function lastFlag(flags: ParsedFlags, name: string): string | undefined {
+  const list = flags.values.get(name);
+  return list?.[list.length - 1];
+}
+
+function parseBool(raw: string, flag: string): boolean {
+  if (raw === "true") return true;
+  if (raw === "false") return false;
+  throw new Error(`--${flag} expects "true" or "false", got "${raw}"`);
+}
+
+function parseGroupsPatch(flags: ParsedFlags, base: Record<string, string[]>): Record<string, string[]> {
+  let groups: Record<string, string[]> = { ...base };
+  const jsonRaw = lastFlag(flags, "groups");
+  if (jsonRaw !== undefined) {
+    const parsed = JSON.parse(jsonRaw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error('--groups must be a JSON object, e.g. \'{"core":["pool1..."]}\'');
+    }
+    groups = {};
+    for (const [id, pools] of Object.entries(parsed)) {
+      if (!Array.isArray(pools) || !pools.every((p) => typeof p === "string")) {
+        throw new Error(`--groups entry "${id}" must be an array of pool ids`);
+      }
+      groups[id] = pools.map(toPoolKeyHash);
+    }
+  }
+  for (const spec of flags.values.get("group") ?? []) {
+    const eq = spec.indexOf("=");
+    if (eq <= 0) throw new Error(`--group expects <id>=<pool1,pool2>, got "${spec}"`);
+    const id = spec.slice(0, eq);
+    const rhs = spec.slice(eq + 1).trim();
+    groups[id] = rhs === "" ? [] : rhs.split(",").map((p) => toPoolKeyHash(p));
+  }
+  return groups;
+}
+
+function requireEnv(): VigilEnv {
+  if (!hasBundledBlueprint()) {
+    throw new Error(
+      "No blueprint bundled. Build on-chain first: just -f ../on-chain/Justfile build",
+    );
+  }
+  const env = loadEnv();
+  if (!env.ok) {
+    throw new Error(`Missing required configuration: ${env.missing.join(", ")}. See .env.example.`);
+  }
+  return env.env;
+}
+
+function requireDeployment() {
+  const deployment = loadDeployment();
+  if (deployment === null) {
+    throw new Error(
+      `No Settings instance (${DEPLOYMENT_FILE} missing). Launch one first: just settings-init`,
+    );
+  }
+  return deployment;
+}
+
+function requireAccountParams(): AccountParams {
+  const params = loadAccountParams();
+  if (params === null) {
+    throw new Error(`No account configured (${ACCOUNT_FILE} missing). Open one first: just open ...`);
+  }
+  return params;
+}
 
 async function printStatus(): Promise<void> {
   if (!hasBundledBlueprint()) {
     console.log("No blueprint bundled.");
-    console.log(
-      "Build the on-chain component first:  just -f ../on-chain/Justfile build",
-    );
+    console.log("Build the on-chain component first:  just -f ../on-chain/Justfile build");
     return;
   }
 
-  const { giftCard, redeem } = getBundledValidators();
+  const validator = getBundledAccountValidator();
   console.log("Bundled on-chain blueprint:");
-  console.log(`  gift_card (mint):  ${giftCard.length} hex chars`);
-  console.log(`  redeem    (spend): ${redeem.length} hex chars`);
+  console.log(`  account: ${validator.length} hex chars`);
   console.log("");
 
   const env = loadEnv();
@@ -51,194 +157,293 @@ async function printStatus(): Promise<void> {
   const deployment = loadDeployment();
   if (deployment === null) {
     console.log("Environment ready. No Settings instance yet; launch one with:");
-    console.log("  npx tsx src/cli.ts settings-init");
+    console.log("  just settings-init");
     return;
   }
-  const { settings } = await createGiftCardContractFromEnv({ env: env.env, deployment });
+
+  const { settings, provider, network, wallet } = await createSettingsFromEnv({
+    env: env.env,
+    deployment,
+  });
   try {
     const state = await settings.read();
-    console.log(`Settings: pause_protocol = ${state.paused}`);
+    console.log("Settings:");
+    console.log(`  policy:   ${settings.ref.policyId}`);
+    console.log(`  operator: ${state.config.operator.kind}:${state.config.operator.hash}`);
+    console.log(`  paused:   ${state.config.paused}`);
+    console.log(`  groups:   ${JSON.stringify(state.config.groups)}`);
     if (state.pending) {
       const at = new Date(state.pending.applyAfter).toISOString();
-      console.log(`  pending: pause_protocol = ${state.pending.paused} (apply after ${at})`);
+      console.log(`  pending:  apply after ${at}`);
     }
   } catch (err) {
     console.log(err instanceof Error ? err.message : String(err));
   }
+
+  const accountParams = loadAccountParams();
+  if (accountParams !== null) {
+    const account = new Account({ params: accountParams, provider, network, wallet });
+    const st = await account.status();
+    console.log("");
+    console.log("Account:");
+    console.log(`  group:    ${accountParams.group} (fee ${accountParams.feeBps} bps)`);
+    console.log(`  base:     ${account.baseAddress}`);
+    console.log(`  reward:   ${account.rewardAddress}`);
+    console.log(`  active:   ${st.active}`);
+    console.log(`  pool:     ${st.poolId ?? "(none)"}`);
+    console.log(`  stake:    ${st.controlledStake} lovelace`);
+    console.log(`  rewards:  ${st.withdrawableRewards} lovelace`);
+  }
 }
 
-function requireEnv(): GiftCardEnv {
-  if (!hasBundledBlueprint()) {
-    throw new Error(
-      "No blueprint bundled. Build on-chain first: " +
-        "just -f ../on-chain/Justfile build",
-    );
+async function settingsInit(args: string[]): Promise<void> {
+  const flags = parseArgs(args);
+  const delayRaw = lastFlag(flags, "delay") ?? flags.positionals[0] ?? "0";
+  const applyDelay = Number(delayRaw);
+  if (!Number.isSafeInteger(applyDelay) || applyDelay < 0) {
+    throw new Error("usage: settings-init [--delay <ms>] [--operator <pkh>] [--paused true|false] [--groups <json>]");
   }
-  const env = loadEnv();
-  if (!env.ok) {
-    throw new Error(
-      `Missing required configuration: ${env.missing.join(", ")}. ` +
-        "See .env.example.",
-    );
-  }
-  return env.env;
-}
 
-async function connect() {
-  const env = requireEnv();
-  const deployment = loadDeployment();
-  if (deployment === null) {
-    throw new Error(
-      `No Settings instance (${DEPLOYMENT_FILE} missing). Launch one first: ` +
-        "npx tsx src/cli.ts settings-init",
-    );
-  }
-  return createGiftCardContractFromEnv({ env, deployment });
-}
-
-async function settingsInit(applyDelay: number): Promise<void> {
   const env = requireEnv();
   const { wallet, provider } = await createWalletFromEnv(env);
-
-  // On a local devnet, top the wallet up from the faucet so a fresh wallet has
-  // funds + collateral. Amount is in ADA. No-op (and not needed) on Blockfrost.
   const address = await wallet.getChangeAddress();
   if (await topupOnDevnet(provider, address, "10000")) {
     console.log(`Funded ${address.slice(0, 20)}… from the devnet faucet.`);
   }
+
+  const operatorRaw = lastFlag(flags, "operator");
+  const pausedRaw = lastFlag(flags, "paused");
+  const groups = parseGroupsPatch(flags, {});
+  const config: Partial<VigilConfig> = {
+    ...(operatorRaw ? { operator: { kind: "key", hash: operatorRaw } } : {}),
+    ...(pausedRaw ? { paused: parseBool(pausedRaw, "paused") } : {}),
+    groups,
+  };
 
   const { built, deployment } = await launchSettings({
     provider,
     wallet,
     network: await resolveNetwork(env, provider),
     applyDelay,
+    config,
   });
-  await built.sign();
-  await built.submit();
-  const { txHash } = built;
+  const txHash = await signAndSubmit(built);
   await waitForTx(provider, txHash, address);
   saveDeployment(deployment);
 
-  console.log("Settings launched with pause_protocol = false.");
+  console.log("Vigil Settings launched.");
   console.log(`  tx: ${txHash}`);
-  console.log(`  saved to ${DEPLOYMENT_FILE}; gift cards are bound to it.`);
+  console.log(`  saved to ${DEPLOYMENT_FILE}`);
 }
 
-async function setPaused(paused: boolean): Promise<void> {
-  const { settings, provider, wallet } = await connect();
+async function settingsSet(args: string[]): Promise<void> {
+  const flags = parseArgs(args);
+  const env = requireEnv();
+  const deployment = requireDeployment();
+  const { settings, provider, wallet } = await createSettingsFromEnv({ env, deployment });
   const address = await wallet.getChangeAddress();
 
-  // The settings validator rejects a proposal that doesn't change the value.
   const state = await settings.read();
-  if (state.paused === paused && state.pending === null) {
-    console.log(`Already pause_protocol = ${paused}; nothing to do.`);
+  const operatorRaw = lastFlag(flags, "operator");
+  const pausedRaw = lastFlag(flags, "paused");
+  const nextConfig: VigilConfig = {
+    operator: operatorRaw ? { kind: "key", hash: operatorRaw } : state.config.operator,
+    paused: pausedRaw !== undefined ? parseBool(pausedRaw, "paused") : state.config.paused,
+    groups: parseGroupsPatch(flags, state.config.groups),
+  };
+
+  if (configsEqual(state.config, nextConfig) && state.pending === null) {
+    console.log("Settings already match target config; nothing to do.");
     return;
   }
 
   let applyAfter: number;
-  if (state.pending?.paused === paused) {
+  if (state.pending && configsEqual(state.pending.config, nextConfig)) {
     applyAfter = state.pending.applyAfter;
-    console.log(`pause_protocol = ${paused} is already proposed; applying it.`);
+    console.log("Matching config is already proposed; applying it.");
   } else {
-    const proposal = await settings.proposePaused(paused);
-    await proposal.built.sign();
-    await proposal.built.submit();
-    const proposeTx = proposal.built.txHash;
-    console.log(`Proposed pause_protocol = ${paused}.`);
-    console.log(`  tx: ${proposeTx}`);
+    const proposal = await settings.propose(nextConfig);
+    const proposeTx = await signAndSubmit(proposal.built);
+    console.log(`Proposed settings update: ${proposeTx}`);
     await waitForTx(provider, proposeTx, address);
     applyAfter = proposal.applyAfter;
   }
 
-  console.log(`Waiting until ${new Date(applyAfter).toISOString()} to apply it…`);
+  console.log(`Waiting until ${new Date(applyAfter).toISOString()} to apply…`);
   await waitUntil(provider, applyAfter);
 
-  const apply = await settings.apply();
-  await apply.sign();
-  await apply.submit();
-  const applyTx = apply.txHash;
+  const applyTx = await signAndSubmit(await settings.apply());
   await waitForTx(provider, applyTx, address);
-  console.log(`Applied: pause_protocol = ${paused}.`);
-  console.log(`  tx: ${applyTx}`);
+  console.log(`Applied settings update: ${applyTx}`);
 }
 
-async function create(tokenName: string, lovelace: string): Promise<void> {
-  const { contract, wallet, provider } = await connect();
+async function openAccount(args: string[]): Promise<void> {
+  const [group, pool, treasuryArg, feeArg] = args;
+  if (!group || !pool) {
+    throw new Error("usage: open <group> <pool> [treasury] [feeBps]");
+  }
+  const feeBps = feeArg ? Number(feeArg) : DEFAULT_FEE_BPS;
+  if (!Number.isSafeInteger(feeBps) || feeBps < 0) {
+    throw new Error(`Invalid feeBps: ${feeArg}`);
+  }
 
+  const env = requireEnv();
+  const deployment = requireDeployment();
+  const { wallet, provider } = await createWalletFromEnv(env);
+  const network = await resolveNetwork(env, provider);
   const address = await wallet.getChangeAddress();
-  const topped = await topupOnDevnet(provider, address, "10000"); // 10,000 ADA
-  if (topped) console.log(`Funded ${address.slice(0, 20)}… from the devnet faucet.`);
+  if (await topupOnDevnet(provider, address, "10000")) {
+    console.log(`Funded ${address.slice(0, 20)}… from the devnet faucet.`);
+  }
 
-  const built = await contract.createGiftCard(tokenName, { lovelace: BigInt(lovelace) });
-  await built.sign(); // the wallet signs
-  await built.submit();
-  const { txHash } = built;
+  const { pubKeyHash } = deserializeAddress(address);
+  if (!pubKeyHash) throw new Error("Wallet change address has no payment key hash");
+  const settingsRef = settingsRefFor(deployment, env.networkId);
+  const treasury = treasuryArg || process.env.VIGIL_TREASURY || address;
+
+  const params: AccountParams = {
+    ownerKeyHash: pubKeyHash,
+    settingsPolicy: settingsRef.policyId,
+    settingsTokenName: settingsRef.tokenName,
+    group,
+    feeBps,
+    treasury,
+  };
+  const account = new Account({ params, provider, network, wallet });
+  const txHash = await signAndSubmit(await account.open(pool));
   await waitForTx(provider, txHash, address);
+  saveAccountParams(params);
 
-  console.log(`Gift card "${tokenName}" created.`);
-  console.log(`  tx: ${txHash}`);
-  console.log("Redeem it with:");
-  console.log(`  npx tsx src/cli.ts redeem ${txHash}`);
+  console.log("Account opened.");
+  console.log(`  tx:     ${txHash}`);
+  console.log(`  script: ${account.scriptHash}`);
+  console.log(`  base:   ${account.baseAddress}`);
+  console.log(`  reward: ${account.rewardAddress}`);
+  console.log(`  saved to ${ACCOUNT_FILE}`);
 }
 
-async function redeem(createTxHash: string): Promise<void> {
-  const { contract, provider, wallet } = await connect();
+async function deposit(lovelaceRaw: string): Promise<void> {
+  const env = requireEnv();
+  const params = requireAccountParams();
+  const { wallet, provider } = await createWalletFromEnv(env);
+  const network = await resolveNetwork(env, provider);
+  const address = await wallet.getChangeAddress();
+  const account = new Account({ params, provider, network, wallet });
 
-  const giftCardUtxo = await contract.getGiftCardUtxo(createTxHash);
-  if (giftCardUtxo === undefined) {
+  const txHash = await signAndSubmit(await account.deposit(BigInt(lovelaceRaw)));
+  await waitForTx(provider, txHash, address);
+  console.log(`Deposited ${lovelaceRaw} lovelace to ${account.baseAddress}.`);
+  console.log(`  tx: ${txHash}`);
+}
+
+async function rebalance(args: string[]): Promise<void> {
+  const flags = parseArgs(args);
+  const pool = flags.positionals[0];
+  if (!pool) {
     throw new Error(
-      `No gift-card UTxO (output with an inline datum) found in tx ${createTxHash}.`,
+      "usage: rebalance <pool> [--owner <pkh>] [--group <id>] [--treasury <addr>] [--fee-bps <n>]",
+    );
+  }
+  const env = requireEnv();
+  const deployment = requireDeployment();
+  const saved = loadAccountParams();
+  const settingsRef = settingsRefFor(deployment, env.networkId);
+
+  const ownerKeyHash = lastFlag(flags, "owner") ?? saved?.ownerKeyHash;
+  const group = lastFlag(flags, "group") ?? saved?.group;
+  const treasury = lastFlag(flags, "treasury") ?? saved?.treasury;
+  const feeBpsRaw = lastFlag(flags, "fee-bps");
+  const feeBps = feeBpsRaw !== undefined ? Number(feeBpsRaw) : (saved?.feeBps ?? DEFAULT_FEE_BPS);
+  if (!ownerKeyHash || !group || !treasury) {
+    throw new Error(
+      `Account parameters missing (${ACCOUNT_FILE} not found); pass --owner, --group, and --treasury.`,
     );
   }
 
-  const built = await contract.redeemGiftCard(giftCardUtxo);
-  await built.sign();
-  await built.submit();
-  const { txHash } = built;
-  await waitForTx(provider, txHash, await wallet.getChangeAddress());
+  const { wallet, provider } = await createWalletFromEnv(env);
+  const network = await resolveNetwork(env, provider);
+  const address = await wallet.getChangeAddress();
+  const account = new Account({
+    params: {
+      ownerKeyHash,
+      settingsPolicy: settingsRef.policyId,
+      settingsTokenName: settingsRef.tokenName,
+      group,
+      feeBps,
+      treasury,
+    },
+    provider,
+    network,
+    wallet,
+  });
 
-  console.log("Gift card redeemed; assets released to your wallet.");
+  const txHash = await signAndSubmit(await account.rebalance(pool));
+  await waitForTx(provider, txHash, address);
+  console.log(`Rebalanced account ${account.rewardAddress} to ${pool}.`);
+  console.log(`  tx: ${txHash}`);
+}
+
+async function withdraw(): Promise<void> {
+  const env = requireEnv();
+  const params = requireAccountParams();
+  const { wallet, provider } = await createWalletFromEnv(env);
+  const network = await resolveNetwork(env, provider);
+  const address = await wallet.getChangeAddress();
+  const account = new Account({ params, provider, network, wallet });
+
+  const txHash = await signAndSubmit(await account.withdraw());
+  await waitForTx(provider, txHash, address);
+  console.log(`Withdrew rewards for ${account.rewardAddress}.`);
+  console.log(`  tx: ${txHash}`);
+}
+
+async function closeAccount(): Promise<void> {
+  const env = requireEnv();
+  const params = requireAccountParams();
+  const { wallet, provider } = await createWalletFromEnv(env);
+  const network = await resolveNetwork(env, provider);
+  const address = await wallet.getChangeAddress();
+  const account = new Account({ params, provider, network, wallet });
+
+  const txHash = await signAndSubmit(await account.close());
+  await waitForTx(provider, txHash, address);
+  console.log(`Closed account ${account.rewardAddress}.`);
   console.log(`  tx: ${txHash}`);
 }
 
 async function main(): Promise<void> {
   const [command, ...args] = process.argv.slice(2);
-
   switch (command) {
     case undefined:
     case "status":
       await printStatus();
       break;
-    case "settings-init": {
-      const delay = Number(args[0] ?? "0");
-      if (!Number.isSafeInteger(delay) || delay < 0) {
-        throw new Error("usage: settings-init [applyDelayMs]");
-      }
-      await settingsInit(delay);
+    case "settings-init":
+      await settingsInit(args);
       break;
-    }
-    case "pause":
-      await setPaused(true);
+    case "settings-set":
+      await settingsSet(args);
       break;
-    case "unpause":
-      await setPaused(false);
+    case "open":
+      await openAccount(args);
       break;
-    case "create":
-      if (args.length < 2) {
-        throw new Error("usage: create <tokenName> <lovelace>");
-      }
-      await create(args[0]!, args[1]!);
+    case "deposit":
+      if (args.length < 1) throw new Error("usage: deposit <lovelace>");
+      await deposit(args[0]!);
       break;
-    case "redeem":
-      if (args.length < 1) {
-        throw new Error("usage: redeem <createTxHash>");
-      }
-      await redeem(args[0]!);
+    case "rebalance":
+      await rebalance(args);
+      break;
+    case "withdraw":
+      await withdraw();
+      break;
+    case "close":
+      await closeAccount();
       break;
     default:
       throw new Error(
         `Unknown command "${command}". ` +
-          "Use: status | settings-init | pause | unpause | create | redeem",
+          "Use: settings-init | settings-set | open | deposit | rebalance | withdraw | close | status",
       );
   }
 }
