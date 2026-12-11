@@ -800,7 +800,7 @@ export function NoAccount({ session, delegation, delegationError, groups, action
   const needsChoice = canChoose && !group
   const expanded = canChoose && (pickerOpen || needsChoice)
   const choices = automatic ? [automatic, ...groups.filter((g) => g !== automatic)] : groups
-  const pool = delegation?.pool
+  const pool = delegation?.pool ?? null
   const delegatedPool = pool?.outsideGroup && !pool.id ? null : pool
   const tooPoor = session.lovelace < MIN_WALLET_TO_OPEN
   const start = group && startPool(group)

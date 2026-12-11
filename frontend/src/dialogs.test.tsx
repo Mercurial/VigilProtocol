@@ -762,10 +762,11 @@ describe('TxDialog and AppShell DOM wiring (happy-dom)', () => {
     expect(getAccount).toHaveBeenCalledTimes(2)
   })
 
-  it('refuses to open Deposit from Open Confirmed when account is still null (kills B4)', async () => {
+  it('holds the confirmed deposit handoff until the newly opened account is visible', async () => {
     const openHash = '11'.repeat(32)
+    let account: Account | null = null
     mockApi.impl.current = makeFakeApi({
-      getAccount: vi.fn(async () => null),
+      getAccount: vi.fn(async () => account),
       open: vi.fn(async () => ({ txHash: openHash })),
       awaitConfirmation: vi.fn(async () => {}),
     })
@@ -799,17 +800,38 @@ describe('TxDialog and AppShell DOM wiring (happy-dom)', () => {
     })
     expect(container.textContent).toContain('Your Vigil account is open')
 
-    // Click "Deposit ADA" on Open's Confirmed screen -> AppShell.openTx must refuse via canOpenTxDialog.
-    const depositNextBtn = [...container.querySelectorAll<HTMLButtonElement>('.dialog button')].find(
-      (b) => b.textContent?.trim() === 'Deposit ADA',
-    )!
-    await act(async () => {
-      depositNextBtn.click()
+    // A lagging provider must neither drop the next step nor allow a deposit without an account.
+    expect(primaryBtn(container).textContent?.trim()).toBe('Deposit ADA')
+    await act(async () => primaryBtn(container).click())
+    expect(container.querySelector('.dialog')?.textContent).toContain('Your Vigil account is open')
+    expect(container.querySelector('.dialog')?.textContent).toContain('Your new account is not visible yet.')
+    expect(container.querySelector('.dialog #amount')).toBeNull()
+    expect(primaryBtn(container).textContent?.trim()).toBe('Try again')
+    expect(primaryBtn(container).disabled).toBe(false)
+    const cancel = [...container.querySelectorAll<HTMLButtonElement>('.dialog-foot button')]
+      .find((button) => button.textContent?.trim() === 'Not now')
+    expect(cancel?.disabled).toBe(false)
+    expect(mockApi.impl.current.buildTx).toHaveBeenCalledExactlyOnceWith('open', { groupId: GROUP.id, poolId: POOL.id })
+    expect(mockApi.impl.current.deposit).not.toHaveBeenCalled()
+
+    account = makeAccount()
+    await act(async () => primaryBtn(container).click())
+    expect(mockApi.impl.current.invalidateCache).toHaveBeenCalledTimes(1)
+    const amount = container.querySelector<HTMLInputElement>('.dialog #amount')
+    expect(amount?.value).toBe('')
+    expect(primaryBtn(container).disabled).toBe(true)
+    expect(mockApi.impl.current.buildTx).toHaveBeenCalledTimes(1)
+    expect(mockApi.impl.current.deposit).not.toHaveBeenCalled()
+
+    // Only explicit amount entry builds a quote, and it is bound to the recovered account.
+    await act(async () => setInputValue(amount!, '10'))
+    await act(async () => vi.advanceTimersByTimeAsync(350))
+    expect(mockApi.impl.current.buildTx).toHaveBeenNthCalledWith(2, 'deposit', {
+      lovelace: 10_000_000n,
+      depositTarget: { walletId: SESSION.walletId, network: SESSION.network, address: SESSION.address, accountAddress: account.address },
     })
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(10)
-    })
-    expect(container.querySelector('.dialog')).toBeNull()
+    expect(primaryBtn(container).disabled).toBe(false)
+    expect(mockApi.impl.current.deposit).not.toHaveBeenCalled()
   })
 
   it('awaits session and account refresh before Confirmed and falls through after the 15s deadline (kills B5)', async () => {

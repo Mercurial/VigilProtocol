@@ -252,15 +252,17 @@ export default function AppShell() {
     setSession(next)
   }, [resetWalletData])
 
+  const endMount = useCallback(() => {
+    mounted.current = false
+    ++contextGeneration.current
+    ++groupsGeneration.current
+    cancelDepositFollowup.current?.()
+  }, [])
+
   useEffect(() => {
     mounted.current = true
-    return () => {
-      mounted.current = false
-      ++contextGeneration.current
-      ++groupsGeneration.current
-      cancelDepositFollowup.current?.()
-    }
-  }, [])
+    return endMount
+  }, [endMount])
 
   const toast = useCallback((t: Omit<ToastItem, 'id'>) => {
     const id = ++counter.current
