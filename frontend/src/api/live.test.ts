@@ -2917,4 +2917,42 @@ describe('Demeter provider, redaction, 401/403 auth, and HTTP 429 rate-limit han
     const bfSession = await bfApi.connect('lace')
     await expect(bfApi.getDelegation(bfSession)).rejects.toThrow()
   })
+
+  it('names the target pool by ticker rather than raw pool id in Overview move advice', async () => {
+    const env = await setupFakeChain({
+      poolMetrics: {
+        [POOL_A]: makePool({ id: POOL_A, ticker: 'ALPHA', name: 'Alpha Pool', retiringEpoch: 332, recent: recent(0.05) }),
+        [POOL_B]: makePool({ id: POOL_B, ticker: 'BETA', name: 'Beta Pool', recent: recent(0.045) }),
+        [POOL_C]: makePool({ id: POOL_C, ticker: 'GAMMA', name: 'Gamma Pool', recent: recent(0.03) }),
+      },
+    })
+    const session = await env.api.connect('lace')
+    const derived = deriveAccount(
+      {
+        ownerKeyHash: env.ownerPkh,
+        settingsPolicy: env.settingsRef.policyId,
+        settingsTokenName: SETTINGS_TOKEN_NAME,
+        group: 'core',
+        feeBps: DEPLOYMENT.feeBps,
+        treasury: TREASURY,
+      },
+      0,
+    )
+    env.accountInfos.set(derived.rewardAddress, {
+      active: true,
+      poolId: POOL_A,
+      balance: '5000000000',
+      rewards: '0',
+      withdrawals: '0',
+    })
+
+    const account = await env.api.getAccount(session)
+    expect(account).not.toBeNull()
+    expect(account!.advice.action).toBe('move')
+    if (account!.advice.action === 'move') {
+      expect(account!.advice.to.ticker).toBe('BETA')
+    }
+    expect(account!.advice.reason).toContain('Move to BETA:')
+    expect(account!.advice.reason).not.toContain(POOL_B)
+  })
 })

@@ -193,13 +193,38 @@ export function loadEnv(
   };
 }
 
+/** Per-request HTTP timeout applied to Node chain providers so no stalled call hangs forever. */
+export const PROVIDER_HTTP_TIMEOUT_MS = 15_000;
+const YACI_ADMIN_TIMEOUT_MS = 30_000;
+
+type ProviderWithAxios = {
+  _axiosInstance?: { defaults?: { timeout?: number } };
+  _adminAxiosInstance?: { defaults?: { timeout?: number } };
+};
+
+function applyProviderTimeout(
+  provider: ChainProvider,
+  timeoutMs = PROVIDER_HTTP_TIMEOUT_MS,
+): ChainProvider {
+  const withAxios = provider as unknown as ProviderWithAxios;
+  if (withAxios._axiosInstance?.defaults) {
+    withAxios._axiosInstance.defaults.timeout = timeoutMs;
+  }
+  if (withAxios._adminAxiosInstance?.defaults) {
+    withAxios._adminAxiosInstance.defaults.timeout = YACI_ADMIN_TIMEOUT_MS;
+  }
+  return provider;
+}
+
 /** Construct the chain provider described by the resolved environment. */
 export function createProvider(config: ProviderConfig): ChainProvider {
   if (config.kind === "yaci") {
     // Two-arg form wires up the faucet/topup admin API when available.
-    return config.adminUrl
-      ? new YaciProvider(config.url, config.adminUrl)
-      : new YaciProvider(config.url);
+    return applyProviderTimeout(
+      config.adminUrl
+        ? new YaciProvider(config.url, config.adminUrl)
+        : new YaciProvider(config.url),
+    );
   }
   if (config.kind === "koios") {
     const normalizedUrl = config.url.replace(/\/+$/, "");
@@ -207,9 +232,11 @@ export function createProvider(config: ProviderConfig): ChainProvider {
     if (publicNetwork) {
       // MeshJS 2.0.1 sends `Authorization: Bearer undefined` when KoiosProvider is
       // constructed with a URL and no token; the network-name path omits the header.
-      return config.token
-        ? new KoiosProvider(publicNetwork, config.token)
-        : new KoiosProvider(publicNetwork);
+      return applyProviderTimeout(
+        config.token
+          ? new KoiosProvider(publicNetwork, config.token)
+          : new KoiosProvider(publicNetwork),
+      );
     }
     if (config.token) {
       // MeshJS 2.0.1 accepts `(baseUrl, token)` at runtime, though its .d.ts omits `token`.
@@ -217,7 +244,7 @@ export function createProvider(config: ProviderConfig): ChainProvider {
         baseUrl: string,
         token: string,
       ) => KoiosProvider;
-      return new KoiosUrlCtor(config.url, config.token);
+      return applyProviderTimeout(new KoiosUrlCtor(config.url, config.token));
     }
     const provider = new KoiosProvider(config.url);
     // MeshJS 2.0.1 sets `Authorization: Bearer undefined` on custom-URL KoiosProvider
@@ -230,11 +257,13 @@ export function createProvider(config: ProviderConfig): ChainProvider {
     if (axiosHeaders?.Authorization === "Bearer undefined") {
       delete axiosHeaders.Authorization;
     }
-    return provider;
+    return applyProviderTimeout(provider);
   }
-  return config.projectId
-    ? new BlockfrostProvider(config.projectId)
-    : new BlockfrostProvider(config.url);
+  return applyProviderTimeout(
+    config.projectId
+      ? new BlockfrostProvider(config.projectId)
+      : new BlockfrostProvider(config.url),
+  );
 }
 
 const UNREACHABLE_CODES = new Set([

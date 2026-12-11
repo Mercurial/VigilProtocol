@@ -1544,6 +1544,8 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
               activeThresholds,
               { currentEpoch: block.epoch, lastMoveEpoch: lastMoves.get(matched.account.scriptHash) ?? null },
             )
+            const tickerFor = (poolId: string) =>
+              poolIndex.get(poolId)?.ticker ?? devnetPoolMeta.get(poolId)?.ticker ?? shortPoolId(poolId)
             const advice: Advice =
               decision.action === 'stay'
                 ? { action: 'stay', epoch: block.epoch, reason: formatDecision(decision) }
@@ -1551,11 +1553,12 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
                     action: 'move',
                     to: poolIndex.get(decision.poolId) ?? pool,
                     epoch: block.epoch,
-                    reason: formatDecision(decision),
+                    reason: formatDecision({
+                      ...decision,
+                      poolId: tickerFor(canonicalPoolId(decision.poolId)),
+                    }),
                   }
 
-            const tickerFor = (poolId: string) =>
-              poolIndex.get(poolId)?.ticker ?? devnetPoolMeta.get(poolId)?.ticker ?? shortPoolId(poolId)
             const rewardHistory = await cached(`acct:rewards:${matched.account.rewardAddress}`, () =>
               fetchRewardHistory(
                 config,

@@ -15,6 +15,7 @@ import {
   formatProviderError,
   isValidDemeterApiKey as nodeIsValidDemeterApiKey,
   loadProviderEnv,
+  PROVIDER_HTTP_TIMEOUT_MS,
   waitUntil,
 } from "./node.js";
 
@@ -240,6 +241,50 @@ describe("loadProviderEnv precedence & createProvider", () => {
       "The blockfrost-url provider returned an empty error. Try again in a few seconds.",
     );
     expect(emptyObjErr.message).not.toContain("secret-key-host");
+  });
+
+  it("installs finite Axios timeouts on Yaci, Blockfrost, and Koios providers", () => {
+    const readTimeouts = (p: ChainProvider) => {
+      const x = p as unknown as {
+        _axiosInstance?: { defaults?: { timeout?: number } };
+        _adminAxiosInstance?: { defaults?: { timeout?: number } };
+      };
+      return {
+        main: x._axiosInstance?.defaults?.timeout,
+        admin: x._adminAxiosInstance?.defaults?.timeout,
+      };
+    };
+
+    const yaci = createProvider({
+      kind: "yaci",
+      url: "http://127.0.0.1:8080/api/v1",
+      adminUrl: "http://127.0.0.1:10000",
+    });
+    expect(yaci).toBeInstanceOf(YaciProvider);
+    expect(readTimeouts(yaci).main).toBe(PROVIDER_HTTP_TIMEOUT_MS);
+    expect(readTimeouts(yaci).admin).toBeGreaterThan(0);
+
+    const bf = createProvider({
+      kind: "blockfrost",
+      source: "blockfrost-url",
+      url: "https://bf.example/api/v0",
+    });
+    expect(bf).toBeInstanceOf(BlockfrostProvider);
+    expect(readTimeouts(bf).main).toBe(PROVIDER_HTTP_TIMEOUT_MS);
+
+    const koiosPublic = createProvider({
+      kind: "koios",
+      url: "https://preprod.koios.rest/api/v1",
+    });
+    expect(koiosPublic).toBeInstanceOf(KoiosProvider);
+    expect(readTimeouts(koiosPublic).main).toBe(PROVIDER_HTTP_TIMEOUT_MS);
+
+    const koiosCustom = createProvider({
+      kind: "koios",
+      url: "https://koios.example/api/v1",
+    });
+    expect(koiosCustom).toBeInstanceOf(KoiosProvider);
+    expect(readTimeouts(koiosCustom).main).toBe(PROVIDER_HTTP_TIMEOUT_MS);
   });
 });
 
