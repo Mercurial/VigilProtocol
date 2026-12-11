@@ -37,7 +37,8 @@ fi
 
 teardown() {
   status=${1:-$?}
-  trap - EXIT INT TERM # run once, even when a signal's exit re-fires EXIT
+  trap '' INT TERM
+  trap - EXIT # run once, even when a signal's exit re-fires EXIT
   if [ "$status" -ne 0 ]; then
     echo "Recent devnet log (keys redacted):"
     print_redacted_log "$LOG" 80

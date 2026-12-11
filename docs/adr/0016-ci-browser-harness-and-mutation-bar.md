@@ -46,8 +46,8 @@ Verification is split across three layers:
   before refresh in #20, submit fallback), and unit tests checked against
   concrete mistakes rather than line counts.
 - **Costs:** Preprod browser runs are manual and not gated in CI; CI takes about
-  twenty to twenty-five minutes per run because `just test`,
-  `just test-frontend-e2e`, and `just test-e2e` each spin up a devnet.
+  twenty minutes per run because `just test`, `just test-frontend-e2e`, and
+  `just test-e2e` each spin up a devnet.
 - **What CI does not cover:** live preprod endpoints and third-party browser
   wallet extensions (Lace, Eternl, Typhon). No wallet extension has been tried
   by anyone yet.

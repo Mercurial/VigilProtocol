@@ -24,6 +24,7 @@ import {
   decodeSettings,
   decodeVigilMetadata,
   DEFAULT_OPTIMIZER_THRESHOLDS,
+  DEVNET_COOLDOWN_EPOCHS,
   type DevnetPublicConfig,
   epochsPerYearForNetwork,
   extractLastMoveEpochs,
@@ -63,8 +64,10 @@ import {
   extractErrorDetail,
   formatBrowserProviderError,
   FUNDS_CHANGED_MESSAGE,
+  hasHttpStatus,
   isEpochRewardSubmitError,
   isInputsSpentError,
+  isLocalDevnetProvider,
   isRecognisedLedgerRejection,
   isTimeoutError,
   koiosBaseUrl,
@@ -465,13 +468,13 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
   }
 
   function resolveDevnetServiceUrl(config: ProviderConfig | null): string | null {
-    if (config?.kind !== 'yaci') return null
+    if (!isLocalDevnetProvider(config)) return null
     if (deps.devnetServiceUrl !== undefined) return deps.devnetServiceUrl
     return devnetServiceUrlFromEnv()
   }
 
   async function loadDevnetConfigIfNeeded(config: ProviderConfig | null): Promise<void> {
-    if (config?.kind !== 'yaci' || deps.deployment) return
+    if (!isLocalDevnetProvider(config) || deps.deployment) return
     const svcUrl = resolveDevnetServiceUrl(config)
     if (!svcUrl) return
     if (devnetConfigLoaded) return
@@ -1176,10 +1179,22 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     }
   }
 
+  async function loadDevnetWalletModule() {
+    if (!import.meta.env.DEV && !import.meta.env.VITE_INDEXER_URL) {
+      throw new Error('Devnet wallet is only available on a local Yaci devnet.')
+    }
+    // Gated on DEV / VITE_INDEXER_URL + dynamic import so production preprod builds
+    // never bundle devnetWallet or MeshWallet into AppShell.
+    return import('./devnetWallet')
+  }
+
   function buildSetupStatus(): SetupStatus {
     const config = currentProviderConfig()
     const dep = activeDeployment()
-    const isDevnet = config?.kind === 'yaci'
+    const isDevnet = isLocalDevnetProvider(config)
+    const producingTickers = devnetConfig
+      ? devnetConfig.pools.filter((p) => p.producing).map((p) => p.ticker)
+      : []
     return {
       network: dep.network,
       deployed: isDeploymentConfigured(dep),
@@ -1189,6 +1204,8 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
         ? {
             isDevnet: true,
             epochLengthSec: activeEpochLengthSec(),
+            cooldownEpochs: devnetConfig?.cooldownEpochs ?? DEVNET_COOLDOWN_EPOCHS,
+            producingTickers,
             devnetServiceAvailable: devnetConfig !== null,
           }
         : {}),
@@ -1208,7 +1225,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
 
     async getEpochTiming(): Promise<EpochTiming | null> {
       const config = currentProviderConfig()
-      if (config?.kind !== 'yaci') return null
+      if (!isLocalDevnetProvider(config)) return null
       await loadDevnetConfigIfNeeded(config)
       const { provider } = requireReady()
       return readEpochTiming(provider, config)
@@ -1216,7 +1233,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
 
     async setDevnetPoolState(poolId: string, state: SimPoolState): Promise<void> {
       const config = currentProviderConfig()
-      if (config?.kind !== 'yaci') {
+      if (!isLocalDevnetProvider(config)) {
         throw new Error('Pool simulation controls are only available on a local Yaci devnet.')
       }
       const svcUrl = resolveDevnetServiceUrl(config)
@@ -1237,7 +1254,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
 
     async topUpDevnetWallet(ada = 10_000): Promise<void> {
       const config = currentProviderConfig()
-      if (config?.kind !== 'yaci' || !activeDevnetTopUp) {
+      if (!isLocalDevnetProvider(config) || !activeDevnetTopUp) {
         throw new Error('Devnet top-up is only available for the built-in Devnet wallet.')
       }
       await activeDevnetTopUp(ada)
@@ -1247,7 +1264,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     async detectWallets() {
       const detected = await walletBridge.listWallets()
       const config = currentProviderConfig()
-      if (config?.kind === 'yaci' && !deps.walletBridge) {
+      if (isLocalDevnetProvider(config) && !deps.walletBridge) {
         return [{ id: DEVNET_WALLET_ID, name: DEVNET_WALLET_LABEL }, ...detected]
       }
       return detected
@@ -1256,13 +1273,12 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     async connect(walletId) {
       const config = currentProviderConfig()
       if (walletId === DEVNET_WALLET_ID) {
-        if (config?.kind !== 'yaci') {
+        if (!isLocalDevnetProvider(config)) {
           throw new Error('Devnet wallet is only available on a local Yaci devnet.')
         }
         await loadDevnetConfigIfNeeded(config)
         const { provider } = requireReady()
-        // Dynamic import keeps devnetWallet out of the bundle loaded by preprod visitors.
-        const mod = await import('./devnetWallet')
+        const mod = await loadDevnetWalletModule()
         const handle = await mod.createDevnetWallet({
           config,
           provider,
@@ -1310,10 +1326,10 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
         if (!saved.id) return null
         if (saved.id === DEVNET_WALLET_ID) {
           const config = currentProviderConfig()
-          if (config?.kind !== 'yaci') return null
+          if (!isLocalDevnetProvider(config)) return null
           await loadDevnetConfigIfNeeded(config)
           const { provider } = requireReady()
-          const mod = await import('./devnetWallet')
+          const mod = await loadDevnetWalletModule()
           const handle = await mod.createDevnetWallet({
             config,
             provider,
@@ -1412,7 +1428,18 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
             if (stakeHash) {
               const isScript = !stakeCredentialHash && Boolean(stakeScriptCredentialHash)
               const rewardAddr = serializeRewardAddress(stakeHash, isScript, activeNetworkId())
-              const st = await fetchAccountStatus(provider, rewardAddr)
+              let st: AccountStatus
+              try {
+                st = await fetchAccountStatus(provider, rewardAddr)
+              } catch (err) {
+                // Yaci Store occasionally answers HTTP 500 instead of 404 for an unregistered
+                // wallet stake key during a 1-block rollback; treat that yaci-only lookup as inactive.
+                if (config.kind === 'yaci' && hasHttpStatus(err, [500])) {
+                  st = { active: false, poolId: null, controlledStake: 0n, withdrawableRewards: 0n }
+                } else {
+                  throw err
+                }
+              }
               if (st.poolId) {
                 const norm = canonicalPoolId(st.poolId)
                 const settings = await readSettings(provider, config).catch(() => null)
@@ -1497,10 +1524,13 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
             )
 
             const lastMoves = extractLastMoveEpochs(metaEntries, block.epoch)
+            const activeThresholds = isLocalDevnetProvider(config)
+              ? { ...DEFAULT_OPTIMIZER_THRESHOLDS, cooldownEpochs: devnetConfig?.cooldownEpochs ?? DEVNET_COOLDOWN_EPOCHS }
+              : DEFAULT_OPTIMIZER_THRESHOLDS
             const decision = decideRebalance(
               groupMetrics,
               currentPoolId,
-              DEFAULT_OPTIMIZER_THRESHOLDS,
+              activeThresholds,
               { currentEpoch: block.epoch, lastMoveEpoch: lastMoves.get(matched.account.scriptHash) ?? null },
             )
             const advice: Advice =

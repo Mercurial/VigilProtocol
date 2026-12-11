@@ -110,6 +110,16 @@ describe("PoolSimulator", () => {
         .filter((p) => coreTickers.includes(p.ticker))
         .map(PoolSimulator.toPoolMetrics);
 
+    // Record real blocks for producing pools across epochs 8 and 9 so they pass liveEpochs=2.
+    let height = 100;
+    for (const ticker of PRODUCING_POOL_TICKERS) {
+      const hash = sim.findPool(ticker)!.hash;
+      for (const ep of [8, 9]) {
+        sim.recordRealBlock(hash, ep, height++);
+        sim.recordRealBlock(hash, ep, height++);
+      }
+    }
+
     // Healthy start: undelegated account picks KELP; account on KELP stays.
     expect(decideRebalance(coreMetrics(10), null, DEFAULT_OPTIMIZER_THRESHOLDS)).toEqual({
       action: "move",
@@ -157,17 +167,25 @@ describe("PoolSimulator", () => {
     });
   });
 
-  it("uses real Yaci Store block counts for producing pools once active, while honouring stopped override", () => {
+  it("reports 0 blocks for producing pools until real blocks arrive, deduplicates by height, and honours stopped override", () => {
     const pools = makeDevnetPools();
     const sim = new PoolSimulator(pools);
     const north = sim.findPool("NORTH")!;
 
-    for (let i = 0; i < 7; i++) sim.recordRealBlock(north.hash, 8);
-    for (let i = 0; i < 4; i++) sim.recordRealBlock(north.hash, 9);
+    // Before any real block is recorded, a producing pool reports 0 (never simulated counts).
+    const before = sim.metricsFor(north, 10, 5);
+    expect(before.recent.every((e) => e.blocks === 0)).toBe(true);
+
+    for (let i = 0; i < 7; i++) sim.recordRealBlock(north.hash, 8, 100 + i);
+    for (let i = 0; i < 4; i++) sim.recordRealBlock(north.hash, 9, 200 + i);
+    // Re-recording already-seen heights must not add to the count.
+    sim.recordRealBlock(north.hash, 8, 100);
+    sim.recordRealBlock(north.hash, 9, 203);
 
     const healthy = sim.metricsFor(north, 10, 5);
     expect(healthy.recent.find((e) => e.epoch === 9)?.blocks).toBe(4);
     expect(healthy.recent.find((e) => e.epoch === 8)?.blocks).toBe(7);
+    expect(healthy.recent.find((e) => e.epoch === 7)?.blocks).toBe(0);
 
     sim.setState("NORTH", "stopped");
     const stopped = sim.metricsFor(north, 10, 5);

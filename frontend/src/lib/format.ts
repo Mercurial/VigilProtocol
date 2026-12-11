@@ -61,7 +61,7 @@ export function defaultEpochLengthSec(network: Network): number {
   return network === 'preview' ? 86_400 : DEFAULT_EPOCH_LENGTH_SEC
 }
 
-/** Format `epochs` as a plain human duration for the active epoch length (30s devnet, 1d preview, 5d preprod/mainnet). */
+/** Format `epochs` as a plain human duration for the active epoch length (60s devnet, 1d preview, 5d preprod/mainnet). */
 export function formatEpochDuration(epochs: number, epochLengthSec = DEFAULT_EPOCH_LENGTH_SEC): string {
   const totalSec = Math.max(0, Math.round(epochs * epochLengthSec))
   if (totalSec < 60) return plural(totalSec, 'second')
@@ -78,7 +78,7 @@ export function formatEpochDuration(epochs: number, epochLengthSec = DEFAULT_EPO
   return plural(days, 'day')
 }
 
-/** Format an epoch range like 2..3 epochs as "10 to 15 days" or "1 to 2 minutes". */
+/** Format an epoch range like 3..4 epochs as "15 to 20 days" or "3 to 4 minutes". */
 export function formatEpochRange(
   minEpochs: number,
   maxEpochs: number,

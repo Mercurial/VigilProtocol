@@ -46,12 +46,48 @@ declare const __VIGIL_DEVNET_SERVICE_URL__: string | undefined
 
 export interface EnvLike {
   VITE_INDEXER_URL?: string
-  VITE_DEVNET_SERVICE_URL?: string
   VITE_DEMETER_API_KEY?: string
   VITE_BLOCKFROST_PROJECT_ID?: string
   VITE_BLOCKFROST_URL?: string
   VITE_KOIOS_URL?: string
   VITE_KOIOS_TOKEN?: string
+}
+
+/** True only for loopback URLs (`localhost`, `127.0.0.1`, `[::1]`) or the page's own `/yaci-api` dev proxy. */
+export function isLocalDevnetUrl(
+  url: string,
+  origin: string | undefined = browserOrigin(),
+): boolean {
+  const trimmed = url.trim()
+  if (!trimmed) return false
+  if (trimmed === '/yaci-api' || trimmed.startsWith('/yaci-api/')) return true
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+    const host = parsed.hostname.toLowerCase()
+    if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]') {
+      return true
+    }
+    if (origin) {
+      const page = new URL(origin)
+      if (
+        parsed.origin === page.origin &&
+        (parsed.pathname === '/yaci-api' || parsed.pathname.startsWith('/yaci-api/'))
+      ) {
+        return true
+      }
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
+export function isLocalDevnetProvider(
+  config: ProviderConfig | null,
+  origin: string | undefined = browserOrigin(),
+): config is { kind: 'yaci'; url: string } {
+  return config?.kind === 'yaci' && isLocalDevnetUrl(config.url, origin)
 }
 
 function rootIndexerUrlFromBuild(): string {
@@ -63,22 +99,15 @@ function rootIndexerUrlFromBuild(): string {
 }
 
 export function devnetServiceUrlFromEnv(
-  env: EnvLike = import.meta.env as EnvLike,
   origin: string | undefined = browserOrigin(),
 ): string | null {
-  const resolveUrl = (raw: string): string | null => {
-    const trimmed = raw.trim().replace(/\/+$/, '')
-    if (!trimmed) return null
-    if (trimmed.startsWith('/')) {
-      return origin ? `${origin}${trimmed}` : null
-    }
-    return trimmed
-  }
-  const explicit = resolveUrl(env.VITE_DEVNET_SERVICE_URL ?? '')
-  if (explicit) return explicit
   try {
-    const built = typeof __VIGIL_DEVNET_SERVICE_URL__ === 'string' ? resolveUrl(__VIGIL_DEVNET_SERVICE_URL__) : null
-    if (built) return built
+    const raw = typeof __VIGIL_DEVNET_SERVICE_URL__ === 'string' ? __VIGIL_DEVNET_SERVICE_URL__.trim().replace(/\/+$/, '') : ''
+    if (!raw) return null
+    if (raw.startsWith('/')) {
+      return origin ? `${origin}${raw}` : null
+    }
+    return raw
   } catch {
     // not defined (e.g. direct Vitest run)
   }
@@ -131,9 +160,7 @@ export function loadStoredProvider(storage: StorageLike | undefined = browserSto
     if (parsed.kind === 'blockfrost-url' && typeof parsed.url === 'string' && parsed.url.trim()) {
       return { kind: 'blockfrost-url', url: parsed.url.trim() }
     }
-    if (parsed.kind === 'yaci' && typeof parsed.url === 'string' && parsed.url.trim()) {
-      return { kind: 'yaci', url: parsed.url.trim() }
-    }
+    // `yaci` is joined only through the root `.env` (or VITE_INDEXER_URL), never localStorage.
     return null
   } catch {
     return null
@@ -198,6 +225,9 @@ const PROVIDER_HTTP_TIMEOUT_MS = 15_000
 
 export const PROVIDER_TROUBLE_MESSAGE =
   'The provider answered with stale or broken data. Nothing was sent. Try again in a few seconds.'
+
+export const DEVNET_UNREACHABLE_MESSAGE =
+  'The local devnet is not answering. Start it with `just dev`, or clear INDEXER_URL in the root .env to use preprod.'
 
 export const RATE_LIMIT_MESSAGE =
   'The provider is limiting requests. Try again in a moment.'
@@ -603,7 +633,7 @@ export function createBrowserPoolSource(
 ): PoolSource | null {
   const wrappedFetch = createRetryFetch(fetchImpl ?? globalThis.fetch, retryOptions)
   if (config.kind === 'yaci') {
-    const svc = devnetServiceUrl ?? devnetServiceUrlFromEnv(undefined, origin)
+    const svc = devnetServiceUrl ?? devnetServiceUrlFromEnv(origin)
     return svc ? simulatorPoolSource(svc, { fetch: wrappedFetch }) : null
   }
   if (config.kind === 'koios') {
@@ -650,7 +680,7 @@ function unwrapJsonObject(s: string): Record<string, unknown> | null {
   }
 }
 
-function hasHttpStatus(err: unknown, codes: readonly number[]): boolean {
+export function hasHttpStatus(err: unknown, codes: readonly number[]): boolean {
   const wanted = new Set(codes)
   const codePattern = new RegExp(`\\b(?:HTTP|status(?:\\s+code)?)\\s+(?:${codes.join('|')})\\b`, 'i')
   const want429 = wanted.has(429)
@@ -887,6 +917,14 @@ export function formatBrowserProviderError(
     return new Error(context === 'build' ? RATE_LIMIT_BUILD_MESSAGE : RATE_LIMIT_MESSAGE)
   }
   const texts = collectErrorTexts(err)
+  if (
+    config?.kind === 'yaci' &&
+    (hasHttpStatus(err, [500, 502, 503, 504]) ||
+      texts.some((t) => PROVIDER_TROUBLE_PATTERNS.some((re) => re.test(t))) ||
+      texts.some((t) => UNREACHABLE_PATTERNS.some((re) => re.test(t))))
+  ) {
+    return new Error(DEVNET_UNREACHABLE_MESSAGE)
+  }
   if (texts.some((t) => PROVIDER_TROUBLE_PATTERNS.some((re) => re.test(t)))) {
     return new Error(PROVIDER_TROUBLE_MESSAGE)
   }

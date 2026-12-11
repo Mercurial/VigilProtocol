@@ -36,20 +36,30 @@ to run Vigil end to end locally:
   Settings (`core` 16, `solo` 8, `green` 8). Before declaring ready,
   `start-producers.sh --verify-chain` checks that all five nodes report the same
   tip (within two blocks), Yaci Store lag is at most two blocks, and `node-1`'s
-  chain contains at least one block from each of the four pools.
+  chain contains at least one block from each of the four pools in each of the
+  last two completed epochs so every producing pool starts genuinely eligible
+  with real block counts (zero before a pool starts forging, never simulated).
 - **Devnet service:** `vigil devnet-service` (`off-chain/src/devnetService.ts`)
-  serves deterministic seeded pool metrics (`off-chain/src/simulator.ts`),
-  combines them with real block counts from Yaci Store for the four producing
-  pools, logs a warning if `node-1`'s tip falls more than three blocks behind
-  any producer, exposes `POST /pools/:id/state` (`healthy`, `saturated`,
-  `retiring`, `stopped`) and serialized `POST /topup`, and runs the real
-  operator pass every 15 seconds.
+  binds to `127.0.0.1` with no CORS headers (reached by the app only through the
+  Vite `/devnet-api` proxy), serves deterministic seeded pool metrics
+  (`off-chain/src/simulator.ts`), combines them with deduplicated per-height
+  real block counts from Yaci Store for the four producing pools, logs a warning
+  if `node-1`'s tip falls more than three blocks behind any producer, exposes
+  `POST /pools/:id/state` (`healthy`, `saturated`, `retiring`, `stopped`) and
+  serialized `POST /topup`, and runs the real operator pass every 15 seconds. It
+  shortens the return-driven cool-down from 3 epochs to 1 epoch
+  (`cooldownEpochs: 1`, exposed via `GET /config` and shown in the UI) so
+  return-driven moves fit a short local session; incident moves never wait for
+  cool-down on any network.
 - **Built-in devnet wallet and removal of sample-data mode:** `mock.ts`,
   `mode.ts`, the scenario switcher, and `?dialog=` forced states are removed. On
-  a local Yaci devnet only, the web app offers a built-in browser key wallet
-  (`frontend/src/api/devnetWallet.ts`) dynamically imported only when
-  `config.kind === 'yaci'`, refusing to construct off devnet, and auto-funded
-  with 10,000 test ADA from the local faucet.
+  a local loopback Yaci devnet only (`localhost`, `127.0.0.1`, `[::1]`, or the
+  same-origin `/yaci-api` proxy, joined exclusively through the root `.env` on
+  `vite serve`), the web app offers a built-in browser key wallet
+  (`frontend/src/api/devnetWallet.ts`) gated out of production builds so neither
+  it nor `MeshWallet` enters the `AppShell` chunk loaded by preprod visitors,
+  refusing to construct off a loopback devnet, and auto-funded with 10,000 test
+  ADA from the local faucet.
 - **Preprod stays intact:** `just frontend` auto-joins a running local devnet
   when the root `.env` sets `INDEXER_URL`; when blank, it targets the live
   preprod deployment in `frontend/src/deployment.json` with a user-supplied
@@ -62,11 +72,11 @@ to run Vigil end to end locally:
   operator re-delegations, and real staking rewards across four distinct block
   producers, with no wallet extension or provider key required. It also enables
   an in-repo Playwright browser E2E test (`just test-e2e`).
-- **Costs:** Needs Yaci DevKit, about two to three minutes of startup warmup
-  until all four producers enter active stake, and about 1.4 GB RAM for five
-  `cardano-node` processes plus Yaci Store. Pool saturation, return rates, and
-  5-epoch histories are simulated because Yaci Store exposes no pool-metrics
-  endpoints.
+- **Costs:** Needs Yaci DevKit, about three to four minutes of startup warmup
+  until all four producers have forged across two completed active epochs, and
+  about 1.4 GB RAM for five `cardano-node` processes plus Yaci Store. Pool
+  saturation, return rates, and 5-epoch histories are simulated because Yaci
+  Store exposes no pool-metrics endpoints.
 - **Rules out:** Browsing the app without either running `just dev` locally or
   configuring a preprod provider.
 

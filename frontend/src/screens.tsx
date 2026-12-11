@@ -209,9 +209,28 @@ function CardLink({ to, children }: { to: string; children: ReactNode }) {
   return <Link className="cardlink" to={to}>{children}<IconArrow size={14} /></Link>
 }
 
+function formatTickerList(tickers: readonly string[] | undefined, conj: 'and' | 'or'): string {
+  const unique = [...new Set((tickers ?? []).filter(Boolean))]
+  if (unique.length === 0) return ''
+  if (unique.length === 1) return unique[0]!
+  if (unique.length === 2) return `${unique[0]} ${conj} ${unique[1]}`
+  return `${unique.slice(0, -1).join(', ')}, ${conj} ${unique[unique.length - 1]}`
+}
+
+function producingTickersFromGroups(groups: readonly PoolGroup[] | null | undefined, fromSetup?: readonly string[]): string[] {
+  if (fromSetup && fromSetup.length > 0) return [...fromSetup]
+  const seen = new Set<string>()
+  for (const g of groups ?? []) {
+    for (const p of g.pools) {
+      if (p.producing && p.ticker) seen.add(p.ticker)
+    }
+  }
+  return [...seen]
+}
+
 function rewardsFoot(account: Account, f: ReturnType<typeof useFigures>) {
   if (f.r === 0n) {
-    return f.hist.length ? 'Nothing to withdraw right now. Rewards are added at the end of each epoch.' : 'The first rewards arrive 2 to 3 epochs after your first deposit.'
+    return f.hist.length ? 'Nothing to withdraw right now. Rewards are added at the end of each epoch.' : 'The first rewards arrive 3 to 4 epochs after your first deposit.'
   }
   if (f.afterFee === 0n) return `Smaller than the ${formatAda(account.minFeeLovelace)} ADA minimum fee. They keep earning if you leave them.`
   return <><Ada lovelace={f.afterFee} /> after the {f.floor ? 'minimum fee' : `${account.feeBps / 100}% fee`}</>
@@ -286,6 +305,7 @@ export function OverviewPage({
   activity,
   actions,
   isDevnet,
+  producingTickers,
   onSetPoolState,
   busyPoolId,
 }: {
@@ -294,10 +314,14 @@ export function OverviewPage({
   activity: ActivityItem[]
   actions: Actions
   isDevnet?: boolean
+  producingTickers?: readonly string[]
   onSetPoolState?: (poolId: string, state: SimPoolState) => void
   busyPoolId?: string | null
 }) {
   const { pool, group } = account
+  const producers = producingTickersFromGroups([group], producingTickers)
+  const producerListAnd = formatTickerList(producers, 'and')
+  const producerListOr = formatTickerList(producers, 'or')
   const f = useFigures(account)
   const { r, hist, last } = f
   const moved = account.advice.action === 'move'
@@ -371,9 +395,6 @@ export function OverviewPage({
               <PoolLogo id={pool.id} ticker={pool.outsideGroup ? undefined : pool.ticker} size={40} />
               <span className="poolhead-ticker">{pool.ticker}</span>
               <span className="poolhead-name">{pool.outsideGroup ? <span className="mono">{pool.id || 'Not delegated'}</span> : pool.name}</span>
-              {!pool.outsideGroup && pool.blocksMinted !== undefined && (
-                <span className="poolhead-minted">{pool.blocksMinted.toLocaleString('en-US')} blocks minted</span>
-              )}
             </div>
             {pool.outsideGroup ? (
               <p className="card-note">
@@ -389,7 +410,7 @@ export function OverviewPage({
               <p>
                 {account.advice.reason}{' '}
                 {moved
-                  ? 'Rewards follow a pool change after 2 to 3 epochs.'
+                  ? 'Rewards follow a pool change after 3 to 4 epochs.'
                   : `Checked in epoch ${account.advice.epoch}.`}
               </p>
             </div>
@@ -451,7 +472,10 @@ export function OverviewPage({
                 )}
               </div>
               <p className="card-note">
-                Devnet pool metrics are simulated. NORTH, TIDE, REEF, and GULL run real block-producing nodes and pay real rewards.
+                Devnet pool metrics are simulated.{' '}
+                {producerListAnd
+                  ? `${producerListAnd} run real block-producing nodes and pay real rewards.`
+                  : 'Pools marked "Pays rewards on this devnet" run real block-producing nodes and pay real rewards.'}
               </p>
             </Card>
           )}
@@ -464,8 +488,8 @@ export function OverviewPage({
                   {r > 0n
                     ? 'Total withdrawable rewards are shown above; per-epoch reward history is not available yet.'
                     : isDevnet
-                      ? `No rewards yet. The first rewards arrive 2 to 3 epochs (${formatEpochRange(2, 3, epochLen)}) after your first deposit on a reward-paying pool (NORTH, TIDE, REEF, or GULL).`
-                      : `No rewards yet. The first rewards arrive 2 to 3 epochs (${formatEpochRange(2, 3, epochLen)}) after your first deposit.`}
+                      ? `No rewards yet. The first rewards arrive 3 to 4 epochs (${formatEpochRange(3, 4, epochLen)}) after your first deposit on a reward-paying pool${producerListOr ? ` (${producerListOr})` : ''}.`
+                      : `No rewards yet. The first rewards arrive 3 to 4 epochs (${formatEpochRange(3, 4, epochLen)}) after your first deposit.`}
                 </p>
               )
               : hist.length < 3 ? <EpochRows hist={hist} />
@@ -506,6 +530,8 @@ export function PoolsPage({
   myGroupId,
   walletPool,
   isDevnet,
+  cooldownEpochs,
+  producingTickers,
   onSetPoolState,
   busyPoolId,
 }: {
@@ -514,6 +540,8 @@ export function PoolsPage({
   myGroupId?: string
   walletPool?: boolean
   isDevnet?: boolean
+  cooldownEpochs?: number
+  producingTickers?: readonly string[]
   onSetPoolState?: (poolId: string, state: SimPoolState) => void
   busyPoolId?: string | null
 }) {
@@ -521,12 +549,14 @@ export function PoolsPage({
   const [groupId, setGroupId] = useState<string | undefined>(undefined)
   const group = groups?.find((g) => g.id === (groupId ?? home)) ?? groups?.[0]
   const marked = group && group.pools.some((p) => p.id === currentId) ? currentId : undefined
+  const activeCooldown = cooldownEpochs ?? (isDevnet ? 1 : 3)
+  const producerListAnd = formatTickerList(producingTickersFromGroups(groups, producingTickers), 'and')
   return (
     <>
       <div className="pagehead">
         <p className="pagehead-text">
           The pools Vigil watches, by group, ranked by eligibility and recent annualised delegator return.
-          Vigil moves stake when the current pool becomes ineligible, or when another eligible pool beats it by more than 5% relative after a 3-epoch cool-down.
+          Vigil moves stake when the current pool becomes ineligible, or when another eligible pool beats it by more than 5% relative after a {activeCooldown}-epoch cool-down.
         </p>
         {groups && (
           <div className="tabs" role="tablist" aria-label="Pool group">
@@ -542,7 +572,10 @@ export function PoolsPage({
 
       {isDevnet && (
         <Notice tone="info" title="Devnet: pool numbers are simulated">
-          Saturation, return, and history are simulated on this local devnet. NORTH, TIDE, REEF, and GULL run real block-producing nodes and pay real rewards; their margin, cost, pledge, and minted blocks come from the chain.
+          Saturation, return, and history are simulated on this local devnet.{' '}
+          {producerListAnd
+            ? `${producerListAnd} run real block-producing nodes and pay real rewards; their margin, cost, and pledge match their on-chain registrations, and their minted blocks come from the chain.`
+            : 'Pools marked "Pays rewards on this devnet" run real block-producing nodes and pay real rewards; their margin, cost, and pledge match their on-chain registrations, and their minted blocks come from the chain.'}
         </Notice>
       )}
 
@@ -575,12 +608,25 @@ export function PoolsPage({
 
 /* ---------- /app/rewards ---------- */
 
-export function RewardsPage({ account, activity, actions, isDevnet }: { account: Account; activity: ActivityItem[]; actions: Actions; isDevnet?: boolean }) {
+export function RewardsPage({
+  account,
+  activity,
+  actions,
+  isDevnet,
+  producingTickers,
+}: {
+  account: Account
+  activity: ActivityItem[]
+  actions: Actions
+  isDevnet?: boolean
+  producingTickers?: readonly string[]
+}) {
   const f = useFigures(account)
   const { r, hist, last } = f
   const closed = account.status === 'closed'
   const lock = actions.busy ? 'Wait for the pending transaction' : undefined
   const epochLen = account.epochLengthSec ?? DEFAULT_EPOCH_LENGTH_SEC
+  const producerListOr = formatTickerList(producingTickersFromGroups([account.group], producingTickers), 'or')
   return (
     <>
       <div className="stats stats-3">
@@ -616,8 +662,8 @@ export function RewardsPage({ account, activity, actions, isDevnet }: { account:
                   {r > 0n
                     ? 'Total withdrawable rewards are shown above; per-epoch reward history is not available yet.'
                     : isDevnet
-                      ? `No rewards yet. The first rewards arrive 2 to 3 epochs (${formatEpochRange(2, 3, epochLen)}) after your first deposit on a reward-paying pool (NORTH, TIDE, REEF, or GULL).`
-                      : `No rewards yet. The first rewards arrive 2 to 3 epochs (${formatEpochRange(2, 3, epochLen)}) after your first deposit.`}
+                      ? `No rewards yet. The first rewards arrive 3 to 4 epochs (${formatEpochRange(3, 4, epochLen)}) after your first deposit on a reward-paying pool${producerListOr ? ` (${producerListOr})` : ''}.`
+                      : `No rewards yet. The first rewards arrive 3 to 4 epochs (${formatEpochRange(3, 4, epochLen)}) after your first deposit.`}
                 </p>
               )
               : <EpochRows hist={hist} />}
@@ -672,7 +718,7 @@ export function ActivityPage({ account, activity, network = 'preprod', isDevnet 
           {!isDevnet && <ExtLink href={explorerAddressUrl(account.address, network)}>Account address on the explorer</ExtLink>}
         </Card>
         <Card title="After a move">
-          <p className="prose">Rewards follow a pool change after 2 to 3 epochs ({formatEpochRange(2, 3, epochLen)}). Until then the earlier pool&apos;s rewards keep arriving.</p>
+          <p className="prose">Rewards follow a pool change after 3 to 4 epochs ({formatEpochRange(3, 4, epochLen)}). Until then the earlier pool&apos;s rewards keep arriving.</p>
         </Card>
       </div>
     </div>
@@ -793,7 +839,7 @@ export function ConnectPanel({ page, groups, groupsError, onRetryGroups, actions
 /* ---------- connected, no account: the other pages ---------- */
 
 const NEED_TEXT: Record<string, [string, string]> = {
-  rewards: ['No rewards yet', 'Rewards appear here once you have a Vigil account with ADA in it. The first arrive 2 to 3 epochs after your first deposit.'],
+  rewards: ['No rewards yet', 'Rewards appear here once you have a Vigil account with ADA in it. The first arrive 3 to 4 epochs after your first deposit.'],
   activity: ['No activity yet', 'When you have an account, every move Vigil makes is listed here with its reason.'],
   account: ['You have no Vigil account', 'Opening one costs a refundable 2 ADA deposit and moves none of your ADA.'],
 }

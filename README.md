@@ -10,17 +10,17 @@ pool without ever taking control of their ADA or rewards.
 *A live Vigil account on preprod, after the operator moved it off a pool that
 had stopped making blocks.*
 
-Run the full lifecycle locally in about ten minutes with `just dev` — see
+Run the full lifecycle locally in about ten minutes with `just dev`; see
 [Run it locally](#run-it-locally). For the live public-network deployment, see
 [Preprod deployment](#preprod-deployment).
 
 ## Run it locally
 
-On preprod an epoch lasts five days and staking rewards take two to three epochs
-to arrive. Running Vigil locally uses a Yaci DevKit devnet with 60-second epochs
-so you can watch pool incidents, automatic operator re-delegations, real staking
-rewards, and the 5% withdrawal fee in one sitting — with no wallet extension and
-no provider key.
+On preprod an epoch lasts five days and staking rewards take three to four
+epochs to arrive. Running Vigil locally uses a Yaci DevKit devnet with
+60-second epochs so you can watch pool incidents, automatic operator
+re-delegations, real staking rewards, and the 5% withdrawal fee in one sitting,
+with no wallet extension and no provider key.
 
 Requirements: [just](https://just.systems), [Aiken](https://aiken-lang.org)
 `v1.1.24`, Node.js `>= 22` and `npm`, and
@@ -33,9 +33,10 @@ Start everything with one command from the repository root:
 just dev
 ```
 
-Startup takes about two to three minutes (including verifying that all four
-producing pools are forging on one chain with `node-1`) and prints
-`Vigil is running at http://localhost:5173`. It starts:
+Startup takes about three to four minutes (including verifying that all four
+producing pools have forged blocks on one chain with `node-1` across two
+completed epochs) and prints `Vigil is running at http://localhost:5173`. It
+starts:
 
 - A local Yaci DevKit devnet with 60-second epochs (`--block-time 2`,
   `activeSlotsCoeff = 0.5`, `securityParam = 5`).
@@ -72,18 +73,23 @@ Walk-through (about 10 minutes):
 8. Optionally, trigger **Announce retirement** on `NORTH` to watch the operator
    move your stake to `TIDE` and earn rewards there as well.
 9. Open **Account**, click **Close account** (returns the 2 ADA deposit and
-   revokes Vigil's staking script), then click **Move ADA to your wallet** to
-   send the 5,000 ADA back.
+   deregisters the account's staking script), then click **Move ADA to your
+   wallet** to send the 5,000 ADA back.
 10. Press `Ctrl-C` in the terminal to stop the web app, devnet service, extra
     block producers, and devnet, and clear the temporary devnet files.
 
 **What is real and what is simulated:** The five `cardano-node` processes,
 Plutus V3 `account` validator, ContractsLibrary Settings UTxO, every transaction
 and fee, label `84445` metadata, operator re-delegations, and staking rewards
-from `NORTH`, `TIDE`, `REEF`, and `GULL` are real Cardano ledger state. Because Yaci Store exposes no pool-metrics endpoints, pool saturation, return
-rates, 5-epoch histories, and the incident toggles (`healthy`, `saturated`,
-`retiring`, `stopped`) are served by the local pool simulator, and the other 28
-registered pools do not run nodes behind them.
+from `NORTH`, `TIDE`, `REEF`, and `GULL` are real Cardano ledger state, and the
+block counts shown for those four pools come directly from the devnet indexer
+(zero until a pool starts forging). Because Yaci Store exposes no pool-metrics
+endpoints, pool saturation, return rates, 5-epoch histories, and the incident
+toggles (`healthy`, `saturated`, `retiring`, `stopped`) are served by the local
+pool simulator, and the other 28 registered pools do not run nodes behind them.
+The devnet operator also shortens the return-driven cool-down from 3 epochs to
+1 epoch (`cooldownEpochs: 1`) so return-driven moves fit a short local session;
+incident moves never wait for cool-down on any network.
 
 ## Preprod deployment
 
@@ -221,16 +227,16 @@ Not yet:
   not been tried yet. The web app has been driven in real Chromium against the
   local devnet with the built-in devnet wallet (`just test-e2e`), and in
   headless Edge on preprod with an injected CIP-30 signing wallet.
-- A reward withdrawal on preprod, where rewards take two to three five-day
+- A reward withdrawal on preprod, where rewards take three to four five-day
   epochs to arrive. Both `just test` and `just test-e2e` verify real reward
   withdrawals and the 5% fee on the local devnet.
 
 ## Repository layout
 
 - `on-chain/` — Aiken validator (`account`), Settings reader, and unit tests; produces `blueprint/plutus.json`.
-- `off-chain/` — TypeScript library (`vigil-off-chain`), CLI, pool simulator, devnet service, and unit/integration tests.
-- `frontend/` — React + Vite web app (`vigil-frontend`), offline unit/DOM tests, and Playwright browser E2E tests.
-- `devnet/` — Yaci DevKit scripts, multi-pool producer launcher, `just dev` stack runner, and integration smoke test.
+- `off-chain/`: TypeScript library (`vigil-off-chain`), CLI, pool simulator, devnet service, and unit/integration tests.
+- `frontend/`: React + Vite web app (`vigil-frontend`), offline unit/DOM tests, and Playwright browser E2E tests.
+- `devnet/`: Yaci DevKit scripts, multi-pool producer launcher, `just dev` stack runner, and integration smoke test.
 - `blueprint/` — Generated CIP-57 Plutus blueprint (`plutus.json`, gitignored).
 - `spec/` — Protocol specification ([spec/vigil.md](spec/vigil.md)).
 - `docs/` — Build and environment notes ([docs/FRICTION.md](docs/FRICTION.md)).
@@ -244,7 +250,7 @@ Tools:
 - [just](https://just.systems)
 - [Aiken](https://aiken-lang.org) `v1.1.24` (see `on-chain/aiken.toml`)
 - Node.js `>= 22` and `npm` (see `off-chain/package.json`)
-- [Yaci DevKit](https://devkit.yaci.xyz) (`yaci-devkit`) — required for `just dev`, `just test-e2e`, `just test-frontend-e2e`, and `CARDANO_INIT_REQUIRE_DEVNET=1 just test` (skipped by plain `just test` when absent; see [docs/FRICTION.md](docs/FRICTION.md) for Linux arm64 Docker notes).
+- [Yaci DevKit](https://devkit.yaci.xyz) (`yaci-devkit`): required for `just dev`, `just test-e2e`, `just test-frontend-e2e`, and `CARDANO_INIT_REQUIRE_DEVNET=1 just test` (skipped by plain `just test` when absent; see [docs/FRICTION.md](docs/FRICTION.md) for Linux arm64 Docker notes).
 
 Commands from the repository root:
 

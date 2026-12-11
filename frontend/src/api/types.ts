@@ -25,7 +25,6 @@ export interface Pool {
   fixedCost: bigint
   pledge: bigint
   liveStake?: bigint
-  blocksMinted?: number
   /** epoch the pool retires (retiring) or retired (retired) in */
   retiringEpoch?: number
   /** reason when ineligible for non-saturation/retirement causes (e.g. pledge not met, no blocks) */
@@ -104,7 +103,7 @@ export interface Account {
   operatorPaused: boolean
   advice: Advice
   currentEpoch: number
-  /** length of one epoch in seconds (432,000 on preprod/mainnet; 30 on local devnet) */
+  /** length of one epoch in seconds (432,000 on preprod/mainnet; 60 on local devnet) */
   epochLengthSec?: number
   /** oldest first */
   rewardHistory: RewardEpoch[]
@@ -150,8 +149,12 @@ export interface SetupStatus {
   providerLabel: string | null
   /** true when connected to a local Yaci devnet */
   isDevnet?: boolean
-  /** epoch length in seconds (432,000 on preprod/mainnet, 86,400 on preview, 30 on local devnet) */
+  /** epoch length in seconds (432,000 on preprod/mainnet, 86,400 on preview, 60 on local devnet) */
   epochLengthSec?: number
+  /** active operator cool-down in epochs (3 on public networks, 1 on local devnet) */
+  cooldownEpochs?: number
+  /** tickers of real block-producing pools on the local devnet, from devnet-service config */
+  producingTickers?: string[]
   /** true when the local devnet pool simulator / service API is reachable */
   devnetServiceAvailable?: boolean
 }

@@ -1,10 +1,15 @@
-// Built-in browser key wallet for a local Yaci devnet only.
-// Dynamically imported only when the active provider kind is `yaci`, so preprod
-// visitors never download or execute this module. Refuses to construct off devnet.
+// Built-in browser key wallet for a local loopback Yaci devnet only.
+// Dynamically imported only in dev/local-devnet runs so production preprod builds
+// never bundle this module or MeshWallet. Refuses to construct off a local devnet.
 import { MeshWallet } from '@meshsdk/core'
 import type { VigilProvider } from 'vigil-off-chain'
 import type { ConnectedWallet } from './live'
-import type { ProviderConfig, StorageLike } from './provider'
+import {
+  DEVNET_UNREACHABLE_MESSAGE,
+  isLocalDevnetProvider,
+  type ProviderConfig,
+  type StorageLike,
+} from './provider'
 
 export const DEVNET_WALLET_ID = 'vigil-devnet'
 export const DEVNET_WALLET_LABEL = 'Devnet wallet (test keys, this machine only)'
@@ -24,35 +29,32 @@ export interface CreateDevnetWalletOptions {
   storage?: StorageLike
   /** Devnet service base URL (e.g. `/devnet-api`), used for `POST /topup`. */
   devnetServiceUrl?: string | null
-  /** Fallback Yaci admin base URL (e.g. `/yaci-admin`), used if devnet service is absent. */
-  yaciAdminUrl?: string | null
   fetch?: typeof fetch
   initialTopUpAda?: number
 }
 
-function loadOrCreateMnemonic(storage: StorageLike | undefined): string[] {
-  if (storage) {
-    try {
-      const raw = storage.getItem(DEVNET_WALLET_STORAGE_KEY)
-      if (raw) {
-        const parsed = JSON.parse(raw) as unknown
-        if (Array.isArray(parsed) && parsed.length >= 12 && parsed.every((w) => typeof w === 'string' && w.trim())) {
-          return parsed
-        }
-      }
-    } catch {
-      // fall through to brew fresh devnet mnemonic
+function loadStoredMnemonic(storage: StorageLike | undefined): string[] | null {
+  if (!storage) return null
+  try {
+    const raw = storage.getItem(DEVNET_WALLET_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as unknown
+    if (Array.isArray(parsed) && parsed.length >= 12 && parsed.every((w) => typeof w === 'string' && w.trim())) {
+      return parsed
     }
+  } catch {
+    // ignore corrupt stored value
   }
-  const brewed = MeshWallet.brew()
-  const words = Array.isArray(brewed) ? brewed : String(brewed).trim().split(/\s+/)
+  return null
+}
+
+function saveStoredMnemonic(storage: StorageLike | undefined, words: string[]): void {
   // Stored under a devnet-only key; never logged or displayed anywhere.
   try {
     storage?.setItem(DEVNET_WALLET_STORAGE_KEY, JSON.stringify(words))
   } catch {
     // ignore quota errors
   }
-  return words
 }
 
 async function readAddressLovelace(provider: VigilProvider, address: string): Promise<bigint> {
@@ -67,30 +69,28 @@ async function requestTopUp(
   address: string,
   ada: number,
   devnetServiceUrl: string | null | undefined,
-  yaciAdminUrl: string | null | undefined,
   fetchImpl: typeof fetch,
 ): Promise<void> {
+  if (!devnetServiceUrl) {
+    throw new Error(DEVNET_UNREACHABLE_MESSAGE)
+  }
   const amount = Math.round(ada)
-  if (devnetServiceUrl) {
-    const res = await fetchImpl(`${devnetServiceUrl.replace(/\/+$/, '')}/topup`, {
+  let res: Response
+  try {
+    res = await fetchImpl(`${devnetServiceUrl.replace(/\/+$/, '')}/topup`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ address, ada: amount }),
     })
-    if (res.ok) return
-    const text = await res.text().catch(() => '')
-    throw new Error(`Devnet top-up failed (HTTP ${res.status}): ${text || 'faucet unavailable'}`)
+  } catch {
+    throw new Error(DEVNET_UNREACHABLE_MESSAGE)
   }
-  const adminBase = (yaciAdminUrl || '/yaci-admin').replace(/\/+$/, '')
-  const res = await fetchImpl(`${adminBase}/local-cluster/api/addresses/topup`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ address, adaAmount: amount }),
-  })
-  if (!res.ok) {
-    const text = await res.text().catch(() => '')
-    throw new Error(`Devnet faucet failed (HTTP ${res.status}): ${text || 'faucet unavailable'}`)
+  if (res.ok) return
+  if (res.status === 502 || res.status === 503 || res.status === 504) {
+    throw new Error(DEVNET_UNREACHABLE_MESSAGE)
   }
+  const text = await res.text().catch(() => '')
+  throw new Error(`Devnet top-up failed (HTTP ${res.status}): ${text || 'faucet unavailable'}`)
 }
 
 async function waitForBalanceAtLeast(
@@ -108,21 +108,26 @@ async function waitForBalanceAtLeast(
 }
 
 /**
- * Construct the built-in browser key wallet for a local Yaci devnet.
- * Throws unconditionally if `config.kind !== 'yaci'`.
+ * Construct the built-in browser key wallet for a local loopback Yaci devnet.
+ * Throws unconditionally unless `config` is a loopback or dev-proxied `yaci` provider.
  */
 export async function createDevnetWallet(options: CreateDevnetWalletOptions): Promise<DevnetWalletHandle> {
-  if (options.config?.kind !== 'yaci') {
+  if (!isLocalDevnetProvider(options.config)) {
     throw new Error('Devnet wallet is only available on a local Yaci devnet.')
   }
 
   const fetchImpl = options.fetch ?? globalThis.fetch
-  const words = loadOrCreateMnemonic(options.storage)
+  const stored = loadStoredMnemonic(options.storage)
+  const brewed = stored ?? (() => {
+    const raw = MeshWallet.brew()
+    return Array.isArray(raw) ? raw : String(raw).trim().split(/\s+/)
+  })()
+
   const meshWallet = new MeshWallet({
     networkId: 0,
     fetcher: options.provider,
     submitter: options.provider,
-    key: { type: 'mnemonic', words },
+    key: { type: 'mnemonic', words: brewed },
   })
   await meshWallet.init()
   const address = await meshWallet.getChangeAddress()
@@ -130,17 +135,22 @@ export async function createDevnetWallet(options: CreateDevnetWalletOptions): Pr
   const topUp = async (ada = DEFAULT_DEVNET_TOPUP_ADA): Promise<void> => {
     const before = await readAddressLovelace(options.provider, address)
     const target = before + BigInt(Math.round(ada)) * 1_000_000n
-    await requestTopUp(address, ada, options.devnetServiceUrl, options.yaciAdminUrl, fetchImpl)
+    await requestTopUp(address, ada, options.devnetServiceUrl, fetchImpl)
     await waitForBalanceAtLeast(options.provider, address, target)
   }
 
   // Auto-fund a fresh or empty devnet wallet with 10,000 test ADA on first connect.
+  // Persist a newly brewed mnemonic only after initial funding succeeds so a dead
+  // devnet never leaves an unused seed in localStorage.
   const initialAda = options.initialTopUpAda ?? DEFAULT_DEVNET_TOPUP_ADA
   if (initialAda > 0) {
     const current = await readAddressLovelace(options.provider, address)
     if (current < 10_000_000n) {
       await topUp(initialAda)
     }
+  }
+  if (!stored) {
+    saveStoredMnemonic(options.storage, brewed)
   }
 
   // Query `options.provider` directly for UTxOs/balance rather than MeshWallet's 10s cache

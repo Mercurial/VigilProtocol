@@ -21,6 +21,7 @@ import { formatDecision } from "./optimizer.js";
 import type { PoolSource } from "./pools.js";
 import { settingsRefFor } from "./settings.js";
 import {
+  DEVNET_COOLDOWN_EPOCHS,
   type DevnetPublicConfig,
   isSimPoolState,
   PoolSimulator,
@@ -37,7 +38,6 @@ export type DevnetServiceOptions = {
   env: ProviderEnv;
   runDir: string;
   port?: number;
-  host?: string;
   /** Operator pass interval in seconds (default 15, so moves land well under 60s). */
   intervalSec?: number;
   /** Minimum stake for operator admission (default 100 ADA). */
@@ -127,12 +127,82 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   const body = JSON.stringify(payload);
   res.writeHead(status, {
     "Content-Type": "application/json",
-    "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type",
     "Cache-Control": "no-store",
   });
   res.end(body);
+}
+
+export type BlockSyncState = {
+  currentEpoch: number;
+  epochSlot: number;
+  slotTimeMs: number;
+  lastScannedHeight: number;
+};
+
+/**
+ * Single-flight block scanner for Yaci Store. Concurrent calls share the active
+ * scan promise, and each height is passed to `recordRealBlock` so re-scans
+ * cannot double-count any block.
+ */
+export function createBlockSyncer(options: {
+  indexerBase: string;
+  simulator: PoolSimulator;
+  isStopped?: () => boolean;
+  fetchImpl?: typeof fetch;
+}): {
+  sync: () => Promise<void>;
+  state: () => BlockSyncState;
+} {
+  const base = options.indexerBase.replace(/\/+$/, "");
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  const isStopped = options.isStopped ?? (() => false);
+
+  let currentEpoch = 0;
+  let epochSlot = 0;
+  let slotTimeMs = Date.now();
+  let lastScannedHeight = 0;
+  let syncing: Promise<void> | undefined;
+
+  async function scan(): Promise<void> {
+    try {
+      const latestRes = await fetchImpl(`${base}/blocks/latest`, {
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (!latestRes.ok) return;
+      const latest = (await latestRes.json()) as LatestBlockRaw;
+      if (typeof latest.epoch === "number") currentEpoch = latest.epoch;
+      if (typeof latest.epoch_slot === "number") epochSlot = latest.epoch_slot;
+      if (typeof latest.time === "number" && latest.time > 0) {
+        slotTimeMs = latest.time * 1000;
+      }
+      const height = typeof latest.height === "number" ? latest.height : 0;
+      if (height <= lastScannedHeight) return;
+
+      // On first sync, scan from block 1 so real producer blocks are counted from genesis.
+      const from = lastScannedHeight === 0 ? 1 : lastScannedHeight + 1;
+      for (let h = from; h <= height && !isStopped(); h++) {
+        const res = await fetchImpl(`${base}/blocks/${h}`, {
+          signal: AbortSignal.timeout(3_000),
+        });
+        if (!res.ok) break;
+        const b = (await res.json()) as LatestBlockRaw;
+        if (typeof b.slot_leader === "string" && typeof b.epoch === "number") {
+          options.simulator.recordRealBlock(b.slot_leader, b.epoch, h);
+        }
+        lastScannedHeight = h;
+      }
+    } catch {
+      // Transient indexer hiccup; retry on next tick.
+    }
+  }
+
+  return {
+    sync: () =>
+      (syncing ??= scan().finally(() => {
+        syncing = undefined;
+      })),
+    state: () => ({ currentEpoch, epochSlot, slotTimeMs, lastScannedHeight }),
+  };
 }
 
 export async function startDevnetService(options: DevnetServiceOptions): Promise<{
@@ -176,57 +246,27 @@ export async function startDevnetService(options: DevnetServiceOptions): Promise
   await operatorWallet.init();
 
   const simulator = new PoolSimulator(config.pools, config.seed);
+  const cooldownEpochs = config.cooldownEpochs ?? DEVNET_COOLDOWN_EPOCHS;
   const settingsRef = settingsRefFor(config.deployment, 0);
   const metadataSource = createMetadataLabelSource(options.env.provider);
   const minStakeLovelace = options.minStakeLovelace ?? DEFAULT_MIN_STAKE_LOVELACE;
   const intervalMs = Math.max(5, options.intervalSec ?? 15) * 1_000;
 
-  let currentEpoch = 0;
-  let epochSlot = 0;
-  let slotTimeMs = Date.now();
-  let lastScannedHeight = 0;
   let stopped = false;
   let topupQueue: Promise<void> = Promise.resolve();
 
-  // Poll Yaci Store for latest epoch/slot and scan new blocks for real producer block counts.
-  async function syncBlocks(): Promise<void> {
-    try {
-      const latestRes = await fetch(`${indexerBase}/blocks/latest`, {
-        signal: AbortSignal.timeout(5_000),
-      });
-      if (!latestRes.ok) return;
-      const latest = (await latestRes.json()) as LatestBlockRaw;
-      if (typeof latest.epoch === "number") currentEpoch = latest.epoch;
-      if (typeof latest.epoch_slot === "number") epochSlot = latest.epoch_slot;
-      if (typeof latest.time === "number" && latest.time > 0) {
-        slotTimeMs = latest.time * 1000;
-      }
-      const height = typeof latest.height === "number" ? latest.height : 0;
-      if (height <= lastScannedHeight) return;
-
-      // On first sync, scan from block 1 so real producer blocks are counted from genesis.
-      const from = lastScannedHeight === 0 ? 1 : lastScannedHeight + 1;
-      for (let h = from; h <= height && !stopped; h++) {
-        const res = await fetch(`${indexerBase}/blocks/${h}`, {
-          signal: AbortSignal.timeout(3_000),
-        });
-        if (!res.ok) break;
-        const b = (await res.json()) as LatestBlockRaw;
-        if (typeof b.slot_leader === "string" && typeof b.epoch === "number") {
-          simulator.recordRealBlock(b.slot_leader, b.epoch);
-        }
-        lastScannedHeight = h;
-      }
-    } catch {
-      // Transient indexer hiccup; retry on next tick.
-    }
-  }
+  const blockSyncer = createBlockSyncer({
+    indexerBase,
+    simulator,
+    isStopped: () => stopped,
+  });
+  const syncBlocks = () => blockSyncer.sync();
 
   await syncBlocks();
 
   const inMemoryPoolSource: PoolSource = {
     async fetchPools(poolIds: string[]) {
-      const snap = simulator.snapshot(currentEpoch);
+      const snap = simulator.snapshot(blockSyncer.state().currentEpoch);
       const byId = new Map(snap.map((p) => [p.id, PoolSimulator.toPoolMetrics(p)]));
       return poolIds.map((id) => {
         const found = simulator.findPool(id);
@@ -243,6 +283,7 @@ export async function startDevnetService(options: DevnetServiceOptions): Promise
     passRunning = true;
     try {
       await syncBlocks();
+      const { currentEpoch } = blockSyncer.state();
       const entries = await fetchVigilMetadataEntries(metadataSource);
       const accounts = await discoverAccounts({
         provider,
@@ -265,9 +306,9 @@ export async function startDevnetService(options: DevnetServiceOptions): Promise
           minFeeBps: config.deployment.feeBps,
           minStakeLovelace,
         },
-        // Hard moves (stopped, retiring, saturated) never wait for cool-down; set 1-epoch
-        // cool-down on devnet so short-epoch sessions stay responsive without changing defaults.
-        thresholds: { cooldownEpochs: 1 },
+        // Hard moves (stopped, retiring, saturated) never wait for cool-down; devnet
+        // shortens return-driven cool-down so short-epoch sessions stay responsive.
+        thresholds: { cooldownEpochs },
         currentEpoch,
         metadataSource,
         confirmTimeoutMs: 45_000,
@@ -366,13 +407,10 @@ export async function startDevnetService(options: DevnetServiceOptions): Promise
   tipTimer?.unref();
 
   const server = createServer(async (req, res) => {
-    if (req.method === "OPTIONS") {
-      sendJson(res, 204, {});
-      return;
-    }
     const rawUrl = req.url ?? "/";
     const parsedUrl = new URL(rawUrl, "http://127.0.0.1");
     const pathname = parsedUrl.pathname.replace(/\/+$/, "") || "/";
+    const { currentEpoch, epochSlot, slotTimeMs } = blockSyncer.state();
 
     try {
       if (req.method === "GET" && pathname === "/health") {
@@ -388,6 +426,7 @@ export async function startDevnetService(options: DevnetServiceOptions): Promise
       if (req.method === "GET" && pathname === "/config") {
         sendJson(res, 200, {
           ...config,
+          cooldownEpochs,
           currentEpoch,
           epochSlot,
           slotTimeMs,
@@ -477,7 +516,7 @@ export async function startDevnetService(options: DevnetServiceOptions): Promise
     }
   });
 
-  const host = options.host ?? "127.0.0.1";
+  const host = "127.0.0.1";
   const port = options.port ?? 8787;
   await new Promise<void>((resolveListen, rejectListen) => {
     server.once("error", rejectListen);
@@ -492,7 +531,7 @@ export async function startDevnetService(options: DevnetServiceOptions): Promise
   const url = `http://${host}:${actualPort}`;
   console.log(
     `[devnet-service] Listening on ${url} (operator every ${Math.round(intervalMs / 1000)}s, ` +
-      `epoch ${currentEpoch}, ${config.epochLengthSec}s epochs)`,
+      `epoch ${blockSyncer.state().currentEpoch}, ${config.epochLengthSec}s epochs)`,
   );
 
   // Run an initial operator pass shortly after start.

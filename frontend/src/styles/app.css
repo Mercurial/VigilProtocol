@@ -279,7 +279,6 @@ svg .pool-logo { box-shadow: none; }
 .poolhead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .poolhead-ticker { font-family: var(--mono); font-size: 20px; font-weight: 500; }
 .poolhead-name { font-size: 14px; color: var(--muted); }
-.poolhead-minted { margin-left: auto; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 
 .facts {
   display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px 24px;
@@ -946,7 +945,6 @@ a.btn { text-decoration: none; }
   .card-body { padding: 14px 16px 16px; }
   .card-flush { padding: 0; }
   .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .poolhead-minted { margin-left: 0; flex-basis: 100%; }
   .anatomy-legend { grid-template-columns: 1fr; gap: 10px; }
   .perms { grid-template-columns: 1fr; gap: 18px; }
   .dialog-wide .perms-compact { grid-template-columns: 1fr; }

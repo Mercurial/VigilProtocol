@@ -613,7 +613,7 @@ export function TxDialog({
       <>
         <Receipt quote={quote} />
         {rewards === 0n ? (
-          <Notice tone="info" title="No rewards yet">The first rewards arrive 2 to 3 epochs after your first deposit.</Notice>
+          <Notice tone="info" title="No rewards yet">The first rewards arrive 3 to 4 epochs after your first deposit.</Notice>
         ) : nothingArrives ? (
           <Notice tone="warn" title="These rewards are smaller than the cost of withdrawing">
             A non-zero fee must meet the ledger minimum output ({formatAda(account.minFeeLovelace)} ADA), so nothing would arrive. Rewards left here keep earning. Waiting costs nothing.
@@ -681,7 +681,7 @@ export function TxDialog({
     done = <p>Your stake part is delegated to <strong>{ctx.startPool?.ticker}</strong>{ctx.startPool ? `, ${percent(ctx.startPool.saturation)}% saturated` : ''}. Nothing has been deposited yet.</p>
     next = <Button variant="primary" size="lg" block onClick={() => onNext('deposit')}>Deposit ADA</Button>
   } else if (kind === 'deposit') {
-    done = <p><Ada lovelace={seen} /> is in your account. It starts earning after 2 to 3 epochs ({formatEpochRange(2, 3, effectiveEpochLen)}).</p>
+    done = <p><Ada lovelace={seen} /> is in your account. It starts earning after 3 to 4 epochs ({formatEpochRange(3, 4, effectiveEpochLen)}).</p>
   } else if (kind === 'withdraw') {
     done = <p><Ada lovelace={seen} /> is on its way to your wallet. Your deposit keeps earning.</p>
   } else if (kind === 'reclaim') {

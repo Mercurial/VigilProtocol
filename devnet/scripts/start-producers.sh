@@ -8,7 +8,7 @@
 #
 # Usage:
 #   sh devnet/scripts/start-producers.sh [run_dir]                 # starts 4 producers + restarts node-1 with full-mesh topology
-#   sh devnet/scripts/start-producers.sh --verify-chain [run_dir]  # waits until all 5 tips agree (<=2) and all 4 pools appear on node-1
+#   sh devnet/scripts/start-producers.sh --verify-chain [run_dir]  # waits until all 5 tips agree (<=2) and all 4 pools forged in the last 2 completed epochs
 #   sh devnet/scripts/start-producers.sh --stop [run_dir]          # stops native/container producer nodes
 set -eu
 
@@ -26,6 +26,7 @@ esac
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 REPO_ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)"
+HELPER="$SCRIPT_DIR/producers-helper.mjs"
 RUN_DIR="${1:-$REPO_ROOT/devnet/.run}"
 ADMIN_URL="${YACI_ADMIN_URL:-http://127.0.0.1:10000}"
 API_URL="${INDEXER_URL:-http://127.0.0.1:8080/api/v1}"
@@ -59,135 +60,7 @@ if [ "$MODE" = "verify" ]; then
     echo "✗ One-chain check failed: missing $TOPO_META (start-producers.sh has not run)." >&2
     exit 1
   fi
-  TIMEOUT_SEC="${VERIFY_CHAIN_TIMEOUT_SEC:-300}"
-  node -e '
-const fs = require("node:fs");
-const { execFileSync } = require("node:child_process");
-
-const metaPath = process.argv[1];
-const apiUrl = process.argv[2].replace(/\/+$/, "");
-const timeoutSec = Math.max(30, Number(process.argv[3] || 300));
-const meta = JSON.parse(fs.readFileSync(metaPath, "utf-8"));
-
-function queryTip(socketPath) {
-  const cliArgs = ["latest", "query", "tip", "--testnet-magic", String(meta.magic), "--socket-path", socketPath];
-  let out;
-  if (meta.mode === "docker") {
-    out = execFileSync("docker", ["exec", meta.container, meta.cliBin, ...cliArgs], {
-      encoding: "utf-8",
-      timeout: 5000,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-  } else {
-    out = execFileSync(meta.cliBin, cliArgs, {
-      encoding: "utf-8",
-      timeout: 5000,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-  }
-  const parsed = JSON.parse(out);
-  return {
-    block: typeof parsed.block === "number" ? parsed.block : -1,
-    epoch: typeof parsed.epoch === "number" ? parsed.epoch : -1,
-    slot: typeof parsed.slot === "number" ? parsed.slot : -1,
-  };
-}
-
-const byLeader = new Map();
-const counts = new Map();
-for (const p of meta.producers) {
-  byLeader.set(p.poolHash.toLowerCase(), p.ticker);
-  byLeader.set(p.poolId.toLowerCase(), p.ticker);
-  counts.set(p.ticker, 0);
-}
-
-let lastScanned = 0;
-
-async function scanStoreBlocks() {
-  const latestRes = await fetch(`${apiUrl}/blocks/latest`, { signal: AbortSignal.timeout(5000) });
-  if (!latestRes.ok) return null;
-  const latest = await latestRes.json();
-  const height = Number(latest.height ?? 0);
-  const epoch = Number(latest.epoch ?? 0);
-  for (let h = lastScanned + 1; h <= height; h++) {
-    const res = await fetch(`${apiUrl}/blocks/${h}`, { signal: AbortSignal.timeout(3000) });
-    if (!res.ok) break;
-    const b = await res.json();
-    const leader = typeof b.slot_leader === "string" ? b.slot_leader.toLowerCase() : "";
-    const ticker = byLeader.get(leader);
-    if (ticker) counts.set(ticker, (counts.get(ticker) || 0) + 1);
-    lastScanned = h;
-  }
-  return { height, epoch };
-}
-
-(async () => {
-  const start = Date.now();
-  const deadline = start + timeoutSec * 1000;
-  let lastLog = 0;
-  let lastSummary = "no data yet";
-
-  while (Date.now() < deadline) {
-    const tips = {};
-    const dead = [];
-    try {
-      tips["node-1"] = queryTip(meta.node1Socket);
-    } catch {
-      dead.push("node-1");
-    }
-    for (const p of meta.producers) {
-      try {
-        tips[p.ticker] = queryTip(p.socketPath);
-      } catch {
-        dead.push(p.ticker);
-      }
-    }
-
-    let store = null;
-    try {
-      store = await scanStoreBlocks();
-    } catch {
-      store = null;
-    }
-
-    const tipBlocks = Object.entries(tips)
-      .filter(([, t]) => t.block >= 0)
-      .map(([name, t]) => [name, t.block]);
-    const nums = tipBlocks.map(([, b]) => b);
-    const spread = nums.length > 0 ? Math.max(...nums) - Math.min(...nums) : 999;
-    const node1Tip = tips["node-1"] ? tips["node-1"].block : -1;
-    const storeLag = store && node1Tip >= 0 ? Math.max(0, node1Tip - store.height) : 999;
-    const missingPools = meta.producers.filter((p) => (counts.get(p.ticker) || 0) === 0).map((p) => p.ticker);
-    const seenCount = meta.producers.length - missingPools.length;
-    const epoch = store ? store.epoch : (tips["node-1"] ? tips["node-1"].epoch : -1);
-    const countsText = meta.producers.map((p) => `${p.ticker}=${counts.get(p.ticker) || 0}`).join(", ");
-    const tipsText = tipBlocks.map(([n, b]) => `${n}=${b}`).join(", ");
-    lastSummary = `epoch ${epoch}, tips(${tipsText}${dead.length ? ", dead=" + dead.join("/") : ""}), spread=${spread}, indexerLag=${storeLag}, blocks(${countsText})`;
-
-    if (dead.length === 0 && spread <= 2 && storeLag <= 2 && missingPools.length === 0) {
-      const elapsed = Math.round((Date.now() - start) / 1000);
-      console.log(
-        `One chain verified in ${elapsed}s at epoch ${epoch}, height ${node1Tip} ` +
-          `(tip spread ${spread}, indexer lag ${storeLag}; blocks on node-1: ${countsText})`,
-      );
-      process.exit(0);
-    }
-
-    const now = Date.now();
-    if (now - lastLog >= 15000) {
-      console.log(
-        `Waiting for all ${meta.producers.length} producing pools on one chain ` +
-          `(${seenCount}/${meta.producers.length} seen, ${lastSummary}) ...`,
-      );
-      lastLog = now;
-    }
-    await new Promise((r) => setTimeout(r, 3000));
-  }
-
-  console.error(`✗ One-chain check failed after ${timeoutSec}s: ${lastSummary}.`);
-  process.exit(1);
-})();
-' "$TOPO_META" "$API_URL" "$TIMEOUT_SEC"
+  node "$HELPER" verify-chain "$TOPO_META" "$API_URL" "${VERIFY_CHAIN_TIMEOUT_SEC:-360}"
   exit 0
 fi
 
@@ -204,6 +77,7 @@ OUT_JSON="$5"
 ADMIN_URL="$6"
 MAGIC="${7:-42}"
 SOCK="$BASE_NODE/node.sock"
+BASE_REAL=$(cd "$BASE_NODE" && pwd -P)
 
 mkdir -p "$WORK_DIR"
 rm -rf "$WORK_DIR"/bp-* "$OUT_JSON"
@@ -253,6 +127,41 @@ wait_utxo() {
     sleep 1
   done
   return 1
+}
+
+# Match only the cardano-node binary for Yaci node-1 (executable ends in cardano-node,
+# port 3001, and running inside/referencing BASE_REAL); refuse if ambiguous.
+find_yaci_node1() {
+  matched=""
+  count=0
+  for pid in $(ps -axo pid=,comm=,args= | awk "\$2 ~ /(^|\\/)cardano-node\$/ && \$0 ~ /--port[[:space:]]+3001([[:space:]]|\$)/{print \$1}"); do
+    args=$(ps -p "$pid" -o args= 2>/dev/null || true)
+    [ -n "$args" ] || continue
+    hit=0
+    case "$args" in
+      *"$BASE_REAL"*|*"$BASE_NODE"*) hit=1 ;;
+    esac
+    if [ "$hit" -eq 0 ] && [ -d "/proc/$pid/cwd" ]; then
+      cwd=$(cd "/proc/$pid/cwd" 2>/dev/null && pwd -P || true)
+      if [ "$cwd" = "$BASE_REAL" ]; then hit=1; fi
+    elif [ "$hit" -eq 0 ] && command -v lsof >/dev/null 2>&1; then
+      cwd=$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n "s/^n//p" | head -n 1 || true)
+      if [ -n "$cwd" ] && [ "$(cd "$cwd" 2>/dev/null && pwd -P || true)" = "$BASE_REAL" ]; then hit=1; fi
+    fi
+    if [ "$hit" -eq 1 ]; then
+      matched="${matched:+$matched }$pid"
+      count=$((count + 1))
+    fi
+  done
+  if [ "$count" -eq 0 ]; then
+    echo "✗ Could not find Yaci node-1 (cardano-node --port 3001 in $BASE_REAL) to apply full-mesh topology." >&2
+    return 1
+  fi
+  if [ "$count" -gt 1 ]; then
+    echo "✗ Refusing to restart node-1: matched $count cardano-node processes in $BASE_REAL ($matched)." >&2
+    return 1
+  fi
+  printf "%s\n" "$matched"
 }
 
 # Pass 1: generate keys/certs and fund all 4 producer owner addresses sequentially.
@@ -427,19 +336,10 @@ done
 sleep 2
 
 # SIGHUP on node-1 reloads localRoots in logs without waking its P2P governor to dial new peers.
-# Restart node-1 once with the full-mesh topology so it immediately establishes 4 hot outbound
-# connections to 3011..3014; yaci-cli, ogmios, and yaci-store reconnect automatically.
+# Restart Yaci node-1 once with the full-mesh topology so it opens 4 hot duplex peers to 3011..3014.
 write_topology "$BASE_NODE/topology.json" 3001
-N1PID=$(ps -axo pid=,args= | awk "/[c]ardano-node.*--port 3001/{print \$1; exit}")
-if [ -z "$N1PID" ]; then
-  echo "✗ Could not find running node-1 (port 3001) to apply full-mesh topology." >&2
-  exit 1
-fi
+N1PID=$(find_yaci_node1)
 N1CMD=$(ps -p "$N1PID" -o args= | sed "s/^[[:space:]]*//")
-N1CWD="$BASE_NODE"
-if [ -d "/proc/$N1PID/cwd" ]; then
-  N1CWD=$(cd "/proc/$N1PID/cwd" && pwd -P)
-fi
 
 kill -TERM "$N1PID" 2>/dev/null || true
 waited=0
@@ -454,37 +354,24 @@ fi
 rm -f "$SOCK"
 
 (
-  cd "$N1CWD"
+  cd "$BASE_REAL"
   LD_LIBRARY_PATH="$(dirname "$NODE"):${LD_LIBRARY_PATH:-}" \
   nohup sh -c "exec $N1CMD" >> "$WORK_DIR/node-1.log" 2>&1 < /dev/null &
   echo $! > "$WORK_DIR/node-1.pid"
 )
 
 # Wait for restarted node-1 and all 4 producers to answer query tip.
-ready=0
-for _ in $(seq 1 30); do
-  if [ -S "$SOCK" ] && "$CLI" latest query tip --testnet-magic "$MAGIC" --socket-path "$SOCK" >/dev/null 2>&1; then
-    ready=1
-    break
-  fi
-  sleep 1
-done
-if [ "$ready" -ne 1 ]; then
-  echo "✗ Restarted node-1 did not reopen its socket within 30s." >&2
-  exit 1
-fi
-for i in 1 2 3 4; do
-  psock="$WORK_DIR/bp-$i/node.sock"
-  pready=0
+for sock in "$SOCK" "$WORK_DIR/bp-1/node.sock" "$WORK_DIR/bp-2/node.sock" "$WORK_DIR/bp-3/node.sock" "$WORK_DIR/bp-4/node.sock"; do
+  ready=0
   for _ in $(seq 1 30); do
-    if [ -S "$psock" ] && "$CLI" latest query tip --testnet-magic "$MAGIC" --socket-path "$psock" >/dev/null 2>&1; then
-      pready=1
+    if [ -S "$sock" ] && "$CLI" latest query tip --testnet-magic "$MAGIC" --socket-path "$sock" >/dev/null 2>&1; then
+      ready=1
       break
     fi
     sleep 1
   done
-  if [ "$pready" -ne 1 ]; then
-    echo "✗ Producer bp-$i did not reopen its socket within 30s." >&2
+  if [ "$ready" -ne 1 ]; then
+    echo "✗ Node socket did not become ready within 30s: $sock" >&2
     exit 1
   fi
 done
@@ -558,75 +445,10 @@ else
     "$magic"
 fi
 
-# Write topology metadata used by `--verify-chain` and devnet-service tip-lag checks.
-node -e '
-const fs = require("node:fs");
-const [producersPath, outPath, mode, container, cliBin, node1Socket, magic] = process.argv.slice(1);
-const producers = JSON.parse(fs.readFileSync(producersPath, "utf-8"));
-const meta = {
-  mode,
-  container: container || undefined,
-  cliBin,
-  magic: Number(magic),
-  node1Socket,
-  producers: producers.map((p) => ({
-    ticker: p.ticker,
-    poolId: p.poolId,
-    poolHash: p.poolHash,
-    socketPath: p.socketPath,
-  })),
-};
-fs.writeFileSync(outPath, JSON.stringify(meta, null, 2) + "\n");
-' "$RUN_DIR/producers.json" "$RUN_DIR/producers-topology.json" \
+node "$HELPER" write-meta \
+  "$RUN_DIR/producers.json" "$RUN_DIR/producers-topology.json" \
   "$TOPO_MODE" "$TOPO_CONTAINER" "$TOPO_CLI" "$TOPO_NODE1_SOCK" "$TOPO_MAGIC"
 
-# Wait for Yaci Store to finish its post-restart N2N reconnect (~8s backoff) and
-# index at least 2 new blocks produced by the restarted node-1 (catching up to lag <= 1).
-node -e '
-const fs = require("node:fs");
-const { execFileSync } = require("node:child_process");
-
-const meta = JSON.parse(fs.readFileSync(process.argv[1], "utf-8"));
-const apiUrl = process.argv[2].replace(/\/+$/, "");
-
-function node1Block() {
-  const cliArgs = ["latest", "query", "tip", "--testnet-magic", String(meta.magic), "--socket-path", meta.node1Socket];
-  const out = meta.mode === "docker"
-    ? execFileSync("docker", ["exec", meta.container, meta.cliBin, ...cliArgs], { encoding: "utf-8", timeout: 5000, stdio: ["ignore", "pipe", "pipe"] })
-    : execFileSync(meta.cliBin, cliArgs, { encoding: "utf-8", timeout: 5000, stdio: ["ignore", "pipe", "pipe"] });
-  return Number(JSON.parse(out).block ?? -1);
-}
-
-const restartBlock = node1Block();
-const targetBlock = restartBlock >= 0 ? restartBlock + 2 : 2;
-const deadline = Date.now() + 60000;
-let lastStore = -1;
-let lastNode1 = restartBlock;
-
-(async () => {
-  while (Date.now() < deadline) {
-    try {
-      const [res, n1] = await Promise.all([
-        fetch(`${apiUrl}/blocks/latest`, { signal: AbortSignal.timeout(5000) }),
-        Promise.resolve().then(() => { try { return node1Block(); } catch { return -1; } }),
-      ]);
-      if (n1 >= 0) lastNode1 = n1;
-      if (res.ok) {
-        const b = await res.json();
-        const h = Number(b.height ?? -1);
-        if (h >= 0) lastStore = h;
-        if (lastStore >= targetBlock && lastNode1 >= 0 && lastNode1 - lastStore <= 1) {
-          process.exit(0);
-        }
-      }
-    } catch {}
-    await new Promise((r) => setTimeout(r, 1500));
-  }
-  console.error(
-    `✗ Yaci Store did not catch up after node-1 topology restart (store=${lastStore}, node-1=${lastNode1}, target>=${targetBlock}).`,
-  );
-  process.exit(1);
-})();
-' "$RUN_DIR/producers-topology.json" "$API_URL"
+node "$HELPER" wait-store "$RUN_DIR/producers-topology.json" "$API_URL"
 
 echo "Started 4 producing pools (NORTH, TIDE, REEF, GULL); wrote $RUN_DIR/producers.json"

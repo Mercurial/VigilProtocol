@@ -112,7 +112,7 @@ const USAGE = {
   devnetSetup:
     "usage: devnet-setup [--producers <path>] [--out-dir <dir>] [--seed <seed>]",
   devnetService:
-    "usage: devnet-service [--dir <dir>] [--port <n>] [--host <addr>] [--interval <seconds>]",
+    "usage: devnet-service [--dir <dir>] [--port <n>] [--interval <seconds>]",
 } as const;
 
 type ArgSpec = {
@@ -1110,7 +1110,7 @@ async function devnetSetup(args: string[]): Promise<void> {
 async function devnetService(args: string[], signal?: AbortSignal): Promise<void> {
   const flags = parseArgs(args, {
     usage: USAGE.devnetService,
-    valueFlags: ["dir", "port", "host", "interval"],
+    valueFlags: ["dir", "port", "interval"],
   });
   const env = requireProviderEnv();
   const runDir = resolve(lastFlag(flags, "dir") ?? "../devnet/.run");
@@ -1121,7 +1121,6 @@ async function devnetService(args: string[], signal?: AbortSignal): Promise<void
     (n) => Number.isInteger(n) && n >= 0 && n <= 65535,
     USAGE.devnetService,
   );
-  const host = lastFlag(flags, "host") ?? "127.0.0.1";
   const intervalSec = parseNumberFlag(
     flags,
     "interval",
@@ -1130,7 +1129,7 @@ async function devnetService(args: string[], signal?: AbortSignal): Promise<void
     USAGE.devnetService,
   );
 
-  const svc = await startDevnetService({ env, runDir, port, host, intervalSec });
+  const svc = await startDevnetService({ env, runDir, port, intervalSec });
 
   await new Promise<void>((resolveStop) => {
     const shutdown = () => {

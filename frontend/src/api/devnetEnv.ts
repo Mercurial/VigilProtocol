@@ -12,9 +12,14 @@ export interface LightNetworkInfo {
   devnetServiceUrl: string | null
 }
 
+export interface DevnetRuntimeInfo {
+  epochLengthSec?: number
+  cooldownEpochs?: number
+}
+
 export function getLightNetworkInfo(): LightNetworkInfo {
   const network = (rawDeployment as { network?: Network }).network ?? 'preprod'
-  const env = import.meta.env as { VITE_INDEXER_URL?: string; VITE_DEVNET_SERVICE_URL?: string }
+  const env = import.meta.env as { VITE_INDEXER_URL?: string }
   let rootIndexer = ''
   let builtSvc = ''
   try {
@@ -25,20 +30,25 @@ export function getLightNetworkInfo(): LightNetworkInfo {
   }
   const indexerUrl = (env.VITE_INDEXER_URL ?? '').trim() || rootIndexer
   const isDevnet = indexerUrl !== ''
-  const devnetServiceUrl = isDevnet ? ((env.VITE_DEVNET_SERVICE_URL ?? '').trim() || builtSvc || null) : null
+  const devnetServiceUrl = isDevnet ? (builtSvc || null) : null
   return { network, isDevnet, devnetServiceUrl }
 }
 
-export async function fetchDevnetEpochLengthSec(devnetServiceUrl: string | null): Promise<number | undefined> {
-  if (!devnetServiceUrl) return undefined
+export async function fetchDevnetRuntimeInfo(devnetServiceUrl: string | null): Promise<DevnetRuntimeInfo> {
+  if (!devnetServiceUrl) return {}
   try {
     const res = await fetch(`${devnetServiceUrl.replace(/\/+$/, '')}/config`, {
       headers: { Accept: 'application/json' },
     })
-    if (!res.ok) return undefined
-    const data = (await res.json()) as { epochLengthSec?: number }
-    return typeof data.epochLengthSec === 'number' && data.epochLengthSec > 0 ? data.epochLengthSec : undefined
+    if (!res.ok) return {}
+    const data = (await res.json()) as { epochLengthSec?: number; cooldownEpochs?: number }
+    return {
+      epochLengthSec:
+        typeof data.epochLengthSec === 'number' && data.epochLengthSec > 0 ? data.epochLengthSec : undefined,
+      cooldownEpochs:
+        typeof data.cooldownEpochs === 'number' && data.cooldownEpochs >= 0 ? data.cooldownEpochs : undefined,
+    }
   } catch {
-    return undefined
+    return {}
   }
 }

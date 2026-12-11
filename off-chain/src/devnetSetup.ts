@@ -27,6 +27,7 @@ import {
 } from "./settings.js";
 import {
   DEFAULT_DEVNET_SEED,
+  DEVNET_COOLDOWN_EPOCHS,
   DEVNET_GROUP_TICKERS,
   DEVNET_POOL_NAMES,
   type DevnetPoolRecord,
@@ -55,9 +56,7 @@ type ProducerEntry = {
 };
 
 export type DevnetRunKeys = {
-  adminMnemonic: string[];
   operatorMnemonic: string[];
-  treasuryMnemonic: string[];
 };
 
 export type DevnetSetupOptions = {
@@ -228,14 +227,13 @@ export async function runDevnetSetup(options: DevnetSetupOptions): Promise<{
 
   const admin = await freshWallet(provider);
   const operator = await freshWallet(provider);
-  const treasury = await freshWallet(provider);
+  const treasuryAddress = (await freshWallet(provider)).address;
 
-  // Persist private run keys (mode 0600, gitignored) before funding/submitting.
+  // Persist only the operator key needed by devnet-service (mode 0600, gitignored);
+  // admin is used only during setup and treasury needs only its address.
   const keysPath = resolve(outDir, "keys.json");
   const keys: DevnetRunKeys = {
-    adminMnemonic: admin.words,
     operatorMnemonic: operator.words,
-    treasuryMnemonic: treasury.words,
   };
   writeFileSync(keysPath, `${JSON.stringify(keys, null, 2)}\n`, { mode: 0o600 });
 
@@ -355,7 +353,7 @@ export async function runDevnetSetup(options: DevnetSetupOptions): Promise<{
         settingsTokenName: settingsRef.tokenName,
         group: "core",
         feeBps: DEFAULT_FEE_BPS,
-        treasury: treasury.address,
+        treasury: treasuryAddress,
       },
       provider,
       network,
@@ -393,11 +391,12 @@ export async function runDevnetSetup(options: DevnetSetupOptions): Promise<{
     isDevnet: true,
     epochLengthSec: timing.epochLengthSec,
     slotLengthSec: timing.slotLengthSec,
+    cooldownEpochs: DEVNET_COOLDOWN_EPOCHS,
     seed,
     deployment: {
       ...launch.deployment,
       network: "preprod",
-      treasury: treasury.address,
+      treasury: treasuryAddress,
       feeBps: DEFAULT_FEE_BPS,
     },
     settingsPolicy: settingsRef.policyId,

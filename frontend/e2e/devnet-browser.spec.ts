@@ -173,9 +173,9 @@ function attachMonitors(page: Page) {
   page.on('response', async (res) => {
     const url = res.url()
     // Yaci Store occasionally returns HTTP 500 instead of 404 for an unregistered wallet
-    // key stake address (`stake_test1u…`) during a brief block rollback; fetchAccountStatus
-    // handles that as unregistered. All other 5xx responses fail the test.
-    if (res.status() >= 500 && !/\/yaci-api\/accounts\/stake_test1u/.test(url)) {
+    // key stake address (`stake_test1u…`) during a brief block rollback; `live.ts`
+    // (`getDelegation`) treats that yaci-only 500 as inactive. All other 5xx fail the test.
+    if (res.status() >= 500 && !(res.status() === 500 && /\/yaci-api\/accounts\/stake_test1u[a-z0-9]+$/.test(url))) {
       serverErrors.push(`${res.status()} ${url}`)
     }
     if (url.includes('/yaci-api/tx/submit') && res.ok()) {
@@ -229,17 +229,26 @@ async function confirmDialogAndGetTxHash(
 }
 
 /** Read the full account base address from `/app/account` and derive its script reward address. */
-async function readAccountAddresses(page: Page): Promise<{ accountAddress: string; stakeAddress: string }> {
+async function readAccountAddresses(
+  page: Page,
+): Promise<{ accountAddress: string; stakeAddress: string; stakeHash: string }> {
   await page.locator('.sidenav a', { hasText: 'Account' }).click()
   const addrEl = page.locator('.anatomy-addr').first()
   await expect(addrEl).toBeVisible({ timeout: 20_000 })
   const accountAddress = (await addrEl.textContent())?.replace(/\s+/g, '') ?? ''
   expect(accountAddress).toMatch(/^addr_test1[a-z0-9]{90,}$/)
   const parts = deserializeAddress(accountAddress)
-  const stakeHash = parts.stakeScriptCredentialHash || parts.stakeCredentialHash
-  expect(stakeHash).toMatch(/^[0-9a-f]{56}$/i)
+  const stakeHash = (parts.stakeScriptCredentialHash || parts.stakeCredentialHash).toLowerCase()
+  expect(stakeHash).toMatch(/^[0-9a-f]{56}$/)
   const stakeAddress = serializeRewardAddress(stakeHash, true, 0)
-  return { accountAddress, stakeAddress }
+  return { accountAddress, stakeAddress, stakeHash }
+}
+
+function sumLovelace(items: Array<{ amount: Array<{ unit: string; quantity: string }> }>): bigint {
+  return items.reduce(
+    (s, item) => s + BigInt(item.amount.find((a) => a.unit === 'lovelace')?.quantity ?? '0'),
+    0n,
+  )
 }
 
 test.describe.serial('Vigil local devnet browser end-to-end', () => {
@@ -310,9 +319,9 @@ test.describe.serial('Vigil local devnet browser end-to-end', () => {
     const depTx = await fetchJson<IndexerTx>(`${INDEXER_URL}/txs/${depRes.txHash}`)
     const depUtxos = await fetchJson<IndexerTxUtxos>(`${INDEXER_URL}/txs/${depRes.txHash}/utxos`)
     expect(BigInt(depTx.fees)).toBe(receiptValue(depRes.receipt, /Network fee/i))
-    const depositedOutput = depUtxos.outputs
-      .filter((o) => o.address === accountAddress)
-      .reduce((s, o) => s + BigInt(o.amount.find((a) => a.unit === 'lovelace')?.quantity ?? '0'), 0n)
+    const ownerWalletAddress = depUtxos.inputs.find((i) => i.address !== accountAddress)?.address ?? ''
+    expect(ownerWalletAddress).toMatch(/^addr_test1/)
+    const depositedOutput = sumLovelace(depUtxos.outputs.filter((o) => o.address === accountAddress))
     expect(depositedOutput).toBe(5_000_000_000n)
     expect(await fetchAddressLovelace(accountAddress)).toBe(5_000_000_000n)
 
@@ -408,23 +417,35 @@ test.describe.serial('Vigil local devnet browser end-to-end', () => {
     const wdRes = await confirmDialogAndGetTxHash(page, mon.submittedHashes, 'Rewards withdrawn')
     await page.getByRole('button', { name: 'Done' }).click()
 
-    // Verify exact 5% treasury fee and network fee on chain against the reviewed receipt
+    // Verify exact 5% treasury fee and network fee against the on-chain withdrawal transaction itself.
     const wdTx = await fetchJson<IndexerTx>(`${INDEXER_URL}/txs/${wdRes.txHash}`)
     const wdUtxos = await fetchJson<IndexerTxUtxos>(`${INDEXER_URL}/txs/${wdRes.txHash}/utxos`)
+    // A Vigil withdraw tx has no deposits/refunds/minting, so ledger value conservation gives
+    // the exact on-chain withdrawn reward amount: sum(outputs) + fee - sum(inputs).
+    const onChainWithdrawn = sumLovelace(wdUtxos.outputs) + BigInt(wdTx.fees) - sumLovelace(wdUtxos.inputs)
+    expect(onChainWithdrawn).toBeGreaterThanOrEqual(25_000_000n)
+    const wdListRes = await fetch(`${INDEXER_URL}/txs/${wdRes.txHash}/withdrawals`, {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(15_000),
+    })
+    if (wdListRes.ok) {
+      const wdList = (await wdListRes.json()) as Array<{ address: string; amount: string }>
+      const entry = wdList.find((w) => w.address === stakeAddress)
+      expect(entry).toBeDefined()
+      expect(BigInt(entry!.amount)).toBe(onChainWithdrawn)
+    }
+    const expectedOnChain5PctFee = (onChainWithdrawn * BigInt(config.deployment.feeBps) + 9_999n) / 10_000n
     const reviewedRewards = receiptValue(wdRes.receipt, /Rewards withdrawn/i)
     const reviewedVigilFee = receiptValue(wdRes.receipt, /Vigil fee \(5%\)/i)
     const reviewedWdNetFee = receiptValue(wdRes.receipt, /Network fee/i)
-    const expected5PctFee = (reviewedRewards * BigInt(config.deployment.feeBps) + 9_999n) / 10_000n
-    expect(reviewedVigilFee).toBe(expected5PctFee)
+    expect(reviewedRewards).toBe(onChainWithdrawn)
+    expect(reviewedVigilFee).toBe(expectedOnChain5PctFee)
     expect(BigInt(wdTx.fees)).toBe(reviewedWdNetFee)
 
     const treasuryOutputs = wdUtxos.outputs.filter((o) => o.address === config.deployment.treasury)
     expect(treasuryOutputs.length).toBeGreaterThanOrEqual(1)
-    const treasuryPaid = treasuryOutputs.reduce(
-      (s, o) => s + BigInt(o.amount.find((a) => a.unit === 'lovelace')?.quantity ?? '0'),
-      0n,
-    )
-    expect(treasuryPaid).toBe(expected5PctFee)
+    const treasuryPaid = sumLovelace(treasuryOutputs)
+    expect(treasuryPaid).toBe(expectedOnChain5PctFee)
     expect(treasuryOutputs.some((o) => Boolean(o.inline_datum))).toBe(true)
 
     // 9. Account page -> Close account
@@ -442,6 +463,10 @@ test.describe.serial('Vigil local devnet browser end-to-end', () => {
     expect(accAfterClose === null || accAfterClose.active === false).toBe(true)
 
     // 10. Move all 5,000 ADA back to wallet from Close Confirmed dialog
+    const accountBeforeReclaim = await fetchAddressLovelace(accountAddress)
+    const walletBeforeReclaim = await fetchAddressLovelace(ownerWalletAddress)
+    expect(accountBeforeReclaim).toBe(5_000_000_000n)
+
     await page.getByRole('button', { name: /Move .* ADA to your wallet/ }).click()
     await expect(page.locator('.dialog-foot button.btn-primary')).toBeEnabled({ timeout: 30_000 })
     await shot(page, '13-reclaim-review.png')
@@ -451,6 +476,8 @@ test.describe.serial('Vigil local devnet browser end-to-end', () => {
     const recTx = await fetchJson<IndexerTx>(`${INDEXER_URL}/txs/${recRes.txHash}`)
     expect(BigInt(recTx.fees)).toBe(receiptValue(recRes.receipt, /Network fee/i))
     expect(await fetchAddressLovelace(accountAddress)).toBe(0n)
+    const walletAfterReclaim = await fetchAddressLovelace(ownerWalletAddress)
+    expect(walletAfterReclaim - walletBeforeReclaim).toBe(accountBeforeReclaim - BigInt(recTx.fees))
     await expect(page.locator('body')).toContainText('You have no Vigil account', { timeout: 25_000 })
     await shot(page, '14-after-close-reclaim.png')
 
@@ -486,7 +513,7 @@ test.describe.serial('Vigil local devnet browser end-to-end', () => {
       await confirmDialogAndGetTxHash(page, mon.submittedHashes, 'Deposit confirmed')
       await page.getByRole('button', { name: 'Done' }).click()
 
-      const { stakeAddress } = await readAccountAddresses(page)
+      const { stakeAddress, stakeHash: tideStakeHash } = await readAccountAddresses(page)
       const accOnNorth = await fetchAccount(stakeAddress)
       expect(accOnNorth?.pool_id).toBe(northId)
 
@@ -507,23 +534,82 @@ test.describe.serial('Vigil local devnet browser end-to-end', () => {
       const tideMovedAt = Date.now()
       await expect(page.locator('.stat-ticker')).toHaveText('TIDE', { timeout: 25_000 })
 
-      // Verify real rewards arrive from TIDE
-      const tideRewarded = await waitFor(
-        'real rewards from TIDE (> 0)',
+      const tideDeadline = tideMovedAt + 330_000
+      const remainingMs = () => Math.max(1_000, tideDeadline - Date.now())
+
+      // Read the exact chain epoch in which the NORTH -> TIDE rebalance landed.
+      const tideMoveRecord = await waitFor(
+        'NORTH -> TIDE rebalance metadata on chain',
         async () => {
+          const entries = await fetchVigilMetadataEntries({ kind: 'yaci', url: INDEXER_URL })
+          for (const m of entries) {
+            try {
+              const dec = decodeVigilMetadata(m.metadata)
+              if (
+                dec.type === 'rebalance' &&
+                dec.accountHash === tideStakeHash &&
+                dec.fromPool === northId &&
+                dec.toPool === tideId
+              ) {
+                return { txHash: m.txHash, dec }
+              }
+            } catch {
+              // ignore unrelated or malformed label entries
+            }
+          }
+          return null
+        },
+        30_000,
+        1_000,
+      )
+      const tideMoveTx = await fetchJson<IndexerTx>(`${INDEXER_URL}/txs/${tideMoveRecord.txHash}`)
+      const tideMoveBlock = await fetchJson<{ epoch: number }>(`${INDEXER_URL}/blocks/${tideMoveTx.block_height}`)
+      const moveEpoch = tideMoveBlock.epoch
+
+      // Any snapshot taken while still on NORTH (epoch <= moveEpoch - 1) pays out by the
+      // start of epoch moveEpoch + 3. TIDE's first snapshot (taken at end of moveEpoch) is
+      // active in moveEpoch + 2 and pays at the start of moveEpoch + 4. Capture the balance
+      // during moveEpoch + 3 (after any NORTH payout has indexed) so we prove rewards grew
+      // specifically once TIDE's payout landed at epoch >= moveEpoch + 4.
+      const preTideState = await waitFor(
+        `epoch ${moveEpoch + 3} baseline before TIDE payout`,
+        async () => {
+          const blk = await fetchJson<{ epoch: number; epoch_slot: number }>(`${INDEXER_URL}/blocks/latest`)
+          const slotInEpoch = blk.epoch_slot % config.epochLengthSec
+          if (blk.epoch < moveEpoch + 3) return null
+          if (blk.epoch === moveEpoch + 3 && slotInEpoch < 15) return null
+          const a = await fetchAccount(stakeAddress)
+          return a ? { epoch: blk.epoch, account: a } : null
+        },
+        remainingMs(),
+        2_000,
+      )
+      expect(preTideState.epoch).toBe(moveEpoch + 3)
+      expect(preTideState.account.pool_id).toBe(tideId)
+      const rewardsBeforeTide = BigInt(preTideState.account.withdrawable_amount)
+
+      // Verify real rewards arrive from TIDE (strictly above the pre-TIDE baseline at >= moveEpoch + 4)
+      const tideRewarded = await waitFor(
+        `real rewards from TIDE (epoch >= ${moveEpoch + 4}, > ${rewardsBeforeTide})`,
+        async () => {
+          const blk = await fetchJson<{ epoch: number }>(`${INDEXER_URL}/blocks/latest`)
+          if (blk.epoch < moveEpoch + 4) return null
           const a = await fetchAccount(stakeAddress)
           if (!a) return null
-          return BigInt(a.withdrawable_amount) > 0n ? a : null
+          return BigInt(a.withdrawable_amount) > rewardsBeforeTide ? { epoch: blk.epoch, account: a } : null
         },
-        330_000,
+        remainingMs(),
         3_000,
       )
+      const tideDelta = BigInt(tideRewarded.account.withdrawable_amount) - rewardsBeforeTide
       const tideRewardSec = ((Date.now() - tideMovedAt) / 1_000).toFixed(1)
       console.log(
-        `[timing] NORTH -> TIDE move to first reward (>0 ADA): ${tideRewardSec}s ` +
-          `(${(Number(tideRewarded.withdrawable_amount) / 1e6).toFixed(6)} ADA)`,
+        `[timing] NORTH -> TIDE move (epoch ${moveEpoch}) to TIDE reward (epoch ${tideRewarded.epoch}): ` +
+          `${tideRewardSec}s (+${(Number(tideDelta) / 1e6).toFixed(6)} ADA; baseline ${(Number(rewardsBeforeTide) / 1e6).toFixed(6)} ADA)`,
       )
-      expect(BigInt(tideRewarded.withdrawable_amount)).toBeGreaterThan(0n)
+      expect(tideRewarded.epoch).toBeGreaterThanOrEqual(moveEpoch + 4)
+      expect(tideRewarded.account.pool_id).toBe(tideId)
+      expect(tideDelta).toBeGreaterThan(0n)
 
       // Activity records the NORTH -> TIDE retirement move
       await page.locator('.sidenav a', { hasText: 'Activity' }).click()

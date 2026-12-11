@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { fetchDevnetEpochLengthSec, getLightNetworkInfo } from './api/devnetEnv'
+import { fetchDevnetRuntimeInfo, getLightNetworkInfo } from './api/devnetEnv'
 import { formatEpochDuration } from './lib/format'
 import { Particles } from './particles'
 import { Link } from './router'
@@ -39,12 +39,15 @@ export function How() {
   const fee = EXAMPLE_FEE_LOVELACE
   const smallFee = SMALL_EXAMPLE_FEE_LOVELACE
   const { isDevnet, network, devnetServiceUrl } = getLightNetworkInfo()
-  const [epochLen, setEpochLen] = useState<number | undefined>(isDevnet ? 30 : undefined)
+  const [epochLen, setEpochLen] = useState<number | undefined>(isDevnet ? 60 : undefined)
+  const [cooldownEpochs, setCooldownEpochs] = useState<number>(isDevnet ? 1 : 3)
   useEffect(() => {
     if (!isDevnet) return
     let live = true
-    void fetchDevnetEpochLengthSec(devnetServiceUrl).then((sec) => {
-      if (live && sec) setEpochLen(sec)
+    void fetchDevnetRuntimeInfo(devnetServiceUrl).then((info) => {
+      if (!live) return
+      if (info.epochLengthSec) setEpochLen(info.epochLengthSec)
+      if (info.cooldownEpochs !== undefined) setCooldownEpochs(info.cooldownEpochs)
     })
     return () => { live = false }
   }, [isDevnet, devnetServiceUrl])
@@ -188,8 +191,8 @@ export function How() {
           </div>
           <ul className="hlimits">
             <li><strong>It does not promise a return.</strong><span>Rewards come from the pool, as with any delegation. The app shows what was paid.</span></li>
-            <li><strong>It only delegates inside your chosen group.</strong><span>Eligible pools are ranked by recent delegator return; Vigil moves when your pool fails a health check or another eligible pool beats it by more than 5% relative (after a 3-epoch cool-down).</span></li>
-            <li><strong>It does not act instantly.</strong><span>After a move, the new pool affects your rewards 2 to 3 epochs later. {isDevnet && epochLen ? `An epoch is ${formatEpochDuration(1, epochLen)} on this devnet (5 days on preprod and mainnet).` : 'An epoch is 5 days.'}</span></li>
+            <li><strong>It only delegates inside your chosen group.</strong><span>Eligible pools are ranked by recent delegator return; Vigil moves when your pool fails a health check or another eligible pool beats it by more than 5% relative (after a {cooldownEpochs}-epoch cool-down).</span></li>
+            <li><strong>It does not act instantly.</strong><span>After a move, the new pool affects your rewards 3 to 4 epochs later. {isDevnet && epochLen ? `An epoch is ${formatEpochDuration(1, epochLen)} on this devnet (5 days on preprod and mainnet).` : 'An epoch is 5 days.'}</span></li>
             <li><strong>It may not appear in your wallet.</strong><span>The account address is not one of your wallet's own, so some wallets leave this ADA out of the balance. It is always shown in the app and on an explorer.</span></li>
             <li><strong>It is not on mainnet.</strong><span>{isDevnet ? 'This instance runs on a local Cardano devnet with test ADA.' : `This is an MVP on the ${network} testnet. Use test ADA.`}</span></li>
           </ul>

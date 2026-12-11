@@ -4,6 +4,8 @@ import { canonicalPoolId, type PoolEpochMetrics, type PoolMetrics } from "./opti
 // No Node-only imports; safe in both Node and browser bundles.
 
 export const DEFAULT_DEVNET_SEED = "vigil-devnet-2026";
+/** Shorter cool-down on the local devnet so return-driven moves fit a short session. */
+export const DEVNET_COOLDOWN_EPOCHS = 1;
 
 export type SimPoolState = "healthy" | "saturated" | "retiring" | "stopped";
 
@@ -183,6 +185,7 @@ export type DevnetPublicConfig = {
   isDevnet: true;
   epochLengthSec: number;
   slotLengthSec: number;
+  cooldownEpochs?: number;
   seed: string;
   deployment: {
     seedUtxo: { txHash: string; outputIndex: number };
@@ -304,8 +307,8 @@ export class PoolSimulator {
   private readonly states = new Map<string, SimPoolState>();
   // Real block counts from Yaci Store for producing pools: poolHash -> (epoch -> blocks).
   private readonly realBlocks = new Map<string, Map<number, number>>();
-  // First epoch in which each producing pool forged at least one real block.
-  private readonly firstActiveEpoch = new Map<string, number>();
+  // Heights already recorded so overlapping or repeated scans can never double-count a block.
+  private readonly seenHeights = new Set<number>();
 
   constructor(pools: readonly DevnetPoolRecord[], seed = DEFAULT_DEVNET_SEED) {
     this.seed = seed;
@@ -356,8 +359,15 @@ export class PoolSimulator {
     return pool;
   }
 
-  /** Record a real block forged on chain by `slotLeaderHash` in `epoch`. */
-  recordRealBlock(slotLeaderHash: string, epoch: number): void {
+  /**
+   * Record a real block forged on chain by `slotLeaderHash` in `epoch`.
+   * When `height` is supplied, each height is counted at most once.
+   */
+  recordRealBlock(slotLeaderHash: string, epoch: number, height?: number): void {
+    if (height !== undefined) {
+      if (!Number.isInteger(height) || height < 0 || this.seenHeights.has(height)) return;
+      this.seenHeights.add(height);
+    }
     const hash = slotLeaderHash.trim().toLowerCase();
     const pool = this.byHash.get(hash);
     if (!pool || !pool.producing || !Number.isInteger(epoch) || epoch < 0) return;
@@ -367,10 +377,6 @@ export class PoolSimulator {
       this.realBlocks.set(hash, perEpoch);
     }
     perEpoch.set(epoch, (perEpoch.get(epoch) ?? 0) + 1);
-    const first = this.firstActiveEpoch.get(hash);
-    if (first === undefined || epoch < first) {
-      this.firstActiveEpoch.set(hash, epoch);
-    }
   }
 
   /** Produce `PoolMetrics` for one pool at `currentEpoch` (for the last `recentEpochs` completed epochs). */
@@ -387,7 +393,6 @@ export class PoolSimulator {
     const retiringEpoch = state === "retiring" ? currentEpoch + 2 : null;
 
     const realMap = pool.producing ? this.realBlocks.get(pool.hash) : undefined;
-    const firstActive = pool.producing ? this.firstActiveEpoch.get(pool.hash) : undefined;
 
     const recent: PoolEpochMetrics[] = [];
     for (let i = 0; i < recentEpochs; i++) {
@@ -400,8 +405,8 @@ export class PoolSimulator {
       let blocks: number;
       if (state === "stopped" && i < 2) {
         blocks = 0;
-      } else if (pool.producing && firstActive !== undefined && ep >= firstActive) {
-        // Real block count observed on chain from Yaci Store after this pool entered active stake.
+      } else if (pool.producing) {
+        // Real block count observed on chain from Yaci Store (0 until forged).
         blocks = realMap?.get(ep) ?? 0;
       } else {
         const blkJitter = Math.round(epochNoise(this.seed, pool.ticker, ep, "blk") * 3);

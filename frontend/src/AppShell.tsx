@@ -97,13 +97,13 @@ export function AppScreen({
       return account
         ? <PoolsPage groups={groups.map((g) => (g.id === account.group.id ? account.group : g))}
             currentId={account.status === 'closed' ? undefined : account.pool.id} myGroupId={account.status === 'closed' ? undefined : account.group.id}
-            isDevnet={isDevnet} onSetPoolState={onSetPoolState} busyPoolId={busyPoolId} />
-        : <PoolsPage groups={groups} currentId={delegation.pool?.id} walletPool isDevnet={isDevnet} onSetPoolState={onSetPoolState} busyPoolId={busyPoolId} />
+            isDevnet={isDevnet} cooldownEpochs={setup.cooldownEpochs} producingTickers={setup.producingTickers} onSetPoolState={onSetPoolState} busyPoolId={busyPoolId} />
+        : <PoolsPage groups={groups} currentId={delegation.pool?.id} walletPool isDevnet={isDevnet} cooldownEpochs={setup.cooldownEpochs} producingTickers={setup.producingTickers} onSetPoolState={onSetPoolState} busyPoolId={busyPoolId} />
     }
     if (groupsError) {
       return <LoadError title="Vigil could not load the pools" message={groupsError} onRetry={onRetryGroups} />
     }
-    return <PoolsPage groups={publicGroups} isDevnet={isDevnet} onSetPoolState={onSetPoolState} busyPoolId={busyPoolId} />
+    return <PoolsPage groups={publicGroups} isDevnet={isDevnet} cooldownEpochs={setup.cooldownEpochs} producingTickers={setup.producingTickers} onSetPoolState={onSetPoolState} busyPoolId={busyPoolId} />
   }
   if (session === undefined) return <Loading />
   if (session === null) {
@@ -130,12 +130,13 @@ export function AppScreen({
         activity={activity}
         actions={actions}
         isDevnet={isDevnet}
+        producingTickers={setup.producingTickers}
         onSetPoolState={onSetPoolState}
         busyPoolId={busyPoolId}
       />
     )
   }
-  if (pageId === 'rewards') return <RewardsPage account={account} activity={activity} actions={actions} isDevnet={isDevnet} />
+  if (pageId === 'rewards') return <RewardsPage account={account} activity={activity} actions={actions} isDevnet={isDevnet} producingTickers={setup.producingTickers} />
   if (pageId === 'activity') return <ActivityPage account={account} activity={activity} network={targetNetwork} isDevnet={isDevnet} />
   return <AccountPage session={session} account={account} actions={actions} isDevnet={isDevnet} />
 }

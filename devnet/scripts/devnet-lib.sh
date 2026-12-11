@@ -211,3 +211,121 @@ const probe = async () => {
 probe();
 ' "$api_url" "$expected_epoch_len"
 }
+
+# Wait until an HTTP endpoint answers 2xx while the owning PID stays alive.
+wait_http_ready() {
+  url="$1"
+  pid="$2"
+  label="$3"
+  timeout_sec="${4:-30}"
+  for _ in $(seq 1 "$timeout_sec"); do
+    if curl -sf "$url" >/dev/null 2>&1; then
+      return 0
+    fi
+    if ! kill -0 "$pid" 2>/dev/null; then
+      echo "✗ ${label} exited unexpectedly." >&2
+      return 1
+    fi
+    sleep 1
+  done
+  echo "✗ ${label} did not become ready at ${url}." >&2
+  return 1
+}
+
+# Start the full local Vigil devnet stack (Yaci devnet, 4 real producers, 28 simulated
+# pools + Settings, one-chain verification, devnet-service, Vite web app).
+# Sets SVC_PID, VITE_PID, and ENV_PUBLISHED in the caller's shell for stop_devnet_stack.
+start_devnet_stack() {
+  repo_root="$1"
+  run_dir="$2"
+  epoch_length="$3"
+  block_time="$4"
+  svc_port="$5"
+  frontend_port="$6"
+  frontend_host="$7"
+  yaci_log="$8"
+  vite_log="$9"
+  svc_log="${10:-}"
+  api_url="http://localhost:8080/api/v1/"
+  admin_url="http://localhost:10000"
+
+  mkdir -p "$run_dir"
+
+  echo "Starting local Yaci devnet (${epoch_length}s epochs, block-time ${block_time}s) ..."
+  start_devnet "$epoch_length" "$yaci_log" "$block_time"
+
+  echo "Waiting for the devnet node, indexer and faucet (up to 150s) ..."
+  wait_devnet_ready "$api_url" "$epoch_length" || { echo "✗ Devnet did not become ready." >&2; return 1; }
+
+  node "$repo_root/devnet/scripts/set-env.mjs" >/dev/null
+  ENV_PUBLISHED=1
+
+  echo "Starting 4 block-producing stake pools (NORTH, TIDE, REEF, GULL) ..."
+  sh "$repo_root/devnet/scripts/start-producers.sh" "$run_dir"
+
+  INDEXER_URL="$api_url" YACI_ADMIN_URL="$admin_url" \
+    node "$repo_root/off-chain/dist/cli.js" devnet-setup --out-dir "$run_dir"
+
+  echo "Verifying all 4 producing pools are forging on one chain with node-1 ..."
+  INDEXER_URL="$api_url" sh "$repo_root/devnet/scripts/start-producers.sh" --verify-chain "$run_dir"
+
+  if [ -n "$svc_log" ]; then
+    if command -v setsid >/dev/null 2>&1; then
+      INDEXER_URL="$api_url" YACI_ADMIN_URL="$admin_url" \
+        setsid node "$repo_root/off-chain/dist/cli.js" devnet-service \
+          --dir "$run_dir" --port "$svc_port" --interval 15 >"$svc_log" 2>&1 < /dev/null &
+    else
+      set -m 2>/dev/null
+      INDEXER_URL="$api_url" YACI_ADMIN_URL="$admin_url" \
+        node "$repo_root/off-chain/dist/cli.js" devnet-service \
+          --dir "$run_dir" --port "$svc_port" --interval 15 >"$svc_log" 2>&1 < /dev/null &
+      set +m
+    fi
+  else
+    if command -v setsid >/dev/null 2>&1; then
+      INDEXER_URL="$api_url" YACI_ADMIN_URL="$admin_url" \
+        setsid node "$repo_root/off-chain/dist/cli.js" devnet-service \
+          --dir "$run_dir" --port "$svc_port" --interval 15 < /dev/null &
+    else
+      set -m 2>/dev/null
+      INDEXER_URL="$api_url" YACI_ADMIN_URL="$admin_url" \
+        node "$repo_root/off-chain/dist/cli.js" devnet-service \
+          --dir "$run_dir" --port "$svc_port" --interval 15 < /dev/null &
+      set +m
+    fi
+  fi
+  SVC_PID=$!
+  wait_http_ready "http://127.0.0.1:${svc_port}/health" "$SVC_PID" "Devnet service" 30
+
+  if command -v setsid >/dev/null 2>&1; then
+    (
+      cd "$repo_root/frontend"
+      exec setsid env VIGIL_DEVNET_SERVICE_URL="http://127.0.0.1:${svc_port}" \
+        ./node_modules/.bin/vite --host "$frontend_host" --port "$frontend_port" --strictPort
+    ) >"$vite_log" 2>&1 < /dev/null &
+  else
+    set -m 2>/dev/null
+    (
+      cd "$repo_root/frontend"
+      exec env VIGIL_DEVNET_SERVICE_URL="http://127.0.0.1:${svc_port}" \
+        ./node_modules/.bin/vite --host "$frontend_host" --port "$frontend_port" --strictPort
+    ) >"$vite_log" 2>&1 < /dev/null &
+    set +m
+  fi
+  VITE_PID=$!
+  wait_http_ready "http://127.0.0.1:${frontend_port}/" "$VITE_PID" "Web app dev server" 30
+}
+
+# Stop every component started by start_devnet_stack, remove run_dir, and clear root .env.
+stop_devnet_stack() {
+  repo_root="$1"
+  run_dir="$2"
+  stop_process_group "${VITE_PID:-}"
+  stop_process_group "${SVC_PID:-}"
+  sh "$repo_root/devnet/scripts/start-producers.sh" --stop "$run_dir" 2>/dev/null || true
+  stop_devnet
+  rm -rf "$run_dir"
+  if [ "${ENV_PUBLISHED:-0}" -eq 1 ]; then
+    node "$repo_root/devnet/scripts/set-env.mjs" --clear >/dev/null 2>&1 || true
+  fi
+}

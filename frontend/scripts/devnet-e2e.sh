@@ -19,7 +19,8 @@ LOG="/tmp/vigil-frontend-e2e-devnet.log"
 
 teardown() {
   status=${1:-$?}
-  trap - EXIT INT TERM
+  trap '' INT TERM
+  trap - EXIT
   if [ "$status" -ne 0 ]; then
     echo "Recent devnet log (keys redacted):"
     print_redacted_log "$LOG" 40
