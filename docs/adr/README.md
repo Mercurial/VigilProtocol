@@ -14,3 +14,7 @@
 | [0010](0010-all-rights-reserved-source.md) | Public source with all rights reserved | Accepted (2026-12-10) |
 | [0011](0011-account-discovery-by-metadata.md) | Discover accounts and record moves by transaction metadata | Accepted (2026-12-10) |
 | [0012](0012-rebalance-policy.md) | Rebalance policy and default thresholds | Accepted (2026-12-10) |
+| [0013](0013-sign-reviewed-transaction-only.md) | The web app signs the transaction it showed, or nothing | Accepted (2026-12-10) |
+| [0014](0014-post-sign-three-outcomes.md) | After signing, a transaction is submitted, rejected or unknown | Accepted (2026-12-10) |
+| [0015](0015-web-app-chain-providers.md) | Chain providers for the web app | Accepted (2026-12-10) |
+| [0016](0016-ci-browser-harness-and-mutation-bar.md) | CI on x86-64, browser harness outside the repo, and mutation-checked tests | Accepted (2026-12-10) |

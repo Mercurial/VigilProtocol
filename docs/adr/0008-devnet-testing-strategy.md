@@ -38,6 +38,9 @@ real reward payouts (a zero withdrawal works there via `withdraw --allow-zero`).
 - **Rules out:** Verifying real staking reward payouts automatically on preprod
   during normal development cycles.
 
+See [0016](0016-ci-browser-harness-and-mutation-bar.md) for x86-64 CI, the
+preprod browser harness, and the mutation bar for web app tests.
+
 ## Alternatives considered
 
 - **Running full reward tests on preprod:** Rejected because a five-day epoch

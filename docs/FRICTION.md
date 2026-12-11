@@ -266,5 +266,5 @@ The shim shows up in `ps` as `bash`, not `yaci-devkit`.
   claiming "nothing was sent". When a submit answers that inputs are already spent, the app looks
   up the signed transaction hash first, keeps tracking any hash previously recorded as uncertain,
   and otherwise reports that the transaction was not accepted and asks the user to check recent
-  wallet activity. A Demeter port, a Blockfrost project, or a Koios token on a single instance
-  avoids it.
+  wallet activity. A Blockfrost project or a Koios token on a single instance avoids it; a Demeter
+  port should too, but has not been run with a real key yet.

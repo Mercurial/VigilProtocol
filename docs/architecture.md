@@ -7,8 +7,9 @@ in [docs/adr/](adr/).
 
 ## Components
 
-The owner's wallet builds transactions through the off-chain library
-(`vigil-off-chain`) and CLI (`off-chain/src/cli.ts`), and the operator service
+The owner's wallet builds transactions through the web app (`frontend/`,
+connected via CIP-30) or the CLI (`off-chain/src/cli.ts`), both backed by the
+off-chain library (`vigil-off-chain`). The operator service
 (`off-chain/src/operator.ts`) discovers accounts from metadata label `84445`,
 fetches live pool metrics, and submits re-delegations with reason metadata.
 Normal ADA spends touch only the payment key of the account base address; only
@@ -17,11 +18,12 @@ operator re-delegation reads the shared ContractsLibrary Settings UTxO
 
 ```mermaid
 flowchart LR
-    OwnerWallet["Owner wallet"]
+    OwnerWallet["Owner wallet (CIP-30 or CLI)"]
+    WebApp["Web app (frontend/)"]
     Operator["Operator (config.operator)"]
     OffChain["Off-chain library and CLI (vigil-off-chain)"]
     OperatorSvc["Operator service (operator.ts)"]
-    PoolData["Pool data (Koios / Blockfrost)"]
+    PoolData["Pool data (Demeter / Blockfrost / Koios)"]
     Metadata["Tx metadata (label 84445)"]
 
     subgraph BaseAddr["Account base address"]
@@ -34,7 +36,11 @@ flowchart LR
     Pools["Stake pools (groups[group])"]
     Treasury["Treasury address"]
 
-    OwnerWallet -->|"signs open, deposit, withdraw, close, reclaim"| OffChain
+    OwnerWallet -->|"connects via CIP-30, signs tx"| WebApp
+    WebApp -->|"builds tx, reads Settings and status"| OffChain
+    WebApp -->|"fetches group pool metrics"| PoolData
+    WebApp -->|"reads rebalance activity"| Metadata
+    OwnerWallet -->|"signs CLI open, deposit, withdraw, close, reclaim"| OffChain
     Operator -->|"signs rebalance"| OperatorSvc
     OperatorSvc -->|"discovers open, writes rebalance reason"| Metadata
     OperatorSvc -->|"fetches group pool metrics"| PoolData
@@ -172,6 +178,54 @@ sequenceDiagram
     Account-->>Ledger: True
     Ledger->>Treasury: tagged fee output (when fee > 0)
     Ledger-->>Owner: net rewards to owner wallet
+```
+
+### A web app transaction: review, sign, submit, confirm
+
+Every web app action (`open`, `deposit`, `withdraw`, `reclaim`, `close`) builds
+once in `buildTx` and signs only that prepared transaction (`requirePrepared`),
+with no silent rebuild. After signing, the live API derives the transaction hash
+from the signed CBOR, submits through the wallet first and falls back to the
+chain provider with the same signed bytes if needed, and classifies the result
+into Submitted, Rejected, or Unknown (see [ADR 0013](adr/0013-sign-reviewed-transaction-only.md)
+and [ADR 0014](adr/0014-post-sign-three-outcomes.md)).
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant Dialog as Web app (TxDialog, AppShell)
+    participant Live as Live API
+    participant Wallet as CIP-30 wallet
+    participant Provider as Chain provider
+    participant Chain as Cardano ledger
+
+    User->>Dialog: choose action and amount
+    Dialog->>Live: buildTx(kind, opts)
+    Live->>Provider: read Settings, UTxOs, protocol params
+    Provider-->>Live: chain state
+    Live-->>Dialog: exact fees (caches preparedTx and cache gen)
+    User->>Dialog: click Confirm
+    Dialog->>Live: action(opts) via requirePrepared()
+    Live->>Wallet: signTx(preparedTx)
+    Wallet-->>Live: witness set (txHash derived from signed CBOR)
+    Live->>Wallet: submitTx(signedTx)
+    opt Wallet submit fails without a ledger rejection (or absent)
+        Live->>Provider: submitTx(same signedTx, no second sign)
+    end
+    alt Submitted (matching 64-hex hash, or found by lookup)
+        Live-->>Dialog: pending (txHash)
+        Dialog->>Live: awaitConfirmation(txHash), waits up to 180 s
+        Live->>Provider: poll fetchUTxOs and wallet address UTxOs
+        Chain-->>Provider: tx included in block
+        Provider-->>Live: confirmed UTxOs
+        Dialog->>Live: refresh session and account (15 s cap)
+        Live-->>Dialog: Confirmed
+    else Rejected (recognised ledger failure, inputs-spent checked first)
+        Live-->>Dialog: rejected (nothing sent, or inputs spent)
+    else Unknown (network, timeout, 429/5xx, mismatch, uncertain retry)
+        Live->>Provider: single lookup fetchUTxOs(txHash)
+        Live-->>Dialog: unknown (tracked as pending, Confirm disabled up to 180 s)
+    end
 ```
 
 ## Account base address anatomy
