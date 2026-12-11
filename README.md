@@ -5,10 +5,11 @@ a pool and forget it; pools retire, fill up, or stop making blocks, and the
 stake keeps earning less or nothing. Vigil keeps a user's stake on a healthy
 pool without ever taking control of their ADA or rewards.
 
-![The Vigil web app on preprod: an account holding 1,000 test ADA on the pool GRADA, with the operator's move from ADACT under Recent activity](docs/img/overview.png)
+![The Vigil web app on a local devnet: 5,000 test ADA staked with the pool NORTH, 51.4 ADA of rewards available (48.8 ADA after the 5% fee), and the operator's move from KELP to NORTH under Recent activity](docs/img/overview.png)
 
-*A live Vigil account on preprod, after the operator moved it off a pool that
-had stopped making blocks.*
+*A local run: the operator has moved the account off a pool that stopped making
+blocks, and two epochs of real rewards are waiting, with the 5% fee shown
+before withdrawal.*
 
 Run the full lifecycle locally in about ten minutes with `just dev`; see
 [Run it locally](#run-it-locally). For the live public-network deployment, see
@@ -33,7 +34,7 @@ Start everything with one command from the repository root:
 just dev
 ```
 
-Startup takes about three to four minutes (including verifying that all four
+Startup takes about four minutes (including verifying that all four
 producing pools have forged blocks on one chain with `node-1` across two
 completed epochs) and prints `Vigil is running at http://localhost:5173`. To
 open the web app from another machine (for example when `just dev` runs inside a
@@ -52,6 +53,10 @@ starts:
 - The local devnet service (`vigil devnet-service`), which serves simulated pool
   metrics and runs the real Vigil operator pass every 15 seconds.
 - The Vigil web app at `http://localhost:5173`.
+
+While it runs, the terminal prints a line for each account the operator checks
+and each move it submits, and warns when a pass does not come back or an
+account cannot be read.
 
 Walk-through (about 10 minutes):
 
@@ -132,6 +137,11 @@ The operator's next pass moved it to GRADA, the best eligible pool, and wrote
 the reason on chain under metadata label `84445`: code `no_blocks`, with no
 blocks in either of the last two epochs. The pass after that left it where it
 was.
+
+![The Vigil web app on preprod: an account holding 1,000 test ADA on the pool GRADA, with the operator's move from ADACT under Recent activity](docs/img/overview-preprod.png)
+
+*The live preprod account in the web app, after the operator moved it off ADACT
+to GRADA.*
 
 An earlier preprod account, opened before the validator checked the Settings
 address itself, went through the rest of the lifecycle on preprod: the operator
@@ -324,7 +334,7 @@ just -f off-chain/Justfile close                                # withdraw remai
 just -f off-chain/Justfile reclaim                              # move base-address ADA back to owner wallet (or pass <lovelace>)
 ```
 
-On a public network (Koios or Blockfrost), inspect pools and run the operator
+On a public network (Demeter, Blockfrost, or Koios), inspect pools and run the operator
 service. The network comes from `CARDANO_NETWORK`, in the root `.env` or in the
 shell, and the provider from `off-chain/.env.local` or the shell (see
 `off-chain/.env.example`). A running devnet's `INDEXER_URL` in the root `.env`,
