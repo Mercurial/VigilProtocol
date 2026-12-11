@@ -589,6 +589,8 @@ svg .pool-logo { box-shadow: none; }
 }
 button.wallet-row:hover:not(:disabled) { background: var(--surface-3); border-color: var(--border-strong); box-shadow: 0 6px 18px -10px rgba(0, 0, 0, .55); }
 .wallet-row:focus-visible { border-radius: 12px; }
+/* The hover shadow above would otherwise replace the focus ring while the pointer is over a focused row. */
+button.wallet-row:focus-visible:not(:disabled) { box-shadow: var(--ring); }
 .wallet-initial { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 9px; background: var(--surface-3); border: 1px solid var(--border-strong); font-weight: 600; }
 .wallet-name { font-size: 15px; font-weight: 500; }
 .wallet-state { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
