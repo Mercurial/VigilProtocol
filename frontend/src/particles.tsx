@@ -134,8 +134,8 @@ export function Particles() {
     }
 
     const configure = () => {
-      const nextW = Math.max(1, window.innerWidth || canvas.clientWidth || 1)
-      const nextH = Math.max(1, window.innerHeight || canvas.clientHeight || 1)
+      const nextW = Math.max(1, canvas.clientWidth || window.innerWidth || 1)
+      const nextH = Math.max(1, canvas.clientHeight || window.innerHeight || 1)
       const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR)
       if (nextW === width && nextH === height && dpr === prevDpr) return
       slateColor = readCssColor('--faint', '#7684A0')

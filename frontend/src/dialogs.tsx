@@ -34,6 +34,7 @@ import {
 import {
   Ada, AddressAnatomy, Button, Dialog, ExtLink, HealthChip, IconCheck, Notice, Permissions, Receipt, Skeleton, Spinner, Stepper,
 } from './ui'
+import { PoolLogo } from './PoolLogo'
 
 /* ---------- provider settings (live mode) ---------- */
 
@@ -552,7 +553,7 @@ export function TxDialog({
           <div><dt>Pool group</dt><dd>{g.name} <span className="muted">({g.pools.length} pools)</span></dd></div>
           <div>
             <dt>Starts in</dt>
-            <dd><strong>{p.ticker}</strong> <span className="muted">{p.name}</span> <HealthChip pool={p} /></dd>
+            <dd><PoolLogo id={p.id} ticker={p.ticker} size={20} /><strong>{p.ticker}</strong> <span className="muted">{p.name}</span> <HealthChip pool={p} /></dd>
           </div>
         </dl>
         <p className="dialog-note">

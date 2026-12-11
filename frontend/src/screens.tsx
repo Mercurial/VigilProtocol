@@ -9,6 +9,7 @@ import {
   relativeTime, shortHash, statusSentence,
 } from './lib/format'
 import { RewardsChart, Sparkbars, Sparkline } from './charts'
+import { PoolLogo } from './PoolLogo'
 import { Link } from './router'
 import {
   Ada, AddressAnatomy, Button, Card, Chip, ExtLink, HealthChip, IconArrow, Loading, Meter, Notice, Permissions, TableSkeleton,
@@ -52,6 +53,7 @@ export function PoolsTable({ pools, currentId }: { pools: Pool[]; currentId?: st
                 </td>
                 <td className="col-pool">
                   <span className="pool-top">
+                    <PoolLogo id={p.id} ticker={p.ticker} size={28} />
                     <span className="pool-ticker">{p.ticker}</span>
                     {mine && <Chip tone="accent">Your pool</Chip>}
                     {p.id === nextId && <Chip>Next in line</Chip>}
@@ -182,7 +184,7 @@ function ActivityList({ items, network = 'preprod' }: { items: ActivityItem[]; n
       {items.map((a) => (
         <li key={a.txHash}>
           <div className="activity-main">
-            <span className="activity-move">{a.from}<IconArrow size={14} />{a.to}</span>
+            <span className="activity-move"><PoolLogo ticker={a.from === 'None' ? undefined : a.from} size={20} />{a.from}<IconArrow size={14} /><PoolLogo ticker={a.to} size={20} />{a.to}</span>
             <span className="activity-reason">{a.reason}</span>
           </div>
           <div className="activity-meta">
@@ -206,7 +208,7 @@ function EpochRows({ hist, limit }: { hist: Account['rewardHistory']; limit?: nu
           {rows.map((e) => (
             <tr key={e.epoch}>
               <td className="num-l">{e.epoch}</td>
-              <td><span className="pool-ticker">{e.pool}</span></td>
+              <td><span className="pool-ticker"><PoolLogo ticker={e.pool === '—' ? undefined : e.pool} size={20} />{e.pool}</span></td>
               <td className="num"><Ada lovelace={e.lovelace} /></td>
             </tr>
           ))}
@@ -272,6 +274,7 @@ export function OverviewPage({ session, account, activity, actions }: {
           }
           action={<span className="stat-more"><span>{nextPool ? <>Next in line <b>{nextPool.ticker}</b></> : 'No other healthy pool'}</span><Link className="cardlink" to="/app/pools" aria-label="All pools in the group"><IconArrow size={14} /></Link></span>}>
           <span className="stat-pool">
+            <PoolLogo id={pool.id} ticker={pool.outsideGroup ? undefined : pool.ticker} size={36} />
             <span className="stat-ticker">{pool.ticker}</span>
             <HealthChip pool={pool} />
           </span>
@@ -297,6 +300,7 @@ export function OverviewPage({ session, account, activity, actions }: {
         <div className="col">
           <Card title="Your pool" sub={`${group.name} group, epoch ${account.currentEpoch}`} action={<CardLink to="/app/pools">All pools in the group</CardLink>}>
             <div className="poolhead">
+              <PoolLogo id={pool.id} ticker={pool.outsideGroup ? undefined : pool.ticker} size={40} />
               <span className="poolhead-ticker">{pool.ticker}</span>
               <span className="poolhead-name">{pool.outsideGroup ? <span className="mono">{pool.id || 'Not delegated'}</span> : pool.name}</span>
               {!pool.outsideGroup && pool.blocksMinted !== undefined && (
@@ -543,6 +547,7 @@ export function AccountPage({ session, account, actions }: { session: WalletSess
             <div>
               <dt>Current pool</dt>
               <dd>
+                <PoolLogo id={account.pool.id} ticker={account.pool.outsideGroup ? undefined : account.pool.ticker} size={20} />
                 <span className="pool-ticker">{account.pool.outsideGroup ? (account.pool.id || 'None') : account.pool.ticker}</span>
                 {account.pool.outsideGroup && account.pool.id && <span className="muted"> (not in this group)</span>}
               </dd>
@@ -694,6 +699,7 @@ export function NoAccount({ session, delegation, groups, actions }: {
           {pool ? (
             <>
               <div className="poolhead">
+                <PoolLogo id={pool.id} ticker={pool.outsideGroup ? undefined : pool.ticker} size={40} />
                 <span className="poolhead-ticker">{pool.ticker}</span>
                 <span className="poolhead-name">{pool.name}</span>
               </div>
@@ -729,7 +735,7 @@ export function NoAccount({ session, delegation, groups, actions }: {
                 </span>
                 <span className="group-meta">
                   <span>{g.pools.length} pools</span>
-                  <span>starts in {first.ticker}</span>
+                  <span>starts in <PoolLogo id={first.id} ticker={first.ticker} size={20} />{first.ticker}</span>
                 </span>
               </label>
             )
