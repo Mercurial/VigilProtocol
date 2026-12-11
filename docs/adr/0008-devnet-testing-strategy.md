@@ -6,45 +6,45 @@ Accepted (2026-12-10)
 
 ## Context
 
-Vigil's most critical path is withdrawing real staking rewards with the tagged
-treasury fee output and verifying ledger accounting end to end. On Cardano,
-staking rewards arrive only after several epoch boundaries (snapshot, active
-stake, reward calculation, payout). A preprod epoch lasts five days, which makes
-waiting for real rewards in an automated test suite impractical. Unit tests and
-emulators cannot catch real node, indexer, or ledger-rule mismatches on their
-own.
+Vigil's most important path is withdrawing real staking rewards with the tagged
+treasury fee, and checking the ledger's accounting end to end. Rewards arrive
+only after several epoch boundaries (snapshot, active stake, reward
+calculation, payout), and a preprod epoch lasts five days. Waiting for real
+rewards in an automated test is impractical. Unit tests and emulators alone
+cannot catch mismatches with a real node, indexer or ledger rules.
 
 ## Decision
 
-The full lifecycle test (`off-chain/src/account.integration.test.ts`, driven by
-`devnet/scripts/devnet-test.sh` via `CARDANO_INIT_REQUIRE_DEVNET=1 just test`)
-runs against an ephemeral local Yaci DevKit devnet configured with 60-second
-epochs (`--epoch-length 60`). It exercises Settings launch, account open,
-deposit, operator rebalance, unauthorized operator rejections, pause and
-unpause, real reward accrual (~4 epochs), reward withdrawal with fee, close
-with 2 ADA deposit refund, and partial and full deposit reclaim in about five
-minutes. Preprod is reserved for deployment and for testing everything except
-real reward payouts (a zero withdrawal works there via `withdraw --allow-zero`).
+The full lifecycle test runs against a throwaway local Yaci DevKit devnet with
+60-second epochs (`--epoch-length 60`). It is started by
+`devnet/scripts/devnet-test.sh`, through `CARDANO_INIT_REQUIRE_DEVNET=1 just test`.
+
+In about five minutes it covers Settings launch, opening an account, deposit,
+operator rebalance, rejected unauthorised operator actions, pause and unpause,
+real rewards (about 4 epochs), reward withdrawal with the fee, close with the
+2 ADA deposit refund, and partial and full reclaim.
+
+Preprod is kept for deployment and for testing everything except real reward
+payouts. A zero withdrawal works there with `withdraw --allow-zero`.
 
 ## Consequences
 
-- **Buys:** Repeatable end-to-end verification against a real Cardano node and
-  Blockfrost-compatible indexer, including real reward distribution, in minutes
-  instead of weeks.
-- **Costs:** Requires Yaci DevKit (and a local Docker shim on Linux arm64; see
-  `docs/FRICTION.md` entries 3–5), takes about five minutes per full run, and
-  must cope with Yaci Store query stalls and sequential faucet top-ups (entry
-  13).
-- **Rules out:** Verifying real staking reward payouts automatically on preprod
-  during normal development cycles.
+End-to-end checks run repeatably against a real Cardano node and a
+Blockfrost-compatible indexer, real reward distribution included, in minutes
+instead of weeks.
 
-See [0016](0016-ci-browser-harness-and-mutation-bar.md) for x86-64 CI, the
-preprod browser harness, and the mutation bar for web app tests.
+The test needs Yaci DevKit (plus a local Docker shim on Linux arm64; see
+[FRICTION](../FRICTION.md) entries 3–5), takes about five minutes per run, and
+has to cope with Yaci Store query stalls and sequential faucet top-ups
+(entry 13). Real reward payouts on preprod are not checked automatically during
+normal development.
+
+See [0016](0016-ci-browser-harness-and-mutation-bar.md) for CI on x86-64, the
+preprod browser harness and the mutation bar for web app tests.
 
 ## Alternatives considered
 
-- **Running full reward tests on preprod:** Rejected because a five-day epoch
-  means waiting weeks for real rewards to arrive.
-- **Unit and emulator tests only:** Rejected because they do not exercise live
-  node submission, Settings timing against real slots, or real ledger reward
-  payouts.
+- Run the full reward tests on preprod. Rejected: with five-day epochs, real
+  rewards take weeks to arrive.
+- Unit and emulator tests only. Rejected: they do not exercise live node
+  submission, Settings timing against real slots, or real reward payouts.

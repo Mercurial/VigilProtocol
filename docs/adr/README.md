@@ -1,5 +1,7 @@
 # Architecture Decision Records
 
+Each record states one design decision, why it was made, and what it costs.
+
 | Number | Title | Status |
 | --- | --- | --- |
 | [0001](0001-per-user-staking-script.md) | One staking script per user as the address stake part | Accepted (2026-12-10) |
@@ -16,6 +18,7 @@
 | [0012](0012-rebalance-policy.md) | Rebalance policy and default thresholds | Accepted (2026-12-10) |
 | [0013](0013-sign-reviewed-transaction-only.md) | The web app signs the transaction it showed, or nothing | Accepted (2026-12-10) |
 | [0014](0014-post-sign-three-outcomes.md) | After signing, a transaction is submitted, rejected or unknown | Accepted (2026-12-10) |
-| [0015](0015-web-app-chain-providers.md) | Chain providers for the web app | Accepted (2026-12-10) |
+| [0015](0015-web-app-chain-providers.md) | Chain providers for the web app | Accepted (2026-12-10; updated 2026-12-11) |
 | [0016](0016-ci-browser-harness-and-mutation-bar.md) | CI on x86-64, browser E2E testing, and mutation-checked tests | Accepted (2026-12-10; updated 2026-12-11) |
 | [0017](0017-local-devnet-is-the-main-flow.md) | Local multi-pool devnet is the main flow | Accepted (2026-12-11; amended 2026-12-11) |
+| [0018](0018-automatic-opening-on-core.md) | New web accounts open automatically on the Core list | Proposed (2026-12-11) |
