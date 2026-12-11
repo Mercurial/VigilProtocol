@@ -5,9 +5,15 @@ import { BlockfrostProvider, KoiosProvider, YaciProvider } from "@meshsdk/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  demeterUrl as indexDemeterUrl,
+  isValidDemeterApiKey as indexIsValidDemeterApiKey,
+} from "./index.js";
+import {
   type ChainProvider,
   createProvider,
+  demeterUrl as nodeDemeterUrl,
   formatProviderError,
+  isValidDemeterApiKey as nodeIsValidDemeterApiKey,
   loadProviderEnv,
   waitUntil,
 } from "./node.js";
@@ -234,5 +240,50 @@ describe("loadProviderEnv precedence & createProvider", () => {
       "The blockfrost-url provider returned an empty error. Try again in a few seconds.",
     );
     expect(emptyObjErr.message).not.toContain("secret-key-host");
+  });
+});
+
+describe("demeterUrl & isValidDemeterApiKey", () => {
+  it("re-exports the exact same browser-safe functions from package root and ./node", () => {
+    expect(nodeDemeterUrl).toBe(indexDemeterUrl);
+    expect(nodeIsValidDemeterApiKey).toBe(indexIsValidDemeterApiKey);
+  });
+
+  it("builds Demeter URLs per network and trims whitespace", () => {
+    expect(indexDemeterUrl("preprod", "  dmtr_blockfrost1_abc-123  ")).toBe(
+      "https://dmtr_blockfrost1_abc-123.cardano-preprod.blockfrost-m1.demeter.run/api/v0",
+    );
+    expect(indexDemeterUrl("mainnet", "dmtr_key")).toBe(
+      "https://dmtr_key.cardano-mainnet.blockfrost-m1.demeter.run/api/v0",
+    );
+    expect(indexDemeterUrl("preview", "a".repeat(63))).toBe(
+      `https://${"a".repeat(63)}.cardano-preview.blockfrost-m1.demeter.run/api/v0`,
+    );
+  });
+
+  it("rejects keys that cannot form a valid DNS hostname label without echoing the key", () => {
+    const invalid = [
+      "",
+      "   ",
+      "-leading-hyphen",
+      "trailing-hyphen-",
+      "has.dot",
+      "has space",
+      "has/slash",
+      "https://dmtr_key.cardano-preprod.blockfrost-m1.demeter.run",
+      "dmtr_key@host",
+      "a".repeat(64),
+    ];
+    for (const bad of invalid) {
+      expect(indexIsValidDemeterApiKey(bad)).toBe(false);
+      expect(() => indexDemeterUrl("preprod", bad)).toThrow(/Invalid Demeter API key/);
+      try {
+        indexDemeterUrl("preprod", bad);
+      } catch (err) {
+        if (bad.trim().length > 2) {
+          expect((err as Error).message).not.toContain(bad.trim());
+        }
+      }
+    }
   });
 });

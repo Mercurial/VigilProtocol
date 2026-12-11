@@ -16,7 +16,7 @@ import {
   type VigilApi,
   type WalletSession,
 } from './api/types'
-import { REVIEW_EXPIRED_MESSAGE } from './api/provider'
+import { loadStoredProvider, PROVIDER_STORAGE_KEY, REVIEW_EXPIRED_MESSAGE } from './api/provider'
 
 interface Deferred<T> {
   promise: Promise<T>
@@ -114,7 +114,7 @@ vi.mock('./api', () => ({
 }))
 
 import AppShell from './AppShell'
-import { TxDialog } from './dialogs'
+import { ProviderDialog, TxDialog } from './dialogs'
 
 function makeFakeApi(overrides: Partial<VigilApi> = {}): VigilApi {
   return {
@@ -1105,5 +1105,111 @@ describe('TxDialog and AppShell DOM wiring (happy-dom)', () => {
     })
     expect(container.textContent).toContain('Deposit confirmed')
     expect(container.textContent).not.toMatch(/nothing was sent/i)
+  })
+})
+
+describe('ProviderDialog Demeter choice, validation, save, and masking (happy-dom)', () => {
+  let container: HTMLDivElement
+  let root: Root
+
+  beforeEach(() => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    window.localStorage.removeItem(PROVIDER_STORAGE_KEY)
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+  })
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount()
+    })
+    container.remove()
+    window.localStorage.removeItem(PROVIDER_STORAGE_KEY)
+    vi.restoreAllMocks()
+  })
+
+  it('lists Demeter first with help text, rejects invalid keys, saves valid trimmed key, and masks it when reopened', async () => {
+    const onSaved = vi.fn()
+    await act(async () => {
+      root.render(<ProviderDialog network="preprod" onClose={() => {}} onSaved={onSaved} />)
+    })
+
+    // Demeter is first and selected by default; Blockfrost and Koios stay available.
+    const tabs = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+    expect(tabs.map((t) => t.textContent?.trim())).toEqual(['Demeter', 'Blockfrost', 'Koios'])
+    expect(tabs[0]!.getAttribute('aria-selected')).toBe('true')
+    expect(container.textContent).toMatch(/Cardano preprod Blockfrost port in a Demeter project/)
+    expect(container.textContent).toMatch(/Flexible/)
+
+    const saveBtn = () =>
+      [...container.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent?.trim() === 'Save provider',
+      )!
+
+    // Empty key refused.
+    await act(async () => {
+      saveBtn().click()
+    })
+    expect(container.textContent).toContain('Enter a Demeter API key.')
+    expect(onSaved).not.toHaveBeenCalled()
+    expect(loadStoredProvider(window.localStorage)).toBeNull()
+
+    // Invalid hostname keys refused (URL, dot, space, leading/trailing hyphen, >63 chars).
+    const input = container.querySelector<HTMLInputElement>('input#demeter-api-key')!
+    expect(input.type).toBe('password')
+    for (const bad of [
+      'https://dmtr_key.cardano-preprod.blockfrost-m1.demeter.run',
+      'bad.key',
+      'bad key',
+      '-leading',
+      'trailing-',
+      'a'.repeat(64),
+    ]) {
+      await act(async () => {
+        setInputValue(input, bad)
+      })
+      await act(async () => {
+        saveBtn().click()
+      })
+      expect(container.textContent).toContain('Enter a valid Demeter API key')
+      expect(onSaved).not.toHaveBeenCalled()
+      expect(loadStoredProvider(window.localStorage)).toBeNull()
+    }
+
+    // Valid key with whitespace trims and saves to localStorage.
+    const validKey = 'dmtr_blockfrost1_preprod_saved_key_42'
+    await act(async () => {
+      setInputValue(input, `  ${validKey}  `)
+    })
+    await act(async () => {
+      saveBtn().click()
+    })
+    expect(onSaved).toHaveBeenCalledTimes(1)
+    expect(loadStoredProvider(window.localStorage)).toEqual({ kind: 'demeter', apiKey: validKey })
+
+    // Reopen dialog after saving: masked input, saved indicator, zero key text anywhere in DOM,
+    // and saving again without re-typing preserves the saved key.
+    await act(async () => {
+      root.unmount()
+    })
+    root = createRoot(container)
+    await act(async () => {
+      root.render(<ProviderDialog network="preprod" onClose={() => {}} onSaved={onSaved} />)
+    })
+
+    const reopenedInput = container.querySelector<HTMLInputElement>('input#demeter-api-key')!
+    expect(reopenedInput.type).toBe('password')
+    expect(reopenedInput.value).toBe('')
+    expect(reopenedInput.placeholder).toContain('••••')
+    expect(container.textContent).toContain('Saved (masked)')
+    expect(container.textContent).not.toContain(validKey)
+    expect(container.innerHTML).not.toContain(validKey)
+
+    await act(async () => {
+      saveBtn().click()
+    })
+    expect(onSaved).toHaveBeenCalledTimes(2)
+    expect(loadStoredProvider(window.localStorage)).toEqual({ kind: 'demeter', apiKey: validKey })
   })
 })

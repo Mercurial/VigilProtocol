@@ -780,7 +780,7 @@ export function MissingProvider({ network, onConfigure }: { network: Network; on
     <div className="narrow">
       <Card title="Configure a chain provider">
         <p className="lead">
-          Vigil runs directly in your browser with no backend. Add a {networkName(network)} Blockfrost project id or pick Koios (public tier works without a token) to read chain data and submit signed transactions.
+          Vigil runs directly in your browser with no backend. Add a Demeter API key, a {networkName(network)} Blockfrost project id, or pick Koios (public tier works without a token) to read chain data and submit signed transactions.
         </p>
         <p className="muted">Your key is stored only in this browser&apos;s local storage.</p>
         <div className="closed-actions">

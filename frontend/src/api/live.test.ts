@@ -19,12 +19,14 @@ import { describe, expect, it } from 'vitest'
 import {
   calculateFee,
   decodeVigilMetadata,
+  demeterUrl,
   deriveAccount,
   encodeOpenMetadata,
   encodeRebalanceMetadata,
   feeOutputLovelace,
   formatDecision,
   hasBundledBlueprint,
+  isValidDemeterApiKey,
   type PoolEpochMetrics,
   type PoolMetrics,
   type PoolSource,
@@ -43,7 +45,10 @@ import {
   createBrowserMetadataSource,
   createBrowserPoolSource,
   createChainProvider,
+  createRetryFetch,
+  demeterAuthErrorMessage,
   EPOCH_REWARD_CHANGED_MESSAGE,
+  extractErrorDetail,
   formatBrowserProviderError,
   FUNDS_CHANGED_MESSAGE,
   isRecognisedLedgerRejection,
@@ -51,10 +56,16 @@ import {
   koiosBaseUrl,
   loadEnvProvider,
   loadStoredProvider,
+  parseRetryAfterMs,
   PROVIDER_TROUBLE_MESSAGE,
+  providerLabel,
+  RATE_LIMIT_MESSAGE,
+  redactSecrets,
   REVIEW_EXPIRED_MESSAGE,
+  safeErrorMessage,
   saveStoredProvider,
   type StorageLike,
+  validateDemeterKey,
 } from './provider'
 import {
   EPOCH_REWARD_CHANGED,
@@ -1997,5 +2008,320 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
     expect(await env.api.getPendingTx()).toBeNull()
     // Calling awaitConfirmation again returns immediately without polling.
     await env.api.awaitConfirmation(txHash)
+  })
+})
+
+describe('Demeter provider, redaction, 401/403 auth, and HTTP 429 rate-limit handling', () => {
+  it('builds Demeter URLs from vigil-off-chain, stores config, and never exposes key in providerLabel', () => {
+    const key = 'dmtr_blockfrost1_preprod_test_key_01'
+    expect(isValidDemeterApiKey(key)).toBe(true)
+    expect(demeterUrl('preprod', `  ${key}  `)).toBe(
+      `https://${key}.cardano-preprod.blockfrost-m1.demeter.run/api/v0`,
+    )
+    expect(validateDemeterKey('')).toMatch(/Enter a Demeter API key/)
+    expect(validateDemeterKey('https://example.demeter.run')).toMatch(/valid Demeter API key/)
+    expect(validateDemeterKey('bad.key')).toMatch(/valid Demeter API key/)
+    expect(validateDemeterKey('-leading')).toMatch(/valid Demeter API key/)
+    expect(validateDemeterKey('trailing-')).toMatch(/valid Demeter API key/)
+    expect(validateDemeterKey('a'.repeat(64))).toMatch(/valid Demeter API key/)
+    expect(validateDemeterKey(`  ${key}  `)).toBeNull()
+
+    const storage = makeMemoryStorage()
+    saveStoredProvider({ kind: 'demeter', apiKey: key }, storage)
+    expect(loadStoredProvider(storage)).toEqual({ kind: 'demeter', apiKey: key })
+    expect(providerLabel({ kind: 'demeter', apiKey: key })).toBe('Demeter')
+    expect(providerLabel({ kind: 'demeter', apiKey: key })).not.toContain(key)
+
+    const chain = createChainProvider({ kind: 'demeter', apiKey: key }, 'preprod')
+    const baseURL = (chain as unknown as { _axiosInstance?: { defaults?: { baseURL?: string } } })
+      ._axiosInstance?.defaults?.baseURL
+    expect(baseURL).toBe(demeterUrl('preprod', key))
+
+    const meta = createBrowserMetadataSource({ kind: 'demeter', apiKey: key }, 'preprod')
+    expect(meta).toEqual({ kind: 'blockfrost', url: demeterUrl('preprod', key) })
+  })
+
+  it('enforces env precedence: VITE_INDEXER_URL > VITE_DEMETER_API_KEY > VITE_BLOCKFROST_PROJECT_ID > VITE_BLOCKFROST_URL > VITE_KOIOS_*', () => {
+    expect(
+      loadEnvProvider({
+        VITE_INDEXER_URL: 'http://localhost:8080/api/v1',
+        VITE_DEMETER_API_KEY: 'dmtr_key',
+        VITE_BLOCKFROST_PROJECT_ID: 'preprod123',
+        VITE_BLOCKFROST_URL: 'https://bf.example',
+        VITE_KOIOS_URL: 'https://koios.example/api/v1',
+      }),
+    ).toEqual({ kind: 'yaci', url: 'http://localhost:8080/api/v1' })
+
+    expect(
+      loadEnvProvider({
+        VITE_DEMETER_API_KEY: '  dmtr_key  ',
+        VITE_BLOCKFROST_PROJECT_ID: 'preprod123',
+        VITE_BLOCKFROST_URL: 'https://bf.example',
+        VITE_KOIOS_URL: 'https://koios.example/api/v1',
+      }),
+    ).toEqual({ kind: 'demeter', apiKey: 'dmtr_key' })
+
+    expect(
+      loadEnvProvider({
+        VITE_BLOCKFROST_PROJECT_ID: 'preprod123',
+        VITE_BLOCKFROST_URL: 'https://bf.example',
+        VITE_KOIOS_URL: 'https://koios.example/api/v1',
+      }),
+    ).toEqual({ kind: 'blockfrost', projectId: 'preprod123' })
+
+    expect(
+      loadEnvProvider({
+        VITE_BLOCKFROST_URL: 'https://bf.example',
+        VITE_KOIOS_URL: 'https://koios.example/api/v1',
+      }),
+    ).toEqual({ kind: 'blockfrost-url', url: 'https://bf.example' })
+
+    expect(
+      loadEnvProvider({
+        VITE_KOIOS_URL: 'https://koios.example/api/v1',
+        VITE_KOIOS_TOKEN: 'tok',
+      }),
+    ).toEqual({ kind: 'koios', url: 'https://koios.example/api/v1', token: 'tok' })
+  })
+
+  it('redacts Demeter hostname keys and bare dmtr_ tokens across every error formatter', () => {
+    const dmtrKey = 'dmtr_blockfrost1_secret999'
+    const customKey = 'myhostsecret42'
+    const fullUrl = demeterUrl('preprod', dmtrKey) + '/blocks/latest'
+    const raw = `GET ${fullUrl} failed (token=${dmtrKey}) and https://${customKey}.cardano-mainnet.blockfrost-m1.demeter.run/api/v0/tx/submit`
+
+    const redacted = redactSecrets(raw)
+    expect(redacted).not.toContain(dmtrKey)
+    expect(redacted).not.toContain(customKey)
+    expect(redacted).toContain('https://[redacted].cardano-preprod.blockfrost-m1.demeter.run/api/v0/blocks/latest')
+    expect(redacted).toContain('https://[redacted].cardano-mainnet.blockfrost-m1.demeter.run/api/v0/tx/submit')
+
+    const errWithUrl = new Error(raw, { cause: { config: { baseURL: fullUrl }, message: raw } })
+    const formatted = formatBrowserProviderError(errWithUrl, { kind: 'demeter', apiKey: dmtrKey }, 'preprod')
+    expect(formatted.message).not.toContain(dmtrKey)
+    expect(formatted.message).not.toContain(customKey)
+    expect(formatted.cause).toBeUndefined()
+
+    const detail = extractErrorDetail(errWithUrl)
+    expect(detail).not.toContain(dmtrKey)
+    expect(detail).not.toContain(customKey)
+
+    expect(safeErrorMessage(errWithUrl)).not.toContain(dmtrKey)
+    expect(safeErrorMessage(errWithUrl)).not.toContain(customKey)
+  })
+
+  it('maps Demeter 401 and 403 to the Demeter key message without leaking the key (including fetchAddressUTxOs)', async () => {
+    const key = 'dmtr_blockfrost1_bad_secret_000'
+    const cfg = { kind: 'demeter' as const, apiKey: key }
+
+    // Empty-body 401 from MeshJS parseHttpError (exact Demeter Pingora shape).
+    const mesh401 = JSON.stringify({ data: '', headers: { 'cache-control': 'private, no-store' }, status: 401 })
+    const e401 = formatBrowserProviderError(mesh401, cfg, 'preprod')
+    expect(e401.message).toBe(demeterAuthErrorMessage('preprod'))
+    expect(e401.message).toBe('Demeter did not accept this key for preprod.')
+    expect(e401.message).not.toContain(key)
+
+    // 403 Forbidden on mainnet.
+    const mesh403 = JSON.stringify({ data: { status_code: 403, error: 'Forbidden' }, headers: {}, status: 403 })
+    const e403 = formatBrowserProviderError(mesh403, cfg, 'mainnet')
+    expect(e403.message).toBe('Demeter did not accept this key for mainnet.')
+
+    // HTTP 401 from pools.ts fetch wrapper.
+    const pool401 = new Error(`Blockfrost /pools/pool1x failed with HTTP 401: ${demeterUrl('preprod', key)}`)
+    const ePool = formatBrowserProviderError(pool401, cfg, 'preprod')
+    expect(ePool.message).toBe('Demeter did not accept this key for preprod.')
+    expect(ePool.message).not.toContain(key)
+
+    // Non-Demeter 401 must not blame Demeter.
+    const bf401 = formatBrowserProviderError(mesh401, { kind: 'blockfrost', projectId: 'preprod_x' }, 'preprod')
+    expect(bf401.message).not.toContain('Demeter')
+
+    // Real BlockfrostProvider.fetchAddressUTxOs must NOT swallow 401 into [].
+    const provider = createChainProvider(cfg, 'preprod')
+    const axiosInst = (
+      provider as unknown as {
+        _axiosInstance: {
+          defaults: { adapter?: (config: Record<string, unknown>) => Promise<unknown> }
+        }
+      }
+    )._axiosInstance
+    axiosInst.defaults.adapter = async (config) => {
+      throw Object.assign(new Error('Request failed with status code 401'), {
+        isAxiosError: true,
+        config,
+        response: { status: 401, headers: {}, data: '' },
+      })
+    }
+    let caught: unknown
+    try {
+      await provider.fetchAddressUTxOs('addr_test1qqexample', 'aa'.repeat(28))
+    } catch (err) {
+      caught = err
+    }
+    expect(caught).toBeDefined()
+    expect(formatBrowserProviderError(caught, cfg, 'preprod').message).toBe(
+      'Demeter did not accept this key for preprod.',
+    )
+  })
+
+  it('retries HTTP 429 on fetch reads with 1s/2s/4s backoff and Retry-After, then maps give-up to RATE_LIMIT_MESSAGE', async () => {
+    const fixedNow = Date.UTC(2026, 11, 11, 1, 0, 0)
+    expect(parseRetryAfterMs('3', fixedNow)).toBe(3_000)
+    expect(parseRetryAfterMs('Fri, 11 Dec 2026 01:00:05 GMT', fixedNow)).toBe(5_000)
+    expect(parseRetryAfterMs('invalid', fixedNow)).toBeNull()
+
+    // Succeeds after 2 retries: honours Retry-After on first 429, falls back to 2s on second.
+    const sleeps1: number[] = []
+    let calls1 = 0
+    const fetch1 = createRetryFetch(
+      (async () => {
+        calls1++
+        if (calls1 === 1) return new Response('', { status: 429, headers: { 'Retry-After': '3' } })
+        if (calls1 === 2) return new Response('', { status: 429 })
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }) as typeof fetch,
+      { sleep: async (ms) => { sleeps1.push(ms) }, now: () => fixedNow },
+    )
+    const res1 = await fetch1('https://example.test/api/v0/pools/pool1abc', { method: 'GET' })
+    expect(res1.status).toBe(200)
+    expect(calls1).toBe(3)
+    expect(sleeps1).toEqual([3_000, 2_000])
+
+    // Gives up after 3 retries (4 total calls) with [1000, 2000, 4000] backoff; pool source error maps to RATE_LIMIT_MESSAGE.
+    const sleeps2: number[] = []
+    let calls2 = 0
+    const poolSrc = createBrowserPoolSource(
+      { kind: 'demeter', apiKey: 'dmtr_blockfrost1_ratelimit_test' },
+      'preprod',
+      (async () => {
+        calls2++
+        return new Response('Too Many Requests', { status: 429 })
+      }) as typeof fetch,
+      undefined,
+      { sleep: async (ms) => { sleeps2.push(ms) } },
+    )!
+    let poolErr: unknown
+    try {
+      await poolSrc.fetchPools([POOL_A])
+    } catch (err) {
+      poolErr = err
+    }
+    expect(calls2).toBe(4)
+    expect(sleeps2).toEqual([1_000, 2_000, 4_000])
+    expect(
+      formatBrowserProviderError(poolErr, { kind: 'demeter', apiKey: 'dmtr_blockfrost1_ratelimit_test' }, 'preprod')
+        .message,
+    ).toBe(RATE_LIMIT_MESSAGE)
+  })
+
+  it('retries HTTP 429 on BlockfrostProvider reads and evaluateTx, gives up cleanly, and never retries submitTx', async () => {
+    const key = 'dmtr_blockfrost1_eval429_test'
+    const cfg = { kind: 'demeter' as const, apiKey: key }
+    const sleeps: number[] = []
+    const provider = createChainProvider(cfg, 'preprod', undefined, {
+      sleep: async (ms) => { sleeps.push(ms) },
+    })
+    const axiosInst = (
+      provider as unknown as {
+        _axiosInstance: {
+          defaults: { adapter?: (config: Record<string, unknown>) => Promise<unknown> }
+        }
+      }
+    )._axiosInstance
+
+    // 1. evaluateTx succeeds after 3 retries (1s, 2s, 4s).
+    let evalCalls = 0
+    axiosInst.defaults.adapter = async (config) => {
+      evalCalls++
+      if (evalCalls <= 3) {
+        throw Object.assign(new Error('Request failed with status code 429'), {
+          isAxiosError: true,
+          config,
+          response: { status: 429, headers: {}, data: '' },
+        })
+      }
+      return {
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config,
+        data: { result: { EvaluationResult: { 'certificate:0': { memory: 1000, steps: 2000 } } } },
+      }
+    }
+    const evalResult = await (
+      provider as unknown as { evaluateTx: (cbor: string) => Promise<unknown[]> }
+    ).evaluateTx('84a40080018002000300a0f5f6')
+    expect(evalCalls).toBe(4)
+    expect(sleeps).toEqual([1_000, 2_000, 4_000])
+    expect(evalResult).toEqual([{ tag: 'CERT', index: 0, budget: { mem: 1000, steps: 2000 } }])
+
+    // 2. evaluateTx exhausts 3 retries -> maps to RATE_LIMIT_MESSAGE (including wrapped in TxBuildError).
+    sleeps.length = 0
+    evalCalls = 0
+    axiosInst.defaults.adapter = async (config) => {
+      evalCalls++
+      throw Object.assign(new Error('Request failed with status code 429'), {
+        isAxiosError: true,
+        config,
+        response: { status: 429, headers: { 'retry-after': '2' }, data: '' },
+      })
+    }
+    let evalErr: unknown
+    try {
+      await (provider as unknown as { evaluateTx: (cbor: string) => Promise<unknown[]> }).evaluateTx(
+        '84a40080018002000300a0f5f6',
+      )
+    } catch (err) {
+      evalErr = err
+    }
+    expect(evalCalls).toBe(4)
+    expect(sleeps).toEqual([2_000, 2_000, 2_000])
+    expect(formatBrowserProviderError(evalErr, cfg, 'preprod').message).toBe(RATE_LIMIT_MESSAGE)
+    const wrappedEvalErr = new Error(`script evaluation failed: ${String(evalErr)}`, { cause: evalErr })
+    expect(formatBrowserProviderError(wrappedEvalErr, cfg, 'preprod').message).toBe(RATE_LIMIT_MESSAGE)
+
+    // 3. submitTx on 429 must NOT be retried (1 call, 0 sleeps).
+    sleeps.length = 0
+    let submitCalls = 0
+    axiosInst.defaults.adapter = async (config) => {
+      submitCalls++
+      throw Object.assign(new Error('Request failed with status code 429'), {
+        isAxiosError: true,
+        config,
+        response: { status: 429, headers: {}, data: '' },
+      })
+    }
+    await expect(provider.submitTx('84a40080018002000300a0f5f6')).rejects.toBeDefined()
+    expect(submitCalls).toBe(1)
+    expect(sleeps).toEqual([])
+  })
+
+  it('treats HTTP 429 on submit after signing as Unknown (never a ledger rejection, never "nothing was sent")', async () => {
+    const mesh429 = JSON.stringify({ data: '', headers: {}, status: 429 })
+    expect(isRecognisedLedgerRejection(mesh429)).toBe(false)
+    expect(isRecognisedLedgerRejection({ response: { status: 429, data: 'rate limit' } })).toBe(false)
+
+    const env = await setupFakeChain({
+      walletSubmit: async () => {
+        throw new Error('Failed to fetch')
+      },
+      providerSubmit: async () => {
+        throw mesh429
+      },
+    })
+    await env.api.connect('lace')
+    await env.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
+
+    let caught: unknown
+    try {
+      await env.api.open('core', POOL_A)
+    } catch (err) {
+      caught = err
+    }
+    expect(isSubmitUncertain(caught)).toBe(true)
+    expect((caught as Error).message).toContain('may have been sent')
+    expect((caught as Error).message).not.toMatch(/nothing was sent/i)
+    expect(env.counts().signCalls).toBe(1)
+    expect((await env.api.getPendingTx())?.uncertain).toBe(true)
   })
 })
