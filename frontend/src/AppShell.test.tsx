@@ -562,6 +562,33 @@ describe('UI screens and guards', () => {
     expect(rewards).toContain('Vigil fee (5%)')
   })
 
+  it('uses the only named group without a picker', () => {
+    const named = { ...GROUP, id: 'green', name: 'Green' }
+    const el = document.createElement('div')
+    el.innerHTML = renderToStaticMarkup(<NoAccount session={SESSION_PREPROD} groups={[named]} actions={NOOP_ACTIONS}
+      delegation={{ pool: null, checkedAt: new Date().toISOString(), currentEpoch: 275 }} />)
+    expect(el.querySelector('.poolmode dd')?.textContent).toBe('Green')
+    expect(el.querySelector('fieldset.groups')).toBeNull()
+    expect(el.textContent).not.toContain('Choose a pool group')
+    expect(el.textContent).not.toContain('Automatic')
+  })
+
+  it('never renders setup for a loading, failed, or closed account', () => {
+    const common = { setup: SETUP_PREPROD, pageId: 'overview' as const, session: SESSION_PREPROD,
+      groupsLoad: { state: 'ready' as const, groups: [GROUP] }, actions: NOOP_ACTIONS,
+      onOpenProvider: () => {}, onRetryGroups: () => {}, onRetryAccount: () => {}, onDisconnect: () => {} }
+    const render = (load: Parameters<typeof AppScreen>[0]['load']) => renderToStaticMarkup(<AppScreen {...common} load={load} />)
+    expect(render({ state: 'loading' })).not.toContain('Open a Vigil account')
+    const failed = render({ state: 'error', message: 'fixture error' })
+    expect(failed).toContain('Could not load your account')
+    expect(failed).not.toContain('Open a Vigil account')
+    const closed = render({ state: 'ready', data: { groups: [GROUP], activity: [], account: makeAccount({ status: 'closed' }),
+      delegation: { pool: POOL_GRADA, checkedAt: new Date().toISOString(), currentEpoch: 275 } } })
+    expect(closed).toContain('Your account is closed')
+    expect(closed).toContain('Withdraw ADA')
+    expect(closed).not.toContain('Open a Vigil account')
+  })
+
   it('blocks opening in stopped and empty groups, but lets another group open and the stopped group recover', async () => {
     const north: Pool = { ...POOL_GRADA, id: 'north', ticker: 'NORTH', health: 'ineligible', producing: true, simState: 'stopped' }
     const tide: Pool = { ...north, id: 'tide', ticker: 'TIDE' }
@@ -584,6 +611,11 @@ describe('UI screens and guards', () => {
     const open = () => container.querySelector<HTMLButtonElement>('.openbar button')!
     try {
       await render([solo, green, empty])
+      expect(container.querySelector('.poolmode dd')?.textContent).toBe('Choose a pool group')
+      expect(container.textContent).toContain('Choose a pool group to continue.')
+      expect(container.querySelector('input[name="group"]:checked')).toBeNull()
+      expect(open().disabled).toBe(true)
+      await select(0)
       expect(container.querySelector('.startnote')!.textContent).toContain('No eligible pool in Solo')
       expect(open().disabled).toBe(true)
       await act(async () => { open().click() })
@@ -666,13 +698,15 @@ describe('UI screens and guards', () => {
     // Even when KELP appears first and pools are unsorted, startPool chooses NORTH (core/solo) and REEF (green).
     const coreGroup: PoolGroup = { ...GROUP, id: 'core', pools: [nonProducingKelp, tide, north] }
     const greenGroup: PoolGroup = { ...GROUP, id: 'green', name: 'Green', pools: [nonProducingKelp, reef] }
-    expect(startPool(coreGroup, null)?.ticker).toBe('NORTH')
-    expect(startPool(coreGroup, nonProducingKelp)?.ticker).toBe('NORTH')
-    expect(startPool(coreGroup, tide)?.ticker).toBe('TIDE')
+    expect(startPool(coreGroup)?.ticker).toBe('NORTH')
+    const northTie = { ...north, annualisedReturn: tide.annualisedReturn }
+    expect(startPool({ ...coreGroup, pools: [northTie, tide] })).toBe(northTie)
+    expect(startPool({ ...coreGroup, pools: [tide, northTie] })).toBe(tide)
+    expect(startPool({ ...coreGroup, pools: [{ ...north, annualisedReturn: Number.NaN }] })).toBeUndefined()
     const stoppedTide: Pool = { ...tide, health: 'ineligible', simState: 'stopped' }
-    expect(startPool({ ...coreGroup, pools: [stoppedTide, north] }, tide)).toBe(north)
-    expect(startPool({ ...coreGroup, pools: [stoppedTide] }, tide)).toBeUndefined()
-    expect(startPool(greenGroup, null)?.ticker).toBe('REEF')
+    expect(startPool({ ...coreGroup, pools: [stoppedTide, north] })).toBe(north)
+    expect(startPool({ ...coreGroup, pools: [stoppedTide] })).toBeUndefined()
+    expect(startPool(greenGroup)?.ticker).toBe('REEF')
 
     // Idle return has no sparkline or synthetic 0.00%. Incident controls are covered in DevnetPanel.test.tsx.
     const tableHtml = renderToStaticMarkup(<PoolsTable pools={[north, nonProducingKelp]} currentId={north.id} />)
@@ -730,7 +764,7 @@ describe('shell chrome', () => {
     vi.unstubAllGlobals()
   })
 
-  async function mount({ setup = SETUP_PREPROD, session = SESSION_PREPROD as WalletSession | null, account = null as Account | null | Promise<Account | null>, compact = false } = {}) {
+  async function mount({ setup = SETUP_PREPROD, session = SESSION_PREPROD as WalletSession | null, account = null as Account | null | Promise<Account | null>, compact = false, groups = [GROUP], walletPool = POOL_GRADA } = {}) {
     const media = new EventTarget()
     Object.assign(media, { matches: compact })
     vi.stubGlobal('matchMedia', () => media)
@@ -738,14 +772,73 @@ describe('shell chrome', () => {
     vi.spyOn(api, 'ensureReady').mockResolvedValue(setup)
     vi.spyOn(api, 'getSession').mockResolvedValue(session)
     vi.spyOn(api, 'getPendingTx').mockResolvedValue(null)
-    vi.spyOn(api, 'getGroups').mockResolvedValue([GROUP])
+    vi.spyOn(api, 'getGroups').mockResolvedValue(groups)
     vi.spyOn(api, 'getAccount').mockImplementation(async () => account)
     vi.spyOn(api, 'getActivity').mockResolvedValue([])
-    vi.spyOn(api, 'getDelegation').mockResolvedValue({ pool: POOL_GRADA, currentEpoch: 275, checkedAt: new Date().toISOString() })
+    vi.spyOn(api, 'getDelegation').mockResolvedValue({ pool: walletPool, currentEpoch: 275, checkedAt: new Date().toISOString() })
     vi.spyOn(api, 'getEpochTiming').mockResolvedValue(null)
     await act(async () => root.render(<AppShell />))
     return media
   }
+
+  it.each([true, false])('shows the existing group and offers a user-triggered Close action for core = %s', (automatic) => {
+    const group = automatic ? GROUP : { ...GROUP, id: 'green', name: 'Green' }
+    const tx = vi.fn()
+    act(() => root.render(<AccountPage session={SESSION_PREPROD} account={makeAccount({ group })} actions={{ ...NOOP_ACTIONS, tx }} />))
+    const groupRow = [...container.querySelectorAll('.kv > div')].find((r) => r.querySelector('dt')?.textContent === 'Pool group')
+    expect(groupRow?.querySelector('dd')?.textContent).toBe(automatic ? 'Core · Automatic' : 'Green')
+    expect(container.querySelector('.tx-details dd.mono')?.textContent).toBe(group.id)
+    const disclosure = [...container.querySelectorAll<HTMLDetailsElement>('details.tx-details')]
+      .find((d) => d.querySelector('summary')?.textContent === 'Change pool group')!
+    expect(disclosure.querySelectorAll('ol li')).toHaveLength(4)
+    expect(disclosure.textContent).toContain('It cannot be switched in place.')
+    expect(tx).not.toHaveBeenCalled()
+    act(() => { disclosure.open = true; disclosure.querySelector('button')!.click() })
+    expect(tx).toHaveBeenCalledExactlyOnceWith('close')
+  })
+
+  it('defaults to core even when it is second, then lets a wallet review a named group and go back in one press', async () => {
+    const north: Pool = { ...POOL_GRADA, id: 'north', ticker: 'NORTH', annualisedReturn: 0.04 }
+    const tide: Pool = { ...POOL_GRADA, id: 'tide', ticker: 'TIDE', annualisedReturn: 0.03 }
+    const reef: Pool = { ...POOL_GRADA, id: 'reef', ticker: 'REEF' }
+    const core = { ...GROUP, id: ' CoRe ', pools: [tide, north] }
+    const green = { ...GROUP, id: 'green', name: 'Green', pools: [reef] }
+    vi.spyOn(api, 'buildTx').mockResolvedValue({ networkFeeLovelace: 200_000n })
+    const submitOpen = vi.spyOn(api, 'open')
+    await mount({ groups: [green, core], walletPool: tide })
+    const byButton = (label: string) => [...container.querySelectorAll('button')].find((b) => b.textContent === label)!
+    const row = (label: string) => [...container.querySelectorAll('.dialog .kv > div')]
+      .find((entry) => entry.querySelector('dt')?.textContent === label)?.querySelector('dd')?.textContent
+    const mode = () => container.querySelector('.poolmode dd')?.textContent
+    const start = () => container.querySelector('.startnote')?.textContent
+    const open = async () => { await act(async () => byButton('Open account').click()) }
+    const close = async () => { await act(async () => container.querySelector<HTMLButtonElement>('.dialog-head button')!.click()) }
+
+    expect(mode()).toBe('Automatic')
+    expect(start()).toContain('Your account would start in NORTH')
+    expect(byButton('Choose a pool group').getAttribute('aria-expanded')).toBe('false')
+    await open()
+    expect(row('Pools')).toBe('Automatic')
+    expect(row('Starts in')).toContain('NORTH')
+    expect(container.querySelector('.dialog details')?.textContent).toContain("Pool group: Core · 2 pools, Vigil's default group.")
+    await close()
+    await act(async () => byButton('Choose a pool group').click())
+    expect(byButton('Choose a pool group').getAttribute('aria-expanded')).toBe('true')
+    expect(container.querySelector('fieldset.groups label strong')?.textContent).toBe('Automatic')
+    const radios = container.querySelectorAll<HTMLInputElement>('fieldset.groups input')
+    await act(async () => radios[1]!.click())
+    expect(mode()).toBe('Green')
+    expect(start()).toContain('Your account would start in REEF')
+    await open()
+    expect(row('Pools')).toBe('Green · 1 pools')
+    expect(row('Starts in')).toContain('REEF')
+    await close()
+    await act(async () => byButton('Back to Automatic').click())
+    expect(mode()).toBe('Automatic')
+    expect(start()).toContain('Your account would start in NORTH')
+    expect(byButton('Choose a pool group').getAttribute('aria-expanded')).toBe('false')
+    expect(submitOpen).not.toHaveBeenCalled()
+  })
 
   it('shows separate balances sourced from account lovelace and wallet lovelace', async () => {
     localStorage.setItem('vigil.topbar.v1', JSON.stringify({ address: SESSION_PREPROD.address, hasAccount: true, stakedText: '9,500', width: 463 }))

@@ -1,5 +1,5 @@
 // The pages of the app, one per sidebar section, for each state: not connected, no account, account open, account closed.
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { Account, ActivityItem, Delegation, Network, Pool, PoolGroup, TxKind, WalletSession } from './api/types'
 import { providerRecoveryMessage } from './api/provider'
@@ -11,11 +11,12 @@ import {
 import { RewardsChart, Sparkbars, Sparkline } from './charts'
 import { PoolLogo } from './PoolLogo'
 import { Link } from './router'
+import { defaultGroup, isAutomaticGroup, startPool } from './lib/poolChoices'
 import {
-  Ada, AddressAnatomy, Button, Card, Chip, ExtLink, HealthChip, IconArrow, Loading, Meter, Notice, Permissions, TableSkeleton,
+  Ada, AddressAnatomy, Button, Card, Chip, ExtLink, HealthChip, IconArrow, Loading, Meter, Notice, Permissions, TableSkeleton, TxDetails,
 } from './ui'
 
-export { Loading }
+export { Loading, startPool }
 
 /* ---------- the pools of a group, in the operator's order ---------- */
 
@@ -595,6 +596,10 @@ export function ActivityPage({ account, activity, network = 'preprod', isDevnet 
 
 /* ---------- /app/account ---------- */
 
+function GroupIdentity({ group }: { group: PoolGroup }) {
+  return <TxDetails><dl className="kv"><div><dt>Group id</dt><dd className="mono">{group.id}</dd></div></dl></TxDetails>
+}
+
 export function AccountPage({ session, account, actions, isDevnet }: { session: WalletSession; account: Account; actions: Actions; isDevnet?: boolean }) {
   const empty = account.lovelace === 0n
   const lock = actions.busy ? 'Wait for the pending transaction' : undefined
@@ -603,6 +608,7 @@ export function AccountPage({ session, account, actions, isDevnet }: { session: 
       <div className="col">
         <Card title="Account address">
           <AddressAnatomy address={account.address} network={session.network} isDevnet={isDevnet} />
+          <GroupIdentity group={account.group} />
         </Card>
         <Card title="What Vigil can and cannot do">
           <Permissions />
@@ -619,7 +625,7 @@ export function AccountPage({ session, account, actions, isDevnet }: { session: 
             <div><dt>Rewards available</dt><dd><Ada lovelace={account.rewardsLovelace} /></dd></div>
             <div><dt>Refundable deposit</dt><dd><Ada lovelace={account.depositLovelace} /></dd></div>
             <div><dt>In your wallet ({session.walletName})</dt><dd><Ada lovelace={session.lovelace} /></dd></div>
-            <div><dt>Pool group</dt><dd>{account.group.name}</dd></div>
+            <div><dt>Pool group</dt><dd>{account.group.name}{isAutomaticGroup(account.group) && <span className="muted"> · Automatic</span>}</dd></div>
             <div>
               <dt>Current pool</dt>
               <dd>
@@ -630,6 +636,17 @@ export function AccountPage({ session, account, actions, isDevnet }: { session: 
             </div>
             <div><dt>Fee</dt><dd>{account.feeBps / 100}% of withdrawn rewards, minimum {formatAda(account.minFeeLovelace)} ADA</dd></div>
           </dl>
+          <TxDetails title="Change pool group">
+            <p>A pool group is part of your account address. It cannot be switched in place.</p>
+            <ol className="steps">
+              <li>Close this account. Rewards are paid out after the Vigil fee, and the deposit is refunded.</li>
+              <li>Withdraw the ADA left at the account address.</li>
+              <li>Open a new account. Choose a group there, or keep Automatic. You review it before signing.</li>
+              <li>Deposit again if you want.</li>
+            </ol>
+            <p>Each step needs your approval and a network fee. Rewards at the new address start after 3 to 4 epochs.</p>
+            <div className="cardactions"><Button size="sm" disabled={actions.busy} title={lock} onClick={() => actions.tx('close')}>Close account</Button></div>
+          </TxDetails>
           <MinStakeNotice account={account} />
           <div className="cardactions">
             <Button variant="primary" disabled={actions.busy} title={lock} onClick={() => actions.tx('deposit')}>Deposit</Button>
@@ -744,6 +761,7 @@ export function Closed({ session, account, actions, isDevnet }: { session: Walle
           Only your wallet can move it.
         </Notice>
         <AddressAnatomy address={account.address} network={session.network} closed isDevnet={isDevnet} />
+        <GroupIdentity group={account.group} />
         <div className="closed-actions">
           <Button variant="primary" size="lg" disabled={actions.busy} onClick={() => actions.tx('reclaim')}>Withdraw ADA</Button>
         </div>
@@ -768,33 +786,24 @@ function walletPoolVerdict(pool: Pool, currentEpoch: number): string {
   }
 }
 
-/** The account starts in the wallet's own pool when that is an eligible member of the group; otherwise in the highest-return eligible pool. */
-export function startPool(group: PoolGroup, walletPool: Pool | null): Pool | undefined {
-  const own = walletPool ? group.pools.find((p) => p.id === walletPool.id && p.health === 'healthy') : undefined
-  if (own) return own
-  let best: Pool | undefined
-  let bestReturn = -Infinity
-  for (const p of group.pools) {
-    if (p.health !== 'healthy') continue
-    const r = annualisedReturn(p)
-    const score = r !== null && Number.isFinite(r) ? r : -Infinity
-    if (!best || score > bestReturn) {
-      best = p
-      bestReturn = score
-    }
-  }
-  return best
-}
-
 export function NoAccount({ session, delegation, groups, actions, isDevnet, feeBps }: {
   session: WalletSession; delegation: Delegation; groups: PoolGroup[]; actions: Actions; epochLengthSec?: number; isDevnet?: boolean; feeBps?: number
 }) {
-  const [groupId, setGroupId] = useState(groups[0]?.id)
-  const group = groups.find((g) => g.id === groupId) ?? groups[0]
+  const [groupId, setGroupId] = useState<string>()
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const pickerId = useId()
+  const fallback = defaultGroup(groups)
+  const automatic = fallback && isAutomaticGroup(fallback) ? fallback : undefined
+  const group = (groupId === undefined ? undefined : groups.find((g) => g.id === groupId)) ?? fallback
+  const isAutomatic = group !== undefined && isAutomaticGroup(group)
+  const canChoose = groups.length > 1
+  const needsChoice = canChoose && !group
+  const expanded = canChoose && (pickerOpen || needsChoice)
+  const choices = automatic ? [automatic, ...groups.filter((g) => g !== automatic)] : groups
   const pool = delegation.pool
   const delegatedPool = pool?.outsideGroup && !pool.id ? null : pool
   const tooPoor = session.lovelace < MIN_WALLET_TO_OPEN
-  const start = group && startPool(group, pool)
+  const start = group && startPool(group)
   return (
     <div className="row row-5-7">
       <div className="col">
@@ -822,34 +831,57 @@ export function NoAccount({ session, delegation, groups, actions, isDevnet, feeB
         </Card>
       </div>
 
-      <Card title="Open a Vigil account" sub="Vigil keeps your stake in a healthy pool of the group you pick."
+      <Card title="Open a Vigil account" sub="Vigil chooses among eligible pools by estimated return."
         action={<CardLink to="/app/pools">Compare pools</CardLink>}>
-        <fieldset className="groups">
-          <legend>Pool group</legend>
-          {groups.map((g) => {
-            const first = startPool(g, pool)
-            return (
-              <label key={g.id} className={`group${g.id === group?.id ? ' is-selected' : ''}`}>
-                <input type="radio" name="group" checked={g.id === group?.id} onChange={() => setGroupId(g.id)} />
-                <span className="group-main">
-                  <strong>{g.name}</strong>
-                  <span>{g.rule}</span>
-                </span>
-                <span className="group-meta">
-                  <span>{g.pools.length} pools</span>
-                  <span>{first ? <>starts in <PoolLogo id={first.id} ticker={first.ticker} size={20} />{first.ticker}</> : 'No eligible pool'}</span>
-                </span>
-              </label>
-            )
-          })}
-        </fieldset>
-        <p className="startnote">
-          {group && start ? (
-            <>Your account would start in <strong>{start.ticker}</strong>{start.id === pool?.id ? ', the pool your wallet already uses' : `, the eligible pool with the best return in ${group.name}`}.</>
-          ) : group ? (
-            <>No eligible pool in <strong>{group.name}</strong>. Choose another group or wait for a pool to become eligible.</>
-          ) : 'No pool groups are available.'}
-        </p>
+        {groups.length > 0 && (
+          <dl className="kv poolmode">
+            <div><dt>Pools</dt><dd>{isAutomatic ? 'Automatic' : group?.name ?? 'Choose a pool group'}</dd></div>
+          </dl>
+        )}
+        {group && <p className="muted">{isAutomatic && <>Vigil&apos;s default group, {group.name} · </>}{group.pools.length} pools</p>}
+        {needsChoice && <p className="muted">Choose a pool group to continue.</p>}
+        {canChoose && (
+          <>
+            <div className="cardactions">
+              <Button size="sm" aria-expanded={expanded} aria-controls={pickerId} disabled={needsChoice}
+                onClick={() => setPickerOpen(!expanded)}>Choose a pool group</Button>
+              {automatic && group && !isAutomatic && <Button size="sm" variant="ghost" onClick={() => {
+                setGroupId(automatic.id)
+                setPickerOpen(false)
+              }}>Back to Automatic</Button>}
+            </div>
+            <div id={pickerId} hidden={!expanded}>
+              <fieldset className="groups">
+                <legend>Pool group</legend>
+                {choices.map((g) => {
+                  const first = startPool(g)
+                  return (
+                    <label key={g.id} className={`group${g.id === group?.id ? ' is-selected' : ''}`}>
+                      <input type="radio" name="group" checked={g.id === group?.id} onChange={() => { setGroupId(g.id); setPickerOpen(true) }} />
+                      <span className="group-main">
+                        <strong>{isAutomaticGroup(g) ? 'Automatic' : g.name}</strong>
+                        <span>{isAutomaticGroup(g) ? `Vigil's default group, ${g.name}` : g.rule}</span>
+                      </span>
+                      <span className="group-meta">
+                        <span>{g.pools.length} pools</span>
+                        <span>{first ? <>starts in <PoolLogo id={first.id} ticker={first.ticker} size={20} />{first.ticker}</> : 'No eligible pool'}</span>
+                      </span>
+                    </label>
+                  )
+                })}
+              </fieldset>
+            </div>
+          </>
+        )}
+        {!needsChoice && (
+          <p className="startnote">
+            {group && start ? (
+              <>Your account would start in <strong>{start.ticker}</strong>, the eligible pool with the best estimated return in {isAutomatic ? "Vigil's default group" : group.name}.</>
+            ) : group ? (
+              <>No eligible pool in <strong>{group.name}</strong>. Choose another group or wait for a pool to become eligible.</>
+            ) : 'No pool groups are available.'}
+          </p>
+        )}
         <Permissions />
         <div className="openbar">
           <p>

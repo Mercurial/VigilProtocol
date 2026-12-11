@@ -116,7 +116,7 @@ export function How() {
             <li>
               <span className="hstep-n">1</span>
               <h3>Open an account</h3>
-              <p>Pick a group of pools and sign one transaction. It registers the account and pays the <Ada short lovelace={DEPOSIT_LOVELACE} /> deposit.</p>
+              <p>Review the pool group and sign one transaction. It registers the account and pays the <Ada short lovelace={DEPOSIT_LOVELACE} /> deposit.</p>
             </li>
             <li>
               <span className="hstep-n">2</span>

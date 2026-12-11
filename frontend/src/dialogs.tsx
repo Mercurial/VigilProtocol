@@ -33,9 +33,10 @@ import {
   type TxStep,
 } from './txDialogState'
 import {
-  Ada, AddressAnatomy, Button, Dialog, ExtLink, HealthChip, IconCheck, Notice, Permissions, Receipt, Skeleton, Spinner, Stepper,
+  Ada, AddressAnatomy, Button, Dialog, ExtLink, HealthChip, IconCheck, Notice, Permissions, Receipt, Skeleton, Spinner, Stepper, TxDetails,
 } from './ui'
 import { PoolLogo } from './PoolLogo'
+import { isAutomaticGroup } from './lib/poolChoices'
 
 /* ---------- provider settings (live mode) ---------- */
 
@@ -370,7 +371,6 @@ export interface TxCtx {
   /** open only */
   group?: PoolGroup
   startPool?: Pool
-  walletPool?: Pool | null
   feeBps?: number
 }
 
@@ -401,20 +401,6 @@ function AmountField({ label, value, onChange, hint, error, chip, onChip, autoFo
       </div>
       {error && <p className="field-error" id="amount-error">{error}</p>}
     </div>
-  )
-}
-
-function TxDetails({ children }: { children: ReactNode }) {
-  return (
-    <details className="tx-details">
-      <summary>
-        <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-          <path d="m4.5 2.5 3.5 3.5-3.5 3.5" />
-        </svg>
-        Details
-      </summary>
-      <div className="tx-details-content">{children}</div>
-    </details>
   )
 }
 
@@ -661,11 +647,11 @@ export function TxDialog({
   let review: ReactNode = null
   if (kind === 'open' && ctx.group && ctx.startPool) {
     const g = ctx.group, p = ctx.startPool
-    const same = ctx.walletPool?.id === p.id
+    const automatic = isAutomaticGroup(g)
     review = (
       <>
         <dl className="kv">
-          <div><dt>Group</dt><dd>{g.name} <span className="muted">· {g.pools.length} pools</span></dd></div>
+          <div><dt>Pools</dt><dd>{automatic ? 'Automatic' : <>{g.name} <span className="muted">· {g.pools.length} pools</span></>}</dd></div>
           <div>
             <dt>Starts in</dt>
             <dd><PoolLogo id={p.id} ticker={p.ticker} size={20} /><strong>{p.ticker}</strong> <span className="muted">{p.name}</span> <HealthChip pool={p} /></dd>
@@ -674,13 +660,8 @@ export function TxDialog({
         <p className="dialog-lead">Your ADA stays yours. Vigil can only move your stake to a pool in this group.</p>
         <Receipt quote={quote} />
         <TxDetails>
-          <p>
-            {same
-              ? 'Your wallet already uses this healthy pool.'
-              : ctx.walletPool?.id
-                ? "Your wallet's pool is not eligible in this group. Vigil picked the eligible pool with the best return."
-                : 'Your wallet is not delegated. Vigil picked the eligible pool with the best return.'}
-          </p>
+          {automatic && <p>Pool group: {g.name} · {g.pools.length} pools, Vigil&apos;s default group.</p>}
+          <p>Vigil picked the eligible pool with the best estimated return. Estimates are not a promise of rewards.</p>
           <p>Vigil moves accounts holding at least {wholeAdaText(MIN_STAKE_LOVELACE)} ADA.</p>
           <p>A group&apos;s pools can change, after a delay.</p>
           <p>{openFeeText(ctx.feeBps)}</p>

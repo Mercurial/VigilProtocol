@@ -11,10 +11,11 @@ import type { TxCtx } from './dialogs'
 import { canOpenTxDialog, finalizeConfirmedTx } from './txDialogState'
 import { epochAt, epochClockFromTiming, explorerAddressUrl, explorerTxUrl, formatAda, formatAdaBar, networkEpochClock, networkName, shortHash, steadyEpochClock, targetNetworkName, truncateMiddle, type EpochClock } from './lib/format'
 import { EpochBar } from './EpochBar'
+import { defaultGroup, startPool } from './lib/poolChoices'
 import { Link, usePath } from './router'
 import {
   AccountPage, ActivityPage, Closed, ConnectPanel, LoadError, Loading, MissingProvider, NeedAccount,
-  NoAccount, NotDeployed, OverviewPage, PoolsPage, RewardsPage, WrongNetwork, startPool,
+  NoAccount, NotDeployed, OverviewPage, PoolsPage, RewardsPage, WrongNetwork,
 } from './screens'
 import type { Actions } from './screens'
 import {
@@ -397,8 +398,8 @@ export default function AppShell() {
 
   const openTx = useCallback((kind: TxKind, group?: PoolGroup) => {
     if (!canOpenTxDialog(kind, session, ready) || !session || !ready) return
-    const g = group ? ready.groups.find((candidate) => candidate.id === group.id) : ready.groups[0]
-    const pool = kind === 'open' && g ? startPool(g, ready.delegation.pool) : undefined
+    const g = group ? ready.groups.find((candidate) => candidate.id === group.id) : defaultGroup(ready.groups)
+    const pool = kind === 'open' && g ? startPool(g) : undefined
     if (kind === 'open' && !pool) return
     setDialog({
       kind, key: ++counter.current,
@@ -406,7 +407,6 @@ export default function AppShell() {
         session, account: ready.account,
         group: kind === 'open' ? g : undefined,
         startPool: pool,
-        walletPool: ready.delegation.pool,
         feeBps: setup.feeBps,
       },
     })

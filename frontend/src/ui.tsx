@@ -391,3 +391,17 @@ export function AddressAnatomy({
     </div>
   )
 }
+
+export function TxDetails({ title = 'Details', children }: { title?: string; children: ReactNode }) {
+  return (
+    <details className="tx-details">
+      <summary>
+        <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+          <path d="m4.5 2.5 3.5 3.5-3.5 3.5" />
+        </svg>
+        {title}
+      </summary>
+      <div className="tx-details-content">{children}</div>
+    </details>
+  )
+}

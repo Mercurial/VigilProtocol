@@ -316,6 +316,7 @@ test.describe.serial('Vigil local devnet browser end-to-end', () => {
     await expect(page.locator('.walletbtn-bal')).toContainText('10,000', { timeout: 60_000 })
     await expect(page.locator('body')).toContainText('Open a Vigil account', { timeout: 30_000 })
     await expect(page.locator('.startnote')).toContainText('Your account would start in NORTH')
+    await expect(page.getByRole('button', { name: 'Choose a pool group', exact: true })).toHaveAttribute('aria-expanded', 'false')
     await expect(page.locator('.netbadge')).toHaveText('Devnet')
     await expect(page.getByRole('progressbar', { name: /Epoch \d+/ })).toBeVisible()
     await shot(page, '03-no-account.png')
@@ -323,6 +324,7 @@ test.describe.serial('Vigil local devnet browser end-to-end', () => {
     // 3. Open account in core (starts directly on NORTH, the best producing pool)
     await page.getByRole('button', { name: 'Open account' }).click()
     await expect(page.locator('.dialog .kv > div', { has: page.getByText('Starts in', { exact: true }) })).toContainText('NORTH', { timeout: 30_000 })
+    await expect(page.locator('.dialog .kv > div', { has: page.getByText('Pools', { exact: true }) }).locator('dd')).toHaveText('Automatic')
     await expect(page.locator('.dialog-foot button.btn-primary')).toBeEnabled({ timeout: 30_000 })
     await shot(page, '04-open-review.png')
     const openRes = await confirmDialogAndGetTxHash(page, mon.submittedHashes, 'Your Vigil account is open')
@@ -492,6 +494,7 @@ test.describe.serial('Vigil local devnet browser end-to-end', () => {
       // Open account on NORTH and deposit 5,000 ADA
       await page.getByRole('button', { name: 'Open account' }).click()
       await expect(page.locator('.dialog .kv > div', { has: page.getByText('Starts in', { exact: true }) })).toContainText('NORTH', { timeout: 30_000 })
+      await expect(page.locator('.dialog .kv > div', { has: page.getByText('Pools', { exact: true }) }).locator('dd')).toHaveText('Automatic')
       await confirmDialogAndGetTxHash(page, mon.submittedHashes, 'Your Vigil account is open')
 
       await page.getByRole('button', { name: 'Deposit ADA' }).click()
