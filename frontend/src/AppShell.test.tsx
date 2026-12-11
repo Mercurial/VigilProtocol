@@ -13,6 +13,7 @@ import { Landing } from './landing'
 import { AccountPage, ActivityPage, ConnectPanel, LoadError, MissingProvider, NoAccount, NotDeployed, OverviewPage, PoolsPage, PoolsTable, RewardsPage, startPool, type Actions } from './screens'
 import {
   canOpenTxDialog,
+  CONFIRM_REFRESH_TIMEOUT_MS,
   dialogReqKey,
   finalizeConfirmedTx,
   initTxDialogState,
@@ -115,7 +116,6 @@ describe('UI screens and guards', () => {
     const readyLoad = {
       state: 'ready' as const,
       data: {
-        delegation: { pool: POOL_GRADA, currentEpoch: 275, checkedAt: new Date().toISOString() },
         groups: [GROUP],
         account,
         activity: [],
@@ -582,8 +582,7 @@ describe('UI screens and guards', () => {
     const failed = render({ state: 'error', message: 'fixture error' })
     expect(failed).toContain('Could not load your account')
     expect(failed).not.toContain('Open a Vigil account')
-    const closed = render({ state: 'ready', data: { groups: [GROUP], activity: [], account: makeAccount({ status: 'closed' }),
-      delegation: { pool: POOL_GRADA, checkedAt: new Date().toISOString(), currentEpoch: 275 } } })
+    const closed = render({ state: 'ready', data: { groups: [GROUP], activity: [], account: makeAccount({ status: 'closed' }) } })
     expect(closed).toContain('Your account is closed')
     expect(closed).toContain('Withdraw ADA')
     expect(closed).not.toContain('Open a Vigil account')
@@ -760,11 +759,12 @@ describe('shell chrome', () => {
     act(() => root.unmount())
     container.remove()
     localStorage.clear()
+    vi.useRealTimers()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
   })
 
-  async function mount({ setup = SETUP_PREPROD, session = SESSION_PREPROD as WalletSession | null, account = null as Account | null | Promise<Account | null>, compact = false, groups = [GROUP], walletPool = POOL_GRADA } = {}) {
+  async function mount({ setup = SETUP_PREPROD, session = SESSION_PREPROD as WalletSession | null, account = null as Account | null | Promise<Account | null>, compact = false, groups = [GROUP], walletPool = POOL_GRADA, delegationError = undefined as Error | undefined } = {}) {
     const media = new EventTarget()
     Object.assign(media, { matches: compact })
     vi.stubGlobal('matchMedia', () => media)
@@ -775,7 +775,9 @@ describe('shell chrome', () => {
     vi.spyOn(api, 'getGroups').mockResolvedValue(groups)
     vi.spyOn(api, 'getAccount').mockImplementation(async () => account)
     vi.spyOn(api, 'getActivity').mockResolvedValue([])
-    vi.spyOn(api, 'getDelegation').mockResolvedValue({ pool: walletPool, currentEpoch: 275, checkedAt: new Date().toISOString() })
+    const delegation = vi.spyOn(api, 'getDelegation')
+    if (delegationError) delegation.mockRejectedValue(delegationError)
+    else delegation.mockResolvedValue({ pool: walletPool, currentEpoch: 275, checkedAt: new Date().toISOString() })
     vi.spyOn(api, 'getEpochTiming').mockResolvedValue(null)
     await act(async () => root.render(<AppShell />))
     return media
@@ -843,6 +845,132 @@ describe('shell chrome', () => {
     expect(start()).toContain('Your account would start in NORTH')
     expect(byButton('Choose a pool group').getAttribute('aria-expanded')).toBe('false')
     expect(submitOpen).not.toHaveBeenCalled()
+  })
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void
+    let reject!: (error: Error) => void
+    const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail })
+    return { promise, resolve, reject }
+  }
+
+  async function press(label: string, scope = '.dialog') {
+    const button = [...container.querySelectorAll<HTMLButtonElement>(`${scope} button`)]
+      .find((candidate) => candidate.textContent?.trim() === label)
+    expect(button, label).toBeDefined()
+    expect(button!.disabled, label).toBe(false)
+    await act(async () => button!.click())
+  }
+
+  async function setupOpening() {
+    vi.useFakeTimers()
+    const build = vi.spyOn(api, 'buildTx').mockResolvedValue({ networkFeeLovelace: 200_000n })
+    const open = vi.spyOn(api, 'open').mockResolvedValue({ txHash: 'ab'.repeat(32) })
+    const deposit = vi.spyOn(api, 'deposit').mockResolvedValue({ txHash: 'cd'.repeat(32) })
+    const confirm = vi.spyOn(api, 'awaitConfirmation').mockResolvedValue(undefined)
+    vi.spyOn(api, 'invalidateCache').mockImplementation(() => {})
+    await mount()
+    await press('Open account', '.page')
+    await act(async () => vi.advanceTimersByTimeAsync(0))
+    return {
+      confirmOpen: async () => {
+        await press('Open account')
+        expect(open).toHaveBeenCalledExactlyOnceWith('core', POOL_GRADA.id)
+        expect(confirm).toHaveBeenCalledExactlyOnceWith('ab'.repeat(32))
+        expect(container.querySelector('.dialog')?.textContent).toContain('Your Vigil account is open')
+      },
+      expectNoDeposit: () => {
+        expect(build.mock.calls.map(([kind]) => kind)).toEqual(['open'])
+        expect(deposit).not.toHaveBeenCalled()
+      },
+    }
+  }
+
+  it('continues from confirmed Open while the wallet stake read is slow and then times out', async () => {
+    const { confirmOpen, expectNoDeposit } = await setupOpening()
+    const account = makeAccount({ lovelace: 0n, stakedLovelace: 0n })
+    const pendingDelegation = deferred<Awaited<ReturnType<typeof api.getDelegation>>>()
+    vi.mocked(api.getDelegation).mockReturnValueOnce(pendingDelegation.promise)
+    vi.mocked(api.getAccount).mockResolvedValue(account)
+    await confirmOpen()
+    const pendingAccount = deferred<Account>()
+    vi.mocked(api.getAccount).mockReturnValueOnce(pendingAccount.promise)
+    await press('Deposit ADA')
+    expect(container.querySelector('.dialog')?.textContent).toContain('Checking account')
+    expect(container.querySelector('#amount')).toBeNull()
+    await act(async () => pendingDelegation.reject(new Error('TimeoutError')))
+    expect(container.querySelector('.page')?.textContent).not.toContain('Could not load your account')
+    expect(container.querySelector('.dialog')?.textContent).toContain('Checking account')
+    await act(async () => pendingAccount.resolve(account))
+    expect(api.getSession).toHaveBeenLastCalledWith({ restore: false })
+    expect(container.querySelector<HTMLInputElement>('.dialog #amount')?.value).toBe('')
+    expectNoDeposit()
+  })
+
+  it('keeps a confirmed opening actionable after required reads fail or return the wrong account', async () => {
+    const { confirmOpen, expectNoDeposit } = await setupOpening()
+    vi.mocked(api.getAccount).mockResolvedValueOnce(null)
+    await confirmOpen()
+    expect(container.querySelector('.page')?.textContent).toContain('Could not load your account')
+    expect(container.querySelector('.page')?.textContent).not.toContain('Open a Vigil account')
+    vi.mocked(api.getAccount)
+      .mockRejectedValueOnce(new Error(demeterAuthErrorMessage('preprod')))
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(makeAccount({ group: { ...GROUP, id: 'green' } }))
+      .mockResolvedValueOnce(makeAccount())
+    await press('Deposit ADA')
+    expect(container.querySelector('.dialog')?.textContent).toContain('Check the key in provider settings.')
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await press('Try again')
+      expect(container.querySelector('.dialog')?.textContent).toContain('Your new account is not visible yet.')
+      expect(container.querySelector('#amount')).toBeNull()
+    }
+    await press('Try again')
+    expect(container.querySelector<HTMLInputElement>('.dialog #amount')?.value).toBe('')
+    expectNoDeposit()
+  })
+
+  it('bounds a stuck lookup and ignores late results after timeout and cancellation', async () => {
+    const { confirmOpen, expectNoDeposit } = await setupOpening()
+    await confirmOpen()
+    const first = deferred<Account>()
+    const second = deferred<Account>()
+    vi.mocked(api.getAccount).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    await press('Deposit ADA')
+    await act(async () => vi.advanceTimersByTimeAsync(CONFIRM_REFRESH_TIMEOUT_MS))
+    expect(container.querySelector('.dialog')?.textContent).toContain('The account check timed out.')
+    await press('Try again')
+    await act(async () => first.resolve(makeAccount()))
+    expect(container.querySelector('.dialog')?.textContent).toContain('Checking account')
+    await press('Not now')
+    await act(async () => second.resolve(makeAccount()))
+    expect(container.querySelector('.dialog')).toBeNull()
+    expectNoDeposit()
+  })
+
+  it.each([
+    ['address', { ...SESSION_PREPROD, address: `${SESSION_PREPROD.address}-other` }],
+    ['wallet', { ...SESSION_PREPROD, walletId: 'other-wallet' }],
+    ['network', { ...SESSION_PREPROD, network: 'mainnet' }],
+  ] as const)('does not continue a confirmed deposit after a change of %s', async (_part, next) => {
+    const { confirmOpen, expectNoDeposit } = await setupOpening()
+    await confirmOpen()
+    const pendingAccount = deferred<Account>()
+    vi.mocked(api.getAccount).mockReturnValueOnce(pendingAccount.promise)
+    await press('Deposit ADA')
+    vi.mocked(api.getSession).mockResolvedValue(next)
+    await act(async () => pendingAccount.resolve(makeAccount()))
+    expect(container.querySelector('.dialog')).toBeNull()
+    if (next.network === 'mainnet') expect(container.querySelector('.banner')?.textContent).toContain('Wallet is on Mainnet')
+    expectNoDeposit()
+  })
+
+  it('leaves wallet delegation explicitly unknown when optional data fails', async () => {
+    await mount({ delegationError: new Error(demeterAuthErrorMessage('preprod')) })
+    expect(container.querySelector('.page')?.textContent).toContain('Wallet delegation unavailable.')
+    expect(container.querySelector('.page')?.textContent).toContain('Check the key in provider settings.')
+    expect(container.querySelector('.page')?.textContent).not.toContain('Not delegated')
+    expect(container.querySelector('.page')?.textContent).toContain('Open a Vigil account')
   })
 
   it('shows separate balances sourced from account lovelace and wallet lovelace', async () => {

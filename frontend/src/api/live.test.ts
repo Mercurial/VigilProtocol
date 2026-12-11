@@ -54,6 +54,7 @@ import {
   DEVNET_UNREACHABLE_MESSAGE,
   EPOCH_REWARD_CHANGED_MESSAGE,
   extractErrorDetail,
+  fetchVerifiedAccountUtxos,
   formatBrowserProviderError,
   FUNDS_CHANGED_MESSAGE,
   isLocalDevnetProvider,
@@ -808,6 +809,60 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
     expect(closedAcc).not.toBeNull()
     expect(closedAcc!.status).toBe('closed')
     expect(closedAcc!.lovelace).toBe(10_000_000_000n)
+  })
+
+  it('can recheck a wallet without restoring a stored CIP-30 connection', async () => {
+    const env = await setupFakeChain({})
+    env.storage.setItem('vigil.wallet.v1', JSON.stringify({ id: 'lace', name: 'Lace' }))
+    let enableCalls = 0
+    const enable = env.walletBridge.enable.bind(env.walletBridge)
+    env.walletBridge.enable = async (id) => { ++enableCalls; return enable(id) }
+    expect(await env.api.getSession({ restore: false })).toBeNull()
+    expect(enableCalls).toBe(0)
+  })
+
+  it('never supplies an empty balance when the verified account UTxO read fails', async () => {
+    const env = await setupFakeChain({})
+    const session = await env.api.connect('lace')
+    const account = deriveAccount({
+      ownerKeyHash: env.ownerPkh, settingsPolicy: env.settingsRef.policyId,
+      settingsTokenName: SETTINGS_TOKEN_NAME, group: 'core', feeBps: DEPLOYMENT.feeBps, treasury: TREASURY,
+    }, 0)
+    env.accountInfos.set(account.rewardAddress, {
+      active: true, poolId: POOL_A, balance: '0', rewards: '0', withdrawals: '0',
+    })
+    const read = env.provider.fetchAddressUTxOs.bind(env.provider)
+    let failing = true
+    env.provider.fetchAddressUTxOs = async (address, asset) => {
+      if (failing && address === account.baseAddress) throw new Error('Checking balance timed out')
+      return read(address, asset)
+    }
+    await expect(env.api.getAccount(session)).rejects.toThrow()
+    failing = false
+    const fresh = await env.api.getAccount(session)
+    expect(fresh).toMatchObject({ address: account.baseAddress, status: 'open', lovelace: 0n })
+  })
+
+  it('checks a continued deposit’s exact account and refuses to sign after a network change', async () => {
+    const options = { walletNetworkId: 0 }
+    const env = await setupFakeChain(options)
+    const session = await env.api.connect('lace')
+    const account = deriveAccount({
+      ownerKeyHash: env.ownerPkh, settingsPolicy: env.settingsRef.policyId,
+      settingsTokenName: SETTINGS_TOKEN_NAME, group: 'core', feeBps: DEPLOYMENT.feeBps, treasury: TREASURY,
+    }, 0)
+    env.accountInfos.set(account.rewardAddress, {
+      active: true, poolId: POOL_A, balance: '0', rewards: '0', withdrawals: '0',
+    })
+    const lovelace = 10_000_000n
+    const depositTarget = { ...session, accountAddress: account.baseAddress }
+    await expect(env.api.buildTx('deposit', { lovelace, depositTarget: { ...depositTarget, accountAddress: session.address } }))
+      .rejects.toThrow(/verify the newly opened account/)
+    await env.api.buildTx('deposit', { lovelace, depositTarget })
+    options.walletNetworkId = 1
+    await expect(env.api.deposit(lovelace, depositTarget)).rejects.toThrow(/wallet changed/)
+    expect(env.counts().signCalls).toBe(0)
+    expect(env.submittedTxs).toHaveLength(0)
   })
 
   it('computes exact fee previews against vigil-off-chain (including ledger minimum raise and full vs partial reclaim)', async () => {
@@ -2527,6 +2582,16 @@ describe('Demeter provider, redaction, 401/403 auth, and HTTP 429 rate-limit han
     expect(collectReachableStrings(safeOut).join('\n')).not.toContain(dmtrKey)
   })
 
+  it('does not mistake Mesh Yaci address transport failures for a verified empty balance', async () => {
+    const provider = createChainProvider({ kind: 'yaci', url: 'https://yaci.example.invalid/api/v1' }, 'preprod')
+    const axios = (provider as unknown as { _axiosInstance: { get: () => Promise<unknown> } })._axiosInstance
+    axios.get = async () => { throw new Error('TimeoutError') }
+    const address = 'addr_test1qqexample'
+    await expect(fetchVerifiedAccountUtxos(provider, address)).rejects.toThrow('TimeoutError')
+    axios.get = async () => ({ status: 200, data: [] })
+    await expect(fetchVerifiedAccountUtxos(provider, address)).resolves.toEqual([])
+  })
+
   it('maps Demeter 401 and 403 to the Demeter key message without leaking the key (including fetchAddressUTxOs)', async () => {
     const key = 'dmtr_blockfrost1_bad_secret_000'
     const cfg = { kind: 'demeter' as const, apiKey: key }
@@ -3127,7 +3192,7 @@ describe('Demeter provider, redaction, 401/403 auth, and HTTP 429 rate-limit han
     expect(new Set([groupRuleText('core'), groupRuleText('solo'), groupRuleText('green')]).size).toBe(3)
   })
 
-  it('treats a Yaci-only HTTP 500 on wallet stake delegation lookup as inactive, while still throwing off Yaci', async () => {
+  it('keeps a failed wallet stake lookup unknown instead of treating Yaci HTTP 500 as inactive', async () => {
     const base = await setupFakeChain({})
     const stubWallet: ConnectedWallet = {
       getNetworkId: async () => 0,
@@ -3161,8 +3226,7 @@ describe('Demeter provider, redaction, 401/403 auth, and HTTP 429 rate-limit han
       storage: makeMemoryStorage(),
     })
     const yaciSession = await yaciApi.connect('lace')
-    const del = await yaciApi.getDelegation(yaciSession)
-    expect(del.pool).toBeNull()
+    await expect(yaciApi.getDelegation(yaciSession)).rejects.toThrow(/devnet is not answering/)
 
     const bfApi = createLiveApi({
       deployment: DEPLOYMENT,

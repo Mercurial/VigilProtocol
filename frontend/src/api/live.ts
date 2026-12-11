@@ -65,7 +65,7 @@ import {
   extractErrorDetail,
   formatBrowserProviderError,
   FUNDS_CHANGED_MESSAGE,
-  hasHttpStatus,
+  fetchVerifiedAccountUtxos,
   isEpochRewardSubmitError,
   isInputsSpentError,
   isLocalDevnetProvider,
@@ -86,6 +86,7 @@ import {
   type ActivityItem,
   type Advice,
   type BuiltTx,
+  type DepositTarget,
   type BuildTxOptions,
   createSubmitUncertainError,
   DEVNET_OPEN_REVIEW_EXPIRED,
@@ -544,7 +545,12 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
   let activeWallet: { id: string; name: string; wallet: ConnectedWallet } | null = null
   let cachedProviderKey: string | null = null
   let cachedProvider: VigilProvider | null = null
-  let lastMatched: MatchedAccount | null = null
+  let lastMatched: { owner: string; match: MatchedAccount } | null = null
+  type WalletIdentity = Pick<WalletSession, 'walletId' | 'network' | 'address'>
+  const sessionKey = (s: WalletIdentity) => JSON.stringify([s.walletId, s.network, s.address])
+  const matchedFor = (s: WalletIdentity) => lastMatched?.owner === sessionKey(s) ? lastMatched.match : null
+  let walletReadSeq = 0
+  let lastWalletRead = 0
   let lastSession: WalletSession | null = null
   let preparedTx: { key: string; built: MeshBuiltTx; gen: number; devnetOpen: boolean } | null = null
   let buildSeq = 0
@@ -837,9 +843,9 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     provider: VigilProvider,
     config: ProviderConfig,
     settings: VigilConfig,
-    session: WalletSession,
+    session: WalletIdentity,
   ): Promise<MatchedAccount | null> {
-    return cached(`acct:match:${session.address}`, async () => {
+    return cached(`acct:match:${sessionKey(session)}`, async () => {
       const { pubKeyHash } = deserializeAddress(session.address)
       if (!pubKeyHash) return null
       const dep = activeDeployment()
@@ -864,7 +870,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
         })
         const [status, utxos] = await Promise.all([
           account.status(),
-          provider.fetchAddressUTxOs(account.baseAddress).catch(() => []),
+          fetchVerifiedAccountUtxos(provider, account.baseAddress),
         ])
         const baseLovelace = utxos.reduce((sum, u) => {
           const coin = u.output.amount.find((a) => a.unit === 'lovelace')?.quantity ?? '0'
@@ -882,32 +888,23 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     })
   }
 
-  function buildSessionFromWallet(
-    id: string,
-    name: string,
-    walletNetId: number,
-    address: string,
-    lovelace: bigint,
-  ): WalletSession {
-    const dep = activeDeployment()
-    const expectedNetId = activeNetworkId()
-    const network: Network =
-      walletNetId === expectedNetId
-        ? dep.network
-        : walletNetId === 1
-          ? 'mainnet'
-          : 'preprod'
-    return { walletId: id, walletName: name, network, address, lovelace }
+  function walletNetwork(walletNetId: number): Network {
+    return walletNetId === activeNetworkId() ? activeDeployment().network : walletNetId === 1 ? 'mainnet' : 'preprod'
   }
 
   async function readWalletSession(id: string, name: string, wallet: ConnectedWallet): Promise<WalletSession> {
+    const seq = ++walletReadSeq
     const [walletNetId, address, lovelaceStr] = await Promise.all([
       wallet.getNetworkId(),
       wallet.getChangeAddress(),
       wallet.getLovelace(),
     ])
-    const s = buildSessionFromWallet(id, name, walletNetId, address, BigInt(lovelaceStr))
-    lastSession = s
+    const s: WalletSession = { walletId: id, walletName: name, network: walletNetwork(walletNetId), address, lovelace: BigInt(lovelaceStr) }
+    if (activeWallet?.wallet === wallet && seq > lastWalletRead) {
+      lastWalletRead = seq
+      if (lastSession && sessionKey(lastSession) !== sessionKey(s)) clearAccountCache()
+      lastSession = s
+    }
     return s
   }
 
@@ -918,7 +915,10 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
 
   function preparedKey(kind: TxKind, opts: BuildTxOptions): string {
     if (kind === 'open') return `open:${opts.groupId ?? ''}:${opts.poolId ?? ''}`
-    if (kind === 'deposit') return `deposit:${opts.lovelace?.toString() ?? ''}`
+    if (kind === 'deposit') {
+      const target = opts.depositTarget
+      return `deposit:${opts.lovelace ?? ''}:${target ? JSON.stringify([sessionKey(target), target.accountAddress]) : ''}`
+    }
     if (kind === 'reclaim') return `reclaim:${opts.lovelace === 'all' ? 'all' : (opts.lovelace?.toString() ?? '')}`
     return kind
   }
@@ -963,10 +963,21 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     return group?.pools.some((p) => p.id === id && p.health === 'healthy') ?? false
   }
 
+  async function checkDepositWallet(target: DepositTarget): Promise<void> {
+    const active = activeWallet
+    if (active?.id !== target.walletId) throw reviewExpiredError('Your wallet changed. Close this review.')
+    const [id, address] = await Promise.all([active.wallet.getNetworkId(), active.wallet.getChangeAddress()])
+    if (activeWallet !== active || address !== target.address ||
+        walletNetwork(id) !== target.network) {
+      throw reviewExpiredError('Your wallet changed. Close this review.')
+    }
+  }
+
   async function buildForKind(kind: TxKind, opts: BuildTxOptions): Promise<MeshBuiltTx> {
     const { config, provider } = requireReady()
-    if (!activeWallet) throw new Error('Connect a wallet first.')
-    const wallet = activeWallet.wallet
+    const active = activeWallet
+    if (!active) throw new Error('Connect a wallet first.')
+    const wallet = active.wallet
     const dep = activeDeployment()
     const netInput = await resolveNetworkInput(provider, config)
 
@@ -997,10 +1008,18 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       return acc.open(opts.poolId, wallet)
     }
 
-    const session = lastSession ?? (await readWalletSession(activeWallet.id, activeWallet.name, wallet))
+    const target = kind === 'deposit' ? opts.depositTarget : undefined
+    if (target) {
+      await checkDepositWallet(target)
+      if (activeWallet !== active) throw reviewExpiredError('Your wallet changed. Close this review.')
+    }
+    const session = target ?? lastSession ?? (await readWalletSession(active.id, active.name, wallet))
     const matched =
-      lastMatched ?? (await findUserAccount(provider, config, await readSettings(provider, config), session))
+      matchedFor(session) ?? (await findUserAccount(provider, config, await readSettings(provider, config), session))
     if (!matched) throw new Error('No Vigil account found for this wallet.')
+    if (target && (matched.closed || matched.account.baseAddress !== target.accountAddress)) {
+      throw new Error('Could not verify the newly opened account. Close this review and try again.')
+    }
     const acc = new VigilAccount({
       params: matched.params,
       provider,
@@ -1325,7 +1344,8 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
         })
         activeDevnetTopUp = handle.topUp
         activeWallet = { id: DEVNET_WALLET_ID, name: mod.DEVNET_WALLET_SHORT_NAME, wallet: handle.wallet }
-        lastMatched = null
+        clearAccountCache()
+        lastSession = null
         preparedTx = null
         storage?.setItem(WALLET_STORAGE_KEY, JSON.stringify({ id: DEVNET_WALLET_ID, name: mod.DEVNET_WALLET_SHORT_NAME }))
         return readWalletSession(DEVNET_WALLET_ID, mod.DEVNET_WALLET_SHORT_NAME, handle.wallet)
@@ -1346,16 +1366,18 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       const name = info?.name ?? walletId
       activeDevnetTopUp = null
       activeWallet = { id: walletId, name, wallet }
-      lastMatched = null
+      clearAccountCache()
+      lastSession = null
       preparedTx = null
       storage?.setItem(WALLET_STORAGE_KEY, JSON.stringify({ id: walletId, name }))
       return readWalletSession(walletId, name, wallet)
     },
 
-    async getSession() {
+    async getSession({ restore = true } = {}) {
       if (activeWallet) {
         return readWalletSession(activeWallet.id, activeWallet.name, activeWallet.wallet)
       }
+      if (!restore) return null
       const raw = storage?.getItem(WALLET_STORAGE_KEY)
       if (!raw) return null
       try {
@@ -1457,7 +1479,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       const dep = activeDeployment()
       try {
         return await withDeadline(
-          cached(`acct:delegation:${session.address}`, async () => {
+          cached(`acct:delegation:${sessionKey(session)}`, async () => {
             const [block, epochTiming] = await Promise.all([
               readLatestBlock(provider),
               readEpochTiming(provider, config),
@@ -1469,18 +1491,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
             if (stakeHash) {
               const isScript = !stakeCredentialHash && Boolean(stakeScriptCredentialHash)
               const rewardAddr = serializeRewardAddress(stakeHash, isScript, activeNetworkId())
-              let st: AccountStatus
-              try {
-                st = await fetchAccountStatus(provider, rewardAddr)
-              } catch (err) {
-                // Yaci Store occasionally answers HTTP 500 instead of 404 for an unregistered
-                // wallet stake key during a 1-block rollback; treat that yaci-only lookup as inactive.
-                if (config.kind === 'yaci' && hasHttpStatus(err, [500])) {
-                  st = { active: false, poolId: null, controlledStake: 0n, withdrawableRewards: 0n }
-                } else {
-                  throw err
-                }
-              }
+              const st = await fetchAccountStatus(provider, rewardAddr)
               if (st.poolId) {
                 const norm = canonicalPoolId(st.poolId)
                 const settings = await readSettings(provider, config).catch(() => null)
@@ -1521,14 +1532,16 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       const dep = activeDeployment()
       try {
         return await withDeadline(
-          cached(`acct:account:${session.address}`, async () => {
+          cached(`acct:account:${sessionKey(session)}`, async () => {
             const startAcctGen = genFor('acct:')
             const [settings, block] = await Promise.all([
               readSettings(provider, config),
               readLatestBlock(provider),
             ])
             const matched = await findUserAccount(provider, config, settings, session)
-            if (genFor('acct:') === startAcctGen) lastMatched = matched
+            if (genFor('acct:') === startAcctGen && (!lastSession || sessionKey(lastSession) === sessionKey(session))) {
+              lastMatched = matched ? { owner: sessionKey(session), match: matched } : null
+            }
             if (!matched) return null
 
             const [{ groups, metricsByGroup, poolIndex }, protoParams, metaEntries] = await Promise.all([
@@ -1627,12 +1640,12 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       const dep = activeDeployment()
       try {
         return await withDeadline(
-          cached(`acct:activity:${session.address}`, async () => {
+          cached(`acct:activity:${sessionKey(session)}`, async () => {
             const [settings] = await Promise.all([
               readSettings(provider, config),
               readLatestBlock(provider),
             ])
-            const matched = lastMatched ?? (await findUserAccount(provider, config, settings, session))
+            const matched = matchedFor(session) ?? (await findUserAccount(provider, config, settings, session))
             if (!matched) return []
 
             const [{ poolIndex }, entries] = await Promise.all([
@@ -1747,9 +1760,18 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       return res
     },
 
-    async deposit(lovelace) {
-      const { built } = requirePrepared('deposit', { lovelace })
-      return signAndSubmit('deposit', built, lovelace)
+    async deposit(lovelace, depositTarget) {
+      const opts = { lovelace, depositTarget }
+      const review = requirePrepared('deposit', opts)
+      if (depositTarget) {
+        await withDeadline(checkDepositWallet(depositTarget), loadTimeoutMs, 'Checking wallet').catch((error) => {
+          if (error instanceof Error && error.name === REVIEW_EXPIRED) throw error
+          throw reviewExpiredError('Could not verify your wallet. Close this review and try again.')
+        })
+        requireReady()
+        if (requirePrepared('deposit', opts) !== review) throw reviewExpiredError()
+      }
+      return signAndSubmit('deposit', review.built, lovelace)
     },
 
     async withdraw() {

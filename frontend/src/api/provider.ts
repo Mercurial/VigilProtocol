@@ -230,6 +230,7 @@ export function providerRecoveryMessage(message: string): string | undefined {
     const auth = demeterAuthErrorMessage(network)
     if (message === auth) return `${auth} Check the key in provider settings.`
   }
+  if (hasHttpStatus(message, [401, 403])) return 'The chain provider denied access. Check provider settings.'
   if (message === RATE_LIMIT_MESSAGE || message === RATE_LIMIT_BUILD_MESSAGE) return RATE_LIMIT_MESSAGE
   if (message === DEVNET_UNREACHABLE_MESSAGE) return 'The devnet is not answering. Try again.'
   if (message === PROVIDER_TROUBLE_MESSAGE) return 'The provider returned data Vigil could not use. Try again.'
@@ -479,6 +480,7 @@ type AxiosLike = {
     }
   }
   get?: (...args: unknown[]) => Promise<unknown>
+  post?: (...args: unknown[]) => Promise<unknown>
   request?: (config: Record<string, unknown>) => Promise<unknown>
 }
 
@@ -563,6 +565,51 @@ function installProviderHttpGuards(
       return result
     }
   }
+}
+
+/** Mesh's browser providers can turn failed address reads into []. Account discovery
+ * needs to distinguish that from a verified empty address. Scope the guard to this read. */
+export async function fetchVerifiedAccountUtxos(provider: VigilProvider, address: string) {
+  const proto: VigilProvider | null = provider instanceof BlockfrostProvider ? BlockfrostProvider.prototype
+    : provider instanceof YaciProvider ? YaciProvider.prototype
+    : provider instanceof KoiosProvider ? KoiosProvider.prototype : null
+  const axios = (provider as unknown as { _axiosInstance?: AxiosLike })._axiosInstance
+  const koios = provider instanceof KoiosProvider
+  const method = koios ? 'post' : 'get'
+  const request = axios?.[method]?.bind(axios)
+  if (!proto || !axios || !request) {
+    return provider.fetchAddressUTxOs(address).catch((e) => {
+      if (hasHttpStatus(e, [404])) return []
+      throw e
+    })
+  }
+  const scopedAxios = Object.create(axios) as AxiosLike
+  let failure: { reason: unknown } | undefined
+  scopedAxios[method] = async (...args) => {
+    const url = args[0]
+    const queryingAddress = koios ? url === 'address_info' : typeof url === 'string' && url.startsWith(`addresses/${address}/utxos?`)
+    try {
+      const response = await request(...args) as { status?: number; data?: unknown }
+      if (queryingAddress && (!Array.isArray(response.data) ||
+          (response.status !== 200 && !(provider instanceof BlockfrostProvider && response.status === 202)) ||
+          (koios && !response.data.every((row) => Array.isArray(row?.utxo_set))))) {
+        throw new Error('Invalid provider response while checking the account balance.')
+      }
+      return response
+    } catch (e) {
+      // An initial 404 means an unused address for Blockfrost-shaped endpoints;
+      // failure after a page of UTxOs is not evidence of an empty address.
+      if (!(queryingAddress && !koios && url === `addresses/${address}/utxos?page=1` && hasHttpStatus(e, [404]))) {
+        failure = { reason: e }
+      }
+      throw e
+    }
+  }
+  const scopedProvider = Object.create(provider) as typeof provider
+  ;(scopedProvider as unknown as { _axiosInstance: AxiosLike })._axiosInstance = scopedAxios
+  const utxos = await proto.fetchAddressUTxOs.call(scopedProvider, address)
+  if (failure) throw failure.reason
+  return utxos
 }
 
 export function createChainProvider(

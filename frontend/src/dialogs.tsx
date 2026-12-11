@@ -1,6 +1,6 @@
 // The connect dialog, provider settings dialog, and the transaction dialog every action goes through:
 // review -> sign in wallet -> waiting for the network -> confirmed.
-import { useEffect, useReducer, useRef, useState } from 'react'
+import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { api } from './api'
 import {
@@ -372,6 +372,7 @@ export interface TxCtx {
   group?: PoolGroup
   startPool?: Pool
   feeBps?: number
+  bindDepositToAccount?: boolean
 }
 
 const TITLES: Record<TxKind, string> = {
@@ -439,6 +440,7 @@ export function TxDialog({
   onRefreshAccount,
   onClose,
   onNext,
+  depositFollowup,
 }: {
   kind: TxKind
   ctx: TxCtx
@@ -454,6 +456,7 @@ export function TxDialog({
   onRefreshAccount?: () => Promise<void> | void
   onClose: () => void
   onNext: (kind: TxKind) => void
+  depositFollowup?: 'loading' | { error: string }
 }) {
   const { session } = ctx
   const builtIn = session.walletId === BUILT_IN_WALLET
@@ -480,6 +483,10 @@ export function TxDialog({
   }
   const amount = needsAmount && parsed !== null && !amountError ? parsed : null
   const reclaimAll = kind === 'reclaim' && amount !== null && (maxSelected || amount === most)
+  const depositAccountAddress = ctx.bindDepositToAccount ? ctx.account?.address : undefined
+  const { address, network, walletId } = session
+  const depositTarget = useMemo(() => depositAccountAddress ? { accountAddress: depositAccountAddress, walletId, network, address } : undefined,
+    [depositAccountAddress, walletId, network, address])
   const groupId = ctx.group?.id
   const startPoolId = ctx.startPool?.id
   const accountRev = account
@@ -526,7 +533,7 @@ export function TxDialog({
             : kind === 'reclaim' && amount !== null
               ? { lovelace: reclaimAll ? ('all' as const) : amount }
               : amount !== null
-                ? { lovelace: amount }
+                ? { lovelace: amount, ...(depositTarget ? { depositTarget } : {}) }
                 : undefined
         try {
           const built = await api.buildTx(kind, opts)
@@ -537,7 +544,7 @@ export function TxDialog({
       })()
     }, needsAmount ? 350 : 0)
     return () => { live = false; clearTimeout(timer) }
-  }, [kind, needsAmount, amount, reclaimAll, groupId, startPoolId, reqKey, submitted, checking, state.refreshing, openExpired, uncertainTx, onSubmitted])
+  }, [kind, needsAmount, amount, reclaimAll, groupId, startPoolId, reqKey, submitted, checking, state.refreshing, openExpired, uncertainTx, onSubmitted, depositTarget])
 
   const readyToBuild = !needsAmount || amount !== null
   const { built, buildError } = selectDialogBuild(state, reqKey, readyToBuild)
@@ -576,7 +583,7 @@ export function TxDialog({
     try {
       let res
       if (kind === 'open') res = await api.open(ctx.group!.id, ctx.startPool!.id)
-      else if (kind === 'deposit') res = await api.deposit(amount!)
+      else if (kind === 'deposit') res = depositTarget ? await api.deposit(amount!, depositTarget) : await api.deposit(amount!)
       else if (kind === 'withdraw') res = await api.withdraw()
       else if (kind === 'reclaim') {
         const requested = reclaimAll ? 'all' : amount!
@@ -610,6 +617,8 @@ export function TxDialog({
       setLockedAccount(null)
       if (isTxRejected(e)) {
         dispatch({ type: 'submit_rejected' })
+      } else if (depositTarget && isReviewExpired(e)) {
+        dispatch({ type: 'submit_open_expired', error: safeErrorMessage(e) })
       } else if (isDevnetOpenReviewExpired(e)) {
         dispatch({ type: 'submit_open_expired', error: e.message })
         try {
@@ -746,7 +755,9 @@ export function TxDialog({
   let next: ReactNode = null
   if (kind === 'open') {
     done = <p>Delegated to <strong>{ctx.startPool?.ticker}</strong>.</p>
-    next = <Button variant="primary" size="lg" block onClick={() => onNext('deposit')}>Deposit ADA</Button>
+    next = <Button variant="primary" size="lg" block busy={depositFollowup === 'loading'} onClick={() => onNext('deposit')}>
+      {depositFollowup === 'loading' ? 'Checking account' : depositFollowup ? 'Try again' : 'Deposit ADA'}
+    </Button>
   } else if (kind === 'deposit') {
     done = <p><Ada lovelace={seen} /> is in your account. Rewards start in 3 to 4 epochs.</p>
   } else if (kind === 'withdraw') {
@@ -839,7 +850,7 @@ export function TxDialog({
                 </ExtLink>}
             </Notice>
           )}
-          {openExpired && <Notice tone="warn" title="Open review expired">{state.error}</Notice>}
+          {openExpired && <Notice tone="warn" title={kind === 'open' ? 'Open review expired' : 'Deposit review expired'}>{state.error}</Notice>}
           {!openExpired && state.notice !== 'uncertain' && state.notice !== 'uncertainNotFound' && state.error && (
             <FailureNotice
               title={state.error === FUNDS_CHANGED_MESSAGE ? 'Transaction not accepted' : 'The transaction could not be sent'}
@@ -866,6 +877,9 @@ export function TxDialog({
       {step === 'confirmed' && activeTx && (
         <TxState icon={<span className="okmark"><IconCheck size={22} /></span>} title={doneTitle[kind]}>
           {done}
+          {kind === 'open' && depositFollowup && depositFollowup !== 'loading' && (
+            <Notice tone="warn" title={depositFollowup.error} />
+          )}
           <p className="txhash">Transaction {isDevnet
             ? <span className="mono">{truncateMiddle(activeTx.txHash, 8, 8)}</span>
             : <ExtLink href={explorerTxUrl(activeTx.txHash, session.network)}><span className="mono">{truncateMiddle(activeTx.txHash, 8, 8)}</span></ExtLink>}</p>

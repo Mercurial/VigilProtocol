@@ -142,10 +142,19 @@ export interface BuiltTx {
   reclaimAmounts?: ReclaimAmounts
 }
 
+export interface DepositTarget {
+  walletId: string
+  network: Network
+  address: string
+  accountAddress: string
+}
+
 export interface BuildTxOptions {
   lovelace?: bigint | 'all'
   groupId?: string
   poolId?: string
+  /** Bind a deposit continued from a confirmed opening to the checked owner and account. */
+  depositTarget?: DepositTarget
 }
 
 export interface SetupStatus {
@@ -231,7 +240,7 @@ export interface VigilApi {
   detectWallets(): Promise<WalletInfo[]>
   connect(walletId: string): Promise<WalletSession>
   /** The wallet session restored on page load, or null. */
-  getSession(): Promise<WalletSession | null>
+  getSession(options?: { restore?: boolean }): Promise<WalletSession | null>
   /** A transaction submitted earlier that is not yet confirmed, or null. */
   getPendingTx(): Promise<PendingTx | null>
   disconnect(): Promise<void>
@@ -243,7 +252,7 @@ export interface VigilApi {
   /** Builds the transaction without signing it, so the exact fees can be shown. */
   buildTx(kind: TxKind, options?: bigint | BuildTxOptions): Promise<BuiltTx>
   open(groupId: string, poolId: string): Promise<TxResult>
-  deposit(lovelace: bigint): Promise<TxResult>
+  deposit(lovelace: bigint, target?: DepositTarget): Promise<TxResult>
   withdraw(): Promise<TxResult>
   /** Sends ADA from the account address back to the wallet. */
   reclaim(lovelace: bigint | 'all', reviewed?: ReclaimAmounts): Promise<TxResult>

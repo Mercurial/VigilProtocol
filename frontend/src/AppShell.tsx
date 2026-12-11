@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { KeyboardEvent } from 'react'
 import { api } from './api'
-import { safeErrorMessage } from './api/provider'
+import { providerRecoveryMessage, safeErrorMessage } from './api/provider'
 import type {
   Account, ActivityItem, Delegation, EpochTiming, Network, PendingTx, PoolGroup, SetupStatus, SimPoolState, TxKind, WalletSession,
 } from './api/types'
 import { DevnetPanel } from './DevnetPanel'
 import { ConnectDialog, ProviderDialog, TxDialog } from './dialogs'
 import type { TxCtx } from './dialogs'
-import { canOpenTxDialog, finalizeConfirmedTx } from './txDialogState'
+import { canOpenTxDialog, CONFIRM_REFRESH_TIMEOUT_MS, finalizeConfirmedTx } from './txDialogState'
 import { epochAt, epochClockFromTiming, explorerAddressUrl, explorerTxUrl, formatAda, formatAdaBar, networkEpochClock, networkName, shortHash, steadyEpochClock, targetNetworkName, truncateMiddle, type EpochClock } from './lib/format'
 import { EpochBar } from './EpochBar'
 import { defaultGroup, startPool } from './lib/poolChoices'
@@ -25,14 +25,18 @@ import {
 import type { ToastItem } from './ui'
 
 export interface AppData {
-  delegation: Delegation
   groups: PoolGroup[]
   account: Account | null
   activity: ActivityItem[]
 }
 export type LoadState = { state: 'loading' } | { state: 'ready'; data: AppData } | { state: 'error'; message: string }
 export type GroupsLoadState = { state: 'loading' } | { state: 'ready'; groups: PoolGroup[] } | { state: 'error'; message: string }
-interface OpenDialog { kind: TxKind; ctx: TxCtx; key: number }
+interface OpenDialog { kind: TxKind; ctx: TxCtx; key: number; context: number }
+type DelegationLoad = { state: 'loading' } | { state: 'ready'; data: Delegation } | { state: 'error'; message: string }
+
+function sameWallet(a: WalletSession | null | undefined, b: WalletSession | null | undefined): boolean {
+  return a === b || (a != null && b != null && a.walletId === b.walletId && a.address === b.address && a.network === b.network)
+}
 
 export type PageId = 'overview' | 'pools' | 'rewards' | 'activity' | 'account'
 const NAV: { id: PageId; to: string; label: string; icon: typeof IconOverview }[] = [
@@ -111,6 +115,7 @@ export interface AppScreenProps {
   session: WalletSession | null | undefined
   load: LoadState
   groupsLoad: GroupsLoadState
+  delegationLoad?: DelegationLoad
   actions: Actions
   onOpenProvider: () => void
   onRetryGroups: () => void
@@ -124,6 +129,7 @@ export function AppScreen({
   session,
   load,
   groupsLoad,
+  delegationLoad,
   actions,
   onOpenProvider,
   onRetryGroups,
@@ -134,6 +140,8 @@ export function AppScreen({
   const isDevnet = Boolean(setup.isDevnet)
   const wrongNetwork = session != null && session.network !== targetNetwork
   const ready = load.state === 'ready' ? load.data : null
+  const delegation = delegationLoad?.state === 'ready' ? delegationLoad.data : undefined
+  const delegationError = delegationLoad?.state === 'error' ? delegationLoad.message : undefined
   const publicGroups = groupsLoad.state === 'ready' ? groupsLoad.groups : null
   const groupsError = groupsLoad.state === 'error' ? groupsLoad.message : null
 
@@ -141,12 +149,12 @@ export function AppScreen({
   if (!setup.hasProvider) return <MissingProvider network={targetNetwork} onConfigure={onOpenProvider} />
   if (pageId === 'pools' && !wrongNetwork) {
     if (ready) {
-      const { account, delegation, groups } = ready
+      const { account, groups } = ready
       return account
         ? <PoolsPage groups={groups.map((g) => (g.id === account.group.id ? account.group : g))}
             currentId={account.status === 'closed' ? undefined : account.pool.id} myGroupId={account.status === 'closed' ? undefined : account.group.id}
             isDevnet={isDevnet} cooldownEpochs={setup.cooldownEpochs} />
-        : <PoolsPage groups={groups} currentId={delegation.pool?.id} walletPool isDevnet={isDevnet} cooldownEpochs={setup.cooldownEpochs} />
+        : <PoolsPage groups={groups} currentId={delegation?.pool?.id} walletPool isDevnet={isDevnet} cooldownEpochs={setup.cooldownEpochs} />
     }
     if (groupsError) {
       return <LoadError title="Vigil could not load the pools" message={groupsError} onRetry={onRetryGroups} />
@@ -161,10 +169,10 @@ export function AppScreen({
   if (load.state === 'loading') return <Loading />
   if (load.state === 'error') return <LoadError message={load.message} onRetry={onRetryAccount} />
 
-  const { account, delegation, groups, activity } = load.data
+  const { account, groups, activity } = load.data
   if (!account) {
     return pageId === 'overview'
-      ? <NoAccount session={session} delegation={delegation} groups={groups} actions={actions} epochLengthSec={setup.epochLengthSec} isDevnet={isDevnet} feeBps={setup.feeBps} />
+      ? <NoAccount session={session} delegation={delegation} delegationError={delegationError} groups={groups} actions={actions} epochLengthSec={setup.epochLengthSec} isDevnet={isDevnet} feeBps={setup.feeBps} />
       : <NeedAccount page={pageId} />
   }
   if (account.status === 'closed' && (pageId === 'overview' || pageId === 'account')) {
@@ -191,11 +199,13 @@ export default function AppShell() {
   const path = usePath()
   const [session, setSession] = useState<WalletSession | null | undefined>(undefined)
   const [load, setLoad] = useState<LoadState>({ state: 'loading' })
+  const [delegationLoad, setDelegationLoad] = useState<DelegationLoad>({ state: 'loading' })
   const [groupsLoad, setGroupsLoad] = useState<GroupsLoadState>({ state: 'loading' })
   const [connecting, setConnecting] = useState(false)
   const [providerOpen, setProviderOpen] = useState(false)
   const [providerRev, setProviderRev] = useState(0)
   const [dialog, setDialog] = useState<OpenDialog | null>(null)
+  const [depositFollowup, setDepositFollowup] = useState<'loading' | { error: string }>()
   const [pending, setPending] = useState<PendingTx | null>(null)
   const [confirmed, setConfirmed] = useState<ReadonlySet<string>>(new Set())
   const [timedOut, setTimedOut] = useState<ReadonlySet<string>>(new Set())
@@ -208,13 +218,49 @@ export default function AppShell() {
   const walletButtonRef = useRef<HTMLButtonElement>(null)
   const walletMenuRef = useRef<HTMLDivElement>(null)
   const walletMenuId = useId()
-  const dialogOpen = useRef(false)
+  const dialogRef = useRef<OpenDialog | null>(null)
+  const cancelDepositFollowup = useRef<(() => void) | null>(null)
+  // Missing or wrong-group reads after a confirmed opening aren't evidence that there's no account.
+  const openingGroup = useRef<string | undefined>(undefined)
+  const sessionRef = useRef<WalletSession | null | undefined>(undefined)
+  const mounted = useRef(false)
+  const contextGeneration = useRef(0)
+  const refreshGeneration = useRef(0)
+  const groupsGeneration = useRef(0)
   const confirmedRef = useRef<Set<string>>(new Set())
   const counter = useRef(0)
 
+  const showDialog = useCallback((next: OpenDialog | null) => {
+    cancelDepositFollowup.current?.()
+    setDepositFollowup(undefined)
+    dialogRef.current = next
+    setDialog(next)
+  }, [])
+
+  const resetWalletData = useCallback(() => {
+    ++contextGeneration.current
+    openingGroup.current = undefined
+    showDialog(null)
+    setPending(null)
+    setLoad({ state: 'loading' })
+    setDelegationLoad({ state: 'loading' })
+  }, [showDialog])
+
+  const updateSession = useCallback((next: WalletSession | null) => {
+    if (!sameWallet(sessionRef.current, next)) resetWalletData()
+    sessionRef.current = next
+    setSession(next)
+  }, [resetWalletData])
+
   useEffect(() => {
-    dialogOpen.current = dialog !== null
-  }, [dialog])
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      ++contextGeneration.current
+      ++groupsGeneration.current
+      cancelDepositFollowup.current?.()
+    }
+  }, [])
 
   const toast = useCallback((t: Omit<ToastItem, 'id'>) => {
     const id = ++counter.current
@@ -223,13 +269,15 @@ export default function AppShell() {
   }, [])
 
   const loadGroups = useCallback(async (force = false) => {
+    const generation = ++groupsGeneration.current
+    const current = () => mounted.current && groupsGeneration.current === generation
     if (force) api.invalidateCache?.()
     setGroupsLoad({ state: 'loading' })
     try {
       const groups = await api.getGroups()
-      setGroupsLoad({ state: 'ready', groups })
+      if (current()) setGroupsLoad({ state: 'ready', groups })
     } catch (e) {
-      setGroupsLoad({ state: 'error', message: safeErrorMessage(e) })
+      if (current()) setGroupsLoad({ state: 'error', message: safeErrorMessage(e) })
     }
   }, [])
 
@@ -243,22 +291,44 @@ export default function AppShell() {
   }, [])
 
   const refresh = useCallback(async (s: WalletSession, quiet = false, force = false) => {
+    if (!mounted.current || !sameWallet(sessionRef.current, s)) return
+    const context = contextGeneration.current
+    const generation = ++refreshGeneration.current
+    const current = () => mounted.current && contextGeneration.current === context && refreshGeneration.current === generation
     if (force) api.invalidateCache?.()
-    if (!quiet) setLoad({ state: 'loading' })
+    if (!quiet) {
+      setLoad({ state: 'loading' })
+      setDelegationLoad({ state: 'loading' })
+    }
+    // The wallet's own stake key is unrelated to the Vigil account's script credential.
+    // This lookup only decorates the UI; its failure or latency can't block account actions.
+    void api.getDelegation(s).then((delegation) => {
+      if (!current()) return
+      setDelegationLoad({ state: 'ready', data: delegation })
+      if (delegation.epochTiming) syncDevnetClock(delegation.epochTiming)
+    }, (e) => {
+      if (current()) setDelegationLoad({ state: 'error', message: safeErrorMessage(e) })
+    })
     try {
-      const [delegation, groups, account, activity] = await Promise.all([
-        api.getDelegation(s),
+      const [groups, account, activity] = await Promise.all([
         api.getGroups().catch((e) => {
-          setGroupsLoad({ state: 'error', message: safeErrorMessage(e) })
+          if (current()) setGroupsLoad({ state: 'error', message: safeErrorMessage(e) })
           throw e
         }),
         api.getAccount(s), api.getActivity(s),
       ])
+      if (!current()) return
       setGroupsLoad({ state: 'ready', groups })
-      setLoad({ state: 'ready', data: { delegation, groups, account, activity } })
-      if (delegation.epochTiming) syncDevnetClock(delegation.epochTiming)
+      if (openingGroup.current) {
+        if (account?.status !== 'open' || account.group.id !== openingGroup.current) {
+          setLoad({ state: 'error', message: 'Your new account is not visible yet.' })
+          return
+        }
+        openingGroup.current = undefined
+      }
+      setLoad({ state: 'ready', data: { groups, account, activity } })
     } catch (e) {
-      setLoad({ state: 'error', message: safeErrorMessage(e) })
+      if (current()) setLoad({ state: 'error', message: safeErrorMessage(e) })
     }
   }, [syncDevnetClock])
 
@@ -267,7 +337,11 @@ export default function AppShell() {
   const liveBlocked = !setup.deployed || !setup.hasProvider
 
   const track = useCallback((tx: PendingTx) => {
-    if (confirmedRef.current.has(tx.txHash)) return
+    if (!mounted.current || confirmedRef.current.has(tx.txHash)) return
+    const context = contextGeneration.current
+    const current = () => mounted.current && contextGeneration.current === context
+    const openGroup = tx.kind === 'open' && dialogRef.current?.kind === 'open' ? dialogRef.current.ctx.group?.id : undefined
+    let finished = false
     setTimedOut((all) => {
       if (!all.has(tx.txHash)) return all
       const next = new Set(all)
@@ -276,28 +350,39 @@ export default function AppShell() {
     })
     setPending(tx)
     const refreshAfterConfirm = async () => {
-      const s = await api.getSession()
-      if (s) {
-        setSession(s)
-        await refresh(s, true)
+      if (!current()) return
+      if (openGroup) {
+        openingGroup.current = openGroup
+        setLoad({ state: 'loading' })
       }
+      const s = await api.getSession({ restore: false })
+      if (!current() || finished) return
+      updateSession(s)
+      if (s?.network === targetNetwork) await refresh(s, true)
     }
     const markDone = () => {
+      finished = true
+      if (!current()) return
+      if (openingGroup.current) {
+        setLoad((prev) => prev.state === 'loading' ? { state: 'error', message: 'Your new account is not visible yet.' } : prev)
+      }
       confirmedRef.current.add(tx.txHash)
       setConfirmed((all) => new Set(all).add(tx.txHash))
       setPending((p) => (p?.txHash === tx.txHash ? null : p))
       setToasts((all) => all.filter((t) => t.tone !== 'info'))
-      if (!dialogOpen.current) toast({ text: DONE_TEXT[tx.kind], href: isDevnet ? undefined : explorerTxUrl(tx.txHash, targetNetwork) })
+      if (!dialogRef.current) toast({ text: DONE_TEXT[tx.kind], href: isDevnet ? undefined : explorerTxUrl(tx.txHash, targetNetwork) })
     }
     void finalizeConfirmedTx({
       confirm: () => api.awaitConfirmation(tx.txHash),
       refreshAfterConfirm,
       markDone,
     }).catch(async (e) => {
+      if (!current()) return
       // With the dialog closed, perform the same final lookup the dialog does on rebuild
       // before re-enabling page buttons, so both ways of waiting end alike.
-      if (!dialogOpen.current && api.isTxConfirmed) {
+      if (!dialogRef.current && api.isTxConfirmed) {
         const landed = await api.isTxConfirmed(tx.txHash).catch(() => false)
+        if (!current()) return
         if (landed) {
           await finalizeConfirmedTx({
             confirm: async () => {},
@@ -310,7 +395,7 @@ export default function AppShell() {
       setTimedOut((all) => new Set(all).add(tx.txHash))
       setPending((p) => (p?.txHash === tx.txHash ? null : p))
       setToasts((all) => all.filter((t) => t.tone !== 'info'))
-      if (!dialogOpen.current) {
+      if (!dialogRef.current) {
         toast({
           tone: 'info',
           text: tx.uncertain
@@ -320,9 +405,14 @@ export default function AppShell() {
         })
       }
     })
-  }, [refresh, toast, targetNetwork, isDevnet])
+  }, [refresh, toast, targetNetwork, isDevnet, updateSession])
 
-  // Restore the wallet session and load public pool groups independently so Pools never waits for the account.
+  const txContext = dialog?.context
+  const onSubmitted = useCallback((tx: PendingTx) => {
+    if (contextGeneration.current === txContext) track(tx)
+  }, [track, txContext])
+
+  // Restore the wallet session and load public pool groups without waiting on the wallet.
   useEffect(() => {
     let live = true
     void (async () => {
@@ -330,7 +420,7 @@ export default function AppShell() {
       if (!live) return
       setSetup(st)
       if (!st.deployed || !st.hasProvider) {
-        setSession(null)
+        updateSession(null)
         return
       }
       if (st.isDevnet && api.getEpochTiming) {
@@ -338,16 +428,15 @@ export default function AppShell() {
       } else if (st.isDevnet) {
         syncDevnetClock(null)
       }
-      const groupsPromise = loadGroups()
+      void loadGroups()
       const [s, p] = await Promise.all([api.getSession(), api.getPendingTx()])
       if (!live) return
-      setSession(s)
-      if (p && !confirmedRef.current.has(p.txHash)) track(p)
-      if (s && s.network === st.network) void refresh(s)
-      await groupsPromise
+      updateSession(s)
+      if (p && (!s || s.network === st.network) && !confirmedRef.current.has(p.txHash)) track(p)
+      if (s?.network === st.network) void refresh(s)
     })()
     return () => { live = false }
-  }, [loadGroups, refresh, track, providerRev, syncDevnetClock])
+  }, [loadGroups, refresh, track, providerRev, syncDevnetClock, updateSession])
 
   // Reconcile the local clock with the node; EpochBar owns the visual ticks.
   useEffect(() => {
@@ -361,18 +450,20 @@ export default function AppShell() {
 
   useEffect(() => {
     if (!isDevnet || !session || session.network !== targetNetwork) return
+    let live = true
     const poll = setInterval(() => {
-      if (dialogOpen.current || pending !== null) return
+      if (dialogRef.current || pending !== null) return
+      const context = contextGeneration.current
       void (async () => {
         const s = await api.getSession().catch(() => null)
-        if (s && !dialogOpen.current) {
-          setSession(s)
-          await refresh(s, true, true)
+        if (s && live && contextGeneration.current === context && !dialogRef.current) {
+          updateSession(s)
+          if (s.network === targetNetwork) await refresh(s, true, true)
         }
       })()
     }, 8_000)
-    return () => clearInterval(poll)
-  }, [isDevnet, session, targetNetwork, pending, refresh])
+    return () => { live = false; clearInterval(poll) }
+  }, [isDevnet, session, targetNetwork, pending, refresh, updateSession])
 
   const handleSetPoolState = useCallback(async (poolId: string, state: SimPoolState) => {
     if (!api.setDevnetPoolState) throw new Error('Pool state service unavailable')
@@ -386,13 +477,14 @@ export default function AppShell() {
 
   const handleTopUp = useCallback(async () => {
     if (!api.topUpDevnetWallet) throw new Error('Wallet top-up unavailable')
+    const context = contextGeneration.current
     await api.topUpDevnetWallet(10_000)
     const s = await api.getSession()
-    if (s) {
-      setSession(s)
-      await refresh(s, true, true)
+    if (s && mounted.current && contextGeneration.current === context) {
+      updateSession(s)
+      if (s.network === targetNetwork) await refresh(s, true, true)
     }
-  }, [refresh])
+  }, [refresh, targetNetwork, updateSession])
 
   const ready = load.state === 'ready' ? load.data : null
 
@@ -401,8 +493,8 @@ export default function AppShell() {
     const g = group ? ready.groups.find((candidate) => candidate.id === group.id) : defaultGroup(ready.groups)
     const pool = kind === 'open' && g ? startPool(g) : undefined
     if (kind === 'open' && !pool) return
-    setDialog({
-      kind, key: ++counter.current,
+    showDialog({
+      kind, key: ++counter.current, context: contextGeneration.current,
       ctx: {
         session, account: ready.account,
         group: kind === 'open' ? g : undefined,
@@ -410,14 +502,62 @@ export default function AppShell() {
         feeBps: setup.feeBps,
       },
     })
-  }, [session, ready, setup.feeBps])
+  }, [session, ready, setup.feeBps, showDialog])
+
+  const continueToDeposit = (from: OpenDialog) => {
+    const expected = from.ctx.session
+    if (from.kind !== 'open' || expected.network !== targetNetwork || !sameWallet(sessionRef.current, expected) ||
+        dialogRef.current !== from || cancelDepositFollowup.current) return
+    const context = contextGeneration.current
+    const current = () => mounted.current && contextGeneration.current === context &&
+      dialogRef.current === from && cancelDepositFollowup.current === cancel
+    const cancel = () => {
+      clearTimeout(timer)
+      cancelDepositFollowup.current = null
+    }
+    const fail = (error: string) => {
+      if (!current()) return
+      cancel()
+      setDepositFollowup({ error })
+    }
+    const timer = setTimeout(() => fail('The account check timed out.'), CONFIRM_REFRESH_TIMEOUT_MS)
+    cancelDepositFollowup.current = cancel
+    setDepositFollowup('loading')
+    // Confirmation invalidates the account cache. On explicit Retry, also drop any stale
+    // negative result or in-flight read from the previous attempt.
+    if (depositFollowup) api.invalidateCache?.()
+    void (async () => {
+      try {
+        const account = await api.getAccount(expected)
+        if (!current()) return
+        // Recheck CIP-30 after the chain read, including changes made outside Vigil.
+        const s = await api.getSession({ restore: false })
+        if (!current()) return
+        updateSession(s)
+        if (!s || !sameWallet(s, expected)) {
+          if (s?.network === targetNetwork) void refresh(s)
+          return
+        }
+        if (account?.status !== 'open' || account.group.id !== from.ctx.group?.id) {
+          fail('Your new account is not visible yet.')
+          return
+        }
+        showDialog({
+          kind: 'deposit', key: ++counter.current, context,
+          ctx: { session: s, account, feeBps: from.ctx.feeBps, bindDepositToAccount: true },
+        })
+        if (ready?.account?.address !== account.address) void refresh(s, true)
+      } catch (e) {
+        fail(providerRecoveryMessage(safeErrorMessage(e)) ?? 'Could not check your new account.')
+      }
+    })()
+  }
 
   const disconnect = async () => {
+    updateSession(null)
     await api.disconnect()
     writeWalletHint(null)
     setMenu(false)
-    setSession(null)
-    setLoad({ state: 'loading' })
     void loadGroups()
   }
 
@@ -438,7 +578,7 @@ export default function AppShell() {
         href: isDevnet ? undefined : explorerTxUrl(pending.txHash, targetNetwork),
       })
     }
-    setDialog(null)
+    showDialog(null)
   }
 
   const pageId: PageId = NAV.find((n) => n.to === path)?.id ?? 'overview'
@@ -446,8 +586,9 @@ export default function AppShell() {
   const wrongNetwork = session != null && session.network !== targetNetwork
 
   const networkBadge = <NetworkBadge network={targetNetwork} isDevnet={isDevnet} wrongNetwork={wrongNetwork} />
-  const currentEpoch = wrongNetwork ? undefined : ready?.delegation.currentEpoch
-  const checkedAt = ready?.delegation.checkedAt
+  const delegation = delegationLoad.state === 'ready' ? delegationLoad.data : undefined
+  const currentEpoch = wrongNetwork ? undefined : delegation?.currentEpoch
+  const checkedAt = delegation?.checkedAt
   const publicClock = useMemo(() => {
     if (isDevnet || currentEpoch === undefined || checkedAt === undefined) return null
     const clock = networkEpochClock(targetNetwork)
@@ -623,6 +764,7 @@ export default function AppShell() {
             session={session}
             load={load}
             groupsLoad={groupsLoad}
+            delegationLoad={delegationLoad}
             actions={actions}
             onOpenProvider={() => setProviderOpen(true)}
             onRetryGroups={() => void loadGroups(true)}
@@ -651,7 +793,7 @@ export default function AppShell() {
         <ConnectDialog network={targetNetwork} isDevnet={isDevnet} onClose={() => setConnecting(false)}
           onConnected={(s) => {
             setConnecting(false)
-            setSession(s)
+            updateSession(s)
             if (s.network === targetNetwork) void refresh(s)
           }} />
       )}
@@ -661,6 +803,8 @@ export default function AppShell() {
           onClose={() => setProviderOpen(false)}
           onSaved={() => {
             api.invalidateCache?.()
+            ++groupsGeneration.current
+            resetWalletData()
             setProviderOpen(false)
             setProviderRev((n) => n + 1)
           }}
@@ -671,15 +815,16 @@ export default function AppShell() {
           key={dialog.key}
           kind={dialog.kind}
           ctx={dialog.ctx}
-          liveAccount={ready?.account ?? null}
+          liveAccount={dialog.ctx.bindDepositToAccount ? undefined : ready?.account}
           isDevnet={isDevnet}
           epochLengthSec={setup.epochLengthSec}
           confirmed={confirmed}
           timedOut={timedOut}
-          onSubmitted={track}
+          onSubmitted={onSubmitted}
           onRefreshAccount={session ? () => refresh(session, true, true) : undefined}
           onClose={closeDialog}
-          onNext={(kind) => { setDialog(null); setTimeout(() => openTx(kind), 0) }}
+          depositFollowup={depositFollowup}
+          onNext={(kind) => { if (kind === 'deposit' && dialog.kind === 'open') continueToDeposit(dialog); else openTx(kind) }}
         />
       )}
       <Toasts items={toasts} onDismiss={(id) => setToasts((all) => all.filter((t) => t.id !== id))} />

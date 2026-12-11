@@ -786,8 +786,8 @@ function walletPoolVerdict(pool: Pool, currentEpoch: number): string {
   }
 }
 
-export function NoAccount({ session, delegation, groups, actions, isDevnet, feeBps }: {
-  session: WalletSession; delegation: Delegation; groups: PoolGroup[]; actions: Actions; epochLengthSec?: number; isDevnet?: boolean; feeBps?: number
+export function NoAccount({ session, delegation, delegationError, groups, actions, isDevnet, feeBps }: {
+  session: WalletSession; delegation?: Delegation; delegationError?: string; groups: PoolGroup[]; actions: Actions; epochLengthSec?: number; isDevnet?: boolean; feeBps?: number
 }) {
   const [groupId, setGroupId] = useState<string>()
   const [pickerOpen, setPickerOpen] = useState(false)
@@ -800,16 +800,18 @@ export function NoAccount({ session, delegation, groups, actions, isDevnet, feeB
   const needsChoice = canChoose && !group
   const expanded = canChoose && (pickerOpen || needsChoice)
   const choices = automatic ? [automatic, ...groups.filter((g) => g !== automatic)] : groups
-  const pool = delegation.pool
+  const pool = delegation?.pool
   const delegatedPool = pool?.outsideGroup && !pool.id ? null : pool
   const tooPoor = session.lovelace < MIN_WALLET_TO_OPEN
   const start = group && startPool(group)
   return (
     <div className="row row-5-7">
       <div className="col">
-        <Card title="Your wallet's delegation" sub={`Checked ${relativeTime(delegation.checkedAt)}`}
-          action={<HealthChip pool={delegatedPool} />}>
-          {delegatedPool && (
+        <Card title="Your wallet's delegation" sub={delegation ? `Checked ${relativeTime(delegation.checkedAt)}` : undefined}
+          action={delegation ? <HealthChip pool={delegatedPool} /> : undefined}>
+          {!delegation && <p className="muted">{delegationError ? 'Wallet delegation unavailable.' : 'Checking wallet delegation.'}</p>}
+          {delegationError && <RecoveryGuidance message={delegationError} />}
+          {delegation && delegatedPool && (
             <>
               <div className="poolhead">
                 <PoolLogo id={delegatedPool.id} ticker={delegatedPool.outsideGroup ? undefined : delegatedPool.ticker} size={40} />
