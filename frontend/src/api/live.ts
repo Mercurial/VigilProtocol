@@ -65,7 +65,6 @@ import {
   PROVIDER_TROUBLE_MESSAGE,
   type ProviderConfig,
   providerLabel,
-  RATE_LIMIT_MESSAGE,
   type RateLimitRetryOptions,
   resolveProvider,
   REVIEW_EXPIRED_MESSAGE,
@@ -717,55 +716,51 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     if (!activeWallet) throw new Error('Connect a wallet first.')
     const wallet = activeWallet.wallet
 
-    try {
-      if (kind === 'open') {
-        if (!opts.groupId || !opts.poolId) {
-          throw new Error('Group and pool are required to open an account.')
-        }
-        const address = await wallet.getChangeAddress()
-        const { pubKeyHash } = deserializeAddress(address)
-        if (!pubKeyHash) throw new Error('Wallet address has no payment key hash.')
-        const ref = settingsRefFor(deployment, networkId)
-        const acc = new VigilAccount({
-          params: {
-            ownerKeyHash: pubKeyHash,
-            settingsPolicy: ref.policyId,
-            settingsTokenName: ref.tokenName,
-            group: opts.groupId,
-            feeBps: deployment.feeBps,
-            treasury: deployment.treasury,
-          },
-          provider,
-          network: networkInput,
-          wallet,
-        })
-        return await acc.open(opts.poolId, wallet)
+    if (kind === 'open') {
+      if (!opts.groupId || !opts.poolId) {
+        throw new Error('Group and pool are required to open an account.')
       }
-
-      const session = lastSession ?? (await readWalletSession(activeWallet.id, activeWallet.name, wallet))
-      const matched =
-        lastMatched ?? (await findUserAccount(provider, await readSettings(provider, config), session))
-      if (!matched) throw new Error('No Vigil account found for this wallet.')
+      const address = await wallet.getChangeAddress()
+      const { pubKeyHash } = deserializeAddress(address)
+      if (!pubKeyHash) throw new Error('Wallet address has no payment key hash.')
+      const ref = settingsRefFor(deployment, networkId)
       const acc = new VigilAccount({
-        params: matched.params,
+        params: {
+          ownerKeyHash: pubKeyHash,
+          settingsPolicy: ref.policyId,
+          settingsTokenName: ref.tokenName,
+          group: opts.groupId,
+          feeBps: deployment.feeBps,
+          treasury: deployment.treasury,
+        },
         provider,
         network: networkInput,
         wallet,
       })
-
-      if (kind === 'deposit') {
-        if (typeof opts.lovelace !== 'bigint') throw new Error('Deposit amount is required.')
-        return await acc.deposit(opts.lovelace, wallet)
-      }
-      if (kind === 'withdraw') return await acc.withdraw(wallet)
-      if (kind === 'reclaim') {
-        const amount = opts.lovelace === 'all' ? undefined : opts.lovelace
-        return await acc.reclaim(amount, wallet)
-      }
-      return await acc.close(wallet)
-    } catch (err) {
-      throw formatBrowserProviderError(err, config, deployment.network)
+      return acc.open(opts.poolId, wallet)
     }
+
+    const session = lastSession ?? (await readWalletSession(activeWallet.id, activeWallet.name, wallet))
+    const matched =
+      lastMatched ?? (await findUserAccount(provider, await readSettings(provider, config), session))
+    if (!matched) throw new Error('No Vigil account found for this wallet.')
+    const acc = new VigilAccount({
+      params: matched.params,
+      provider,
+      network: networkInput,
+      wallet,
+    })
+
+    if (kind === 'deposit') {
+      if (typeof opts.lovelace !== 'bigint') throw new Error('Deposit amount is required.')
+      return acc.deposit(opts.lovelace, wallet)
+    }
+    if (kind === 'withdraw') return acc.withdraw(wallet)
+    if (kind === 'reclaim') {
+      const amount = opts.lovelace === 'all' ? undefined : opts.lovelace
+      return acc.reclaim(amount, wallet)
+    }
+    return acc.close(wallet)
   }
 
   function parseHex64(returned: unknown): string | null {
@@ -819,12 +814,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
         return new Error(FUNDS_CHANGED_MESSAGE)
       }
       const mapped = formatBrowserProviderError(err, config, deployment.network)
-      if (
-        mapped.message === PROVIDER_TROUBLE_MESSAGE ||
-        mapped.message === RATE_LIMIT_MESSAGE ||
-        mapped.message.startsWith('Could not reach ') ||
-        mapped.message.startsWith('Demeter did not accept ')
-      ) {
+      if (mapped.message === PROVIDER_TROUBLE_MESSAGE || mapped.message.startsWith('Could not reach ')) {
         return mapped
       }
       const detail = extractErrorDetail(err)
@@ -1300,7 +1290,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
           withdrawnLovelace,
         }
       } catch (err) {
-        throw formatBrowserProviderError(err, config, deployment.network)
+        throw formatBrowserProviderError(err, config, deployment.network, 'build')
       }
     },
 

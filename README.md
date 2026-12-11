@@ -294,7 +294,10 @@ the app's **Provider** dialog (stored only in browser `localStorage`), or copy
 `frontend/.env.example` to `frontend/.env.local` and set one of these variables
 (precedence when no provider is saved in `localStorage`): `VITE_INDEXER_URL`
 (for a local devnet), `VITE_DEMETER_API_KEY`, `VITE_BLOCKFROST_PROJECT_ID`,
-`VITE_BLOCKFROST_URL`, or `VITE_KOIOS_URL` / `VITE_KOIOS_TOKEN`.
+`VITE_BLOCKFROST_URL`, or `VITE_KOIOS_URL` / `VITE_KOIOS_TOKEN`. Any provider
+key set via `VITE_*` at build time is baked into the built files and visible to
+every visitor; for anything public, leave those unset and let each user enter
+their own key in the Provider dialog.
 
 Public Koios (`preprod.koios.rest`, `api.koios.rest`, `preview.koios.rest`)
 currently omits the `Access-Control-Allow-Origin` header on data responses

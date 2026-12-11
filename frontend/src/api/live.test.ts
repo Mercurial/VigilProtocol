@@ -60,6 +60,7 @@ import {
   parseRetryAfterMs,
   PROVIDER_TROUBLE_MESSAGE,
   providerLabel,
+  RATE_LIMIT_BUILD_MESSAGE,
   RATE_LIMIT_MESSAGE,
   redactSecrets,
   REVIEW_EXPIRED_MESSAGE,
@@ -2200,6 +2201,35 @@ describe('Demeter provider, redaction, 401/403 auth, and HTTP 429 rate-limit han
 
     expect(safeErrorMessage(errWithUrl)).not.toContain(dmtrKey)
     expect(safeErrorMessage(errWithUrl)).not.toContain(customKey)
+
+    // AxiosError with an already-clean message and no cause still carries config.baseURL with the key;
+    // formatBrowserProviderError must return a fresh Error so nothing reachable from it holds the key.
+    const cleanMsgAxiosErr = Object.assign(new Error('Bad request'), {
+      isAxiosError: true,
+      config: { baseURL: demeterUrl('preprod', dmtrKey), url: '/blocks/latest' },
+    })
+    const safeOut = formatBrowserProviderError(cleanMsgAxiosErr, { kind: 'demeter', apiKey: dmtrKey }, 'preprod')
+    expect(safeOut).not.toBe(cleanMsgAxiosErr)
+    expect(safeOut.message).toBe('Bad request')
+    expect(safeOut.cause).toBeUndefined()
+    const collectReachableStrings = (root: unknown): string[] => {
+      const seen = new Set<unknown>()
+      const out: string[] = []
+      const walk = (v: unknown) => {
+        if (typeof v === 'string') {
+          out.push(v)
+          return
+        }
+        if (!v || (typeof v !== 'object' && typeof v !== 'function') || seen.has(v)) return
+        seen.add(v)
+        for (const k of [...Object.getOwnPropertyNames(v), ...Object.getOwnPropertySymbols(v)]) {
+          walk((v as Record<PropertyKey, unknown>)[k])
+        }
+      }
+      walk(root)
+      return out
+    }
+    expect(collectReachableStrings(safeOut).join('\n')).not.toContain(dmtrKey)
   })
 
   it('maps Demeter 401 and 403 to the Demeter key message without leaking the key (including fetchAddressUTxOs)', async () => {
@@ -2254,21 +2284,107 @@ describe('Demeter provider, redaction, 401/403 auth, and HTTP 429 rate-limit han
     expect(formatBrowserProviderError(caught, cfg, 'preprod').message).toBe(
       'Demeter did not accept this key for preprod.',
     )
+
+    // 404 on address UTxOs must return [] for both Demeter and Blockfrost.
+    for (const providerCfg of [cfg, { kind: 'blockfrost' as const, projectId: 'preprod_key_404' }]) {
+      const p404 = createChainProvider(providerCfg, 'preprod')
+      const ax404 = (
+        p404 as unknown as {
+          _axiosInstance: {
+            defaults: { adapter?: (config: Record<string, unknown>) => Promise<unknown> }
+          }
+        }
+      )._axiosInstance
+      ax404.defaults.adapter = async (config) => {
+        throw Object.assign(new Error('Request failed with status code 404'), {
+          isAxiosError: true,
+          config,
+          response: { status: 404, headers: {}, data: { status_code: 404, error: 'Not Found' } },
+        })
+      }
+      expect(await p404.fetchAddressUTxOs('addr_test1qqempty')).toEqual([])
+    }
+
+    // Two concurrent fetchAddressUTxOs calls for the same address returning 403 must BOTH reject (per-call tracking).
+    const pConcurrent = createChainProvider(cfg, 'preprod')
+    const axConc = (
+      pConcurrent as unknown as {
+        _axiosInstance: {
+          defaults: { adapter?: (config: Record<string, unknown>) => Promise<unknown> }
+        }
+      }
+    )._axiosInstance
+    let inflight = 0
+    let releaseBoth!: () => void
+    const barrier = new Promise<void>((resolve) => {
+      releaseBoth = resolve
+    })
+    axConc.defaults.adapter = async (config) => {
+      inflight++
+      if (inflight === 2) releaseBoth()
+      await barrier
+      throw Object.assign(new Error('Request failed with status code 403'), {
+        isAxiosError: true,
+        config,
+        response: { status: 403, headers: {}, data: '' },
+      })
+    }
+    const [r1, r2] = await Promise.allSettled([
+      pConcurrent.fetchAddressUTxOs('addr_test1qqsame'),
+      pConcurrent.fetchAddressUTxOs('addr_test1qqsame'),
+    ])
+    expect(r1.status).toBe('rejected')
+    expect(r2.status).toBe('rejected')
+    expect(formatBrowserProviderError((r1 as PromiseRejectedResult).reason, cfg, 'preprod').message).toBe(
+      'Demeter did not accept this key for preprod.',
+    )
+    expect(formatBrowserProviderError((r2 as PromiseRejectedResult).reason, cfg, 'preprod').message).toBe(
+      'Demeter did not accept this key for preprod.',
+    )
+
+    // 429 on fetchAddressUTxOs retries 3 times then throws (not []).
+    const utxo429Sleeps: number[] = []
+    let utxo429Calls = 0
+    const p429 = createChainProvider(cfg, 'preprod', undefined, {
+      sleep: async (ms) => {
+        utxo429Sleeps.push(ms)
+      },
+    })
+    const ax429 = (
+      p429 as unknown as {
+        _axiosInstance: {
+          defaults: { adapter?: (config: Record<string, unknown>) => Promise<unknown> }
+        }
+      }
+    )._axiosInstance
+    ax429.defaults.adapter = async (config) => {
+      utxo429Calls++
+      throw Object.assign(new Error('Request failed with status code 429'), {
+        isAxiosError: true,
+        config,
+        response: { status: 429, headers: {}, data: '' },
+      })
+    }
+    await expect(p429.fetchAddressUTxOs('addr_test1qqratelimit')).rejects.toThrow(/429/)
+    expect(utxo429Calls).toBe(4)
+    expect(utxo429Sleeps).toEqual([1_000, 2_000, 4_000])
   })
 
-  it('retries HTTP 429 on fetch reads with 1s/2s/4s backoff and Retry-After, then maps give-up to RATE_LIMIT_MESSAGE', async () => {
+  it('retries HTTP 429 on fetch reads with 1s/2s/4s backoff and 30s Retry-After cap, and separates read vs build rate-limit messages', async () => {
     const fixedNow = Date.UTC(2026, 11, 11, 1, 0, 0)
     expect(parseRetryAfterMs('3', fixedNow)).toBe(3_000)
+    expect(parseRetryAfterMs('120', fixedNow)).toBe(30_000)
     expect(parseRetryAfterMs('Fri, 11 Dec 2026 01:00:05 GMT', fixedNow)).toBe(5_000)
+    expect(parseRetryAfterMs('Fri, 11 Dec 2026 01:02:00 GMT', fixedNow)).toBe(30_000)
     expect(parseRetryAfterMs('invalid', fixedNow)).toBeNull()
 
-    // Succeeds after 2 retries: honours Retry-After on first 429, falls back to 2s on second.
+    // Succeeds after 2 retries: honours Retry-After: 120 capped at 30s on first 429, falls back to 2s on second.
     const sleeps1: number[] = []
     let calls1 = 0
     const fetch1 = createRetryFetch(
       (async () => {
         calls1++
-        if (calls1 === 1) return new Response('', { status: 429, headers: { 'Retry-After': '3' } })
+        if (calls1 === 1) return new Response('', { status: 429, headers: { 'Retry-After': '120' } })
         if (calls1 === 2) return new Response('', { status: 429 })
         return new Response(JSON.stringify({ ok: true }), { status: 200 })
       }) as typeof fetch,
@@ -2277,9 +2393,27 @@ describe('Demeter provider, redaction, 401/403 auth, and HTTP 429 rate-limit han
     const res1 = await fetch1('https://example.test/api/v0/pools/pool1abc', { method: 'GET' })
     expect(res1.status).toBe(200)
     expect(calls1).toBe(3)
-    expect(sleeps1).toEqual([3_000, 2_000])
+    expect(sleeps1).toEqual([30_000, 2_000])
 
-    // Gives up after 3 retries (4 total calls) with [1000, 2000, 4000] backoff; pool source error maps to RATE_LIMIT_MESSAGE.
+    // Non-retryable POSTs (tx/submit, submittx) in createRetryFetch make exactly 1 request and 0 sleeps on 429.
+    for (const submitUrl of ['https://example.test/api/v0/tx/submit', 'https://example.test/api/v1/submittx']) {
+      const subSleeps: number[] = []
+      let subCalls = 0
+      const fetchSub = createRetryFetch(
+        (async () => {
+          subCalls++
+          return new Response('Too Many Requests', { status: 429 })
+        }) as typeof fetch,
+        { sleep: async (ms) => { subSleeps.push(ms) } },
+      )
+      const r = await fetchSub(submitUrl, { method: 'POST', body: 'deadbeef' })
+      expect(r.status).toBe(429)
+      expect(subCalls).toBe(1)
+      expect(subSleeps).toEqual([])
+    }
+
+    // Gives up after 3 retries (4 total calls) with [1000, 2000, 4000] backoff;
+    // read errors use RATE_LIMIT_MESSAGE (without "Nothing was sent"), build errors use RATE_LIMIT_BUILD_MESSAGE.
     const sleeps2: number[] = []
     let calls2 = 0
     const poolSrc = createBrowserPoolSource(
@@ -2300,13 +2434,48 @@ describe('Demeter provider, redaction, 401/403 auth, and HTTP 429 rate-limit han
     }
     expect(calls2).toBe(4)
     expect(sleeps2).toEqual([1_000, 2_000, 4_000])
-    expect(
-      formatBrowserProviderError(poolErr, { kind: 'demeter', apiKey: 'dmtr_blockfrost1_ratelimit_test' }, 'preprod')
-        .message,
-    ).toBe(RATE_LIMIT_MESSAGE)
+    const readMsg = formatBrowserProviderError(
+      poolErr,
+      { kind: 'demeter', apiKey: 'dmtr_blockfrost1_ratelimit_test' },
+      'preprod',
+    ).message
+    expect(readMsg).toBe(RATE_LIMIT_MESSAGE)
+    expect(readMsg).not.toMatch(/nothing was sent/i)
+    const buildMsg = formatBrowserProviderError(
+      poolErr,
+      { kind: 'demeter', apiKey: 'dmtr_blockfrost1_ratelimit_test' },
+      'preprod',
+      'build',
+    ).message
+    expect(buildMsg).toBe(RATE_LIMIT_BUILD_MESSAGE)
+    expect(buildMsg).toMatch(/Nothing was sent\./)
+
+    // Verify liveApi itself uses read wording on getGroups() and build wording on buildTx().
+    const envRead = await setupFakeChain({})
+    const failing429Provider = Object.assign(Object.create(envRead.provider), envRead.provider, {
+      fetchLatestBlock: async () => {
+        throw JSON.stringify({ data: '', headers: {}, status: 429 })
+      },
+    })
+    const liveRead429 = createLiveApi({
+      deployment: DEPLOYMENT,
+      getProviderConfig: () => ({ kind: 'demeter', apiKey: 'dmtr_blockfrost1_test429' }),
+      createProvider: () => failing429Provider,
+      storage: makeMemoryStorage(),
+    })
+    await expect(liveRead429.getGroups()).rejects.toThrow(RATE_LIMIT_MESSAGE)
+
+    const envBuild = await setupFakeChain({})
+    await envBuild.api.connect('lace')
+    envBuild.provider.fetchProtocolParameters = async () => {
+      throw JSON.stringify({ data: '', headers: {}, status: 429 })
+    }
+    await expect(envBuild.api.buildTx('open', { groupId: 'core', poolId: POOL_A })).rejects.toThrow(
+      RATE_LIMIT_BUILD_MESSAGE,
+    )
   })
 
-  it('retries HTTP 429 on BlockfrostProvider reads and evaluateTx, gives up cleanly, and never retries submitTx', async () => {
+  it('retries HTTP 429 on BlockfrostProvider reads and evaluateTx with 30s cap, and never retries submitTx across Demeter, Koios, and Yaci', async () => {
     const key = 'dmtr_blockfrost1_eval429_test'
     const cfg = { kind: 'demeter' as const, apiKey: key }
     const sleeps: number[] = []
@@ -2347,7 +2516,7 @@ describe('Demeter provider, redaction, 401/403 auth, and HTTP 429 rate-limit han
     expect(sleeps).toEqual([1_000, 2_000, 4_000])
     expect(evalResult).toEqual([{ tag: 'CERT', index: 0, budget: { mem: 1000, steps: 2000 } }])
 
-    // 2. evaluateTx exhausts 3 retries -> maps to RATE_LIMIT_MESSAGE (including wrapped in TxBuildError).
+    // 2. evaluateTx exhausts 3 retries honouring Retry-After: 120 capped at 30s -> maps to RATE_LIMIT_BUILD_MESSAGE.
     sleeps.length = 0
     evalCalls = 0
     axiosInst.defaults.adapter = async (config) => {
@@ -2355,7 +2524,7 @@ describe('Demeter provider, redaction, 401/403 auth, and HTTP 429 rate-limit han
       throw Object.assign(new Error('Request failed with status code 429'), {
         isAxiosError: true,
         config,
-        response: { status: 429, headers: { 'retry-after': '2' }, data: '' },
+        response: { status: 429, headers: { 'retry-after': '120' }, data: '' },
       })
     }
     let evalErr: unknown
@@ -2367,25 +2536,46 @@ describe('Demeter provider, redaction, 401/403 auth, and HTTP 429 rate-limit han
       evalErr = err
     }
     expect(evalCalls).toBe(4)
-    expect(sleeps).toEqual([2_000, 2_000, 2_000])
-    expect(formatBrowserProviderError(evalErr, cfg, 'preprod').message).toBe(RATE_LIMIT_MESSAGE)
+    expect(sleeps).toEqual([30_000, 30_000, 30_000])
+    expect(formatBrowserProviderError(evalErr, cfg, 'preprod', 'build').message).toBe(RATE_LIMIT_BUILD_MESSAGE)
     const wrappedEvalErr = new Error(`script evaluation failed: ${String(evalErr)}`, { cause: evalErr })
-    expect(formatBrowserProviderError(wrappedEvalErr, cfg, 'preprod').message).toBe(RATE_LIMIT_MESSAGE)
+    expect(formatBrowserProviderError(wrappedEvalErr, cfg, 'preprod', 'build').message).toBe(
+      RATE_LIMIT_BUILD_MESSAGE,
+    )
 
-    // 3. submitTx on 429 must NOT be retried (1 call, 0 sleeps).
-    sleeps.length = 0
-    let submitCalls = 0
-    axiosInst.defaults.adapter = async (config) => {
-      submitCalls++
-      throw Object.assign(new Error('Request failed with status code 429'), {
-        isAxiosError: true,
-        config,
-        response: { status: 429, headers: {}, data: '' },
+    // 3. submitTx on 429 must NOT be retried (1 call, 0 sleeps) for Demeter, Koios (submittx), and Yaci (tx/submit).
+    const submitConfigs = [
+      cfg,
+      { kind: 'koios' as const },
+      { kind: 'yaci' as const, url: 'http://127.0.0.1:8080/api/v1' },
+    ]
+    for (const submitCfg of submitConfigs) {
+      const subSleeps: number[] = []
+      let submitCalls = 0
+      const pSub = createChainProvider(submitCfg, 'preprod', undefined, {
+        sleep: async (ms) => {
+          subSleeps.push(ms)
+        },
       })
+      const axSub = (
+        pSub as unknown as {
+          _axiosInstance: {
+            defaults: { adapter?: (config: Record<string, unknown>) => Promise<unknown> }
+          }
+        }
+      )._axiosInstance
+      axSub.defaults.adapter = async (config) => {
+        submitCalls++
+        throw Object.assign(new Error('Request failed with status code 429'), {
+          isAxiosError: true,
+          config,
+          response: { status: 429, headers: {}, data: '' },
+        })
+      }
+      await expect(pSub.submitTx('84a40080018002000300a0f5f6')).rejects.toBeDefined()
+      expect(submitCalls, submitCfg.kind).toBe(1)
+      expect(subSleeps, submitCfg.kind).toEqual([])
     }
-    await expect(provider.submitTx('84a40080018002000300a0f5f6')).rejects.toBeDefined()
-    expect(submitCalls).toBe(1)
-    expect(sleeps).toEqual([])
   })
 
   it('treats HTTP 429 on submit after signing as Unknown (never a ledger rejection, never "nothing was sent")', async () => {

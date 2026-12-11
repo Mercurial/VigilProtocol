@@ -9,7 +9,13 @@ import {
   type PoolSource,
   type VigilProvider,
 } from 'vigil-off-chain'
-import type { Network } from './types'
+import {
+  EPOCH_REWARD_CHANGED,
+  type Network,
+  REVIEW_EXPIRED,
+  SUBMIT_UNCERTAIN,
+  TX_REJECTED,
+} from './types'
 
 export const PROVIDER_STORAGE_KEY = 'vigil.provider.v1'
 
@@ -152,6 +158,9 @@ export const PROVIDER_TROUBLE_MESSAGE =
   'The provider answered with stale or broken data. Nothing was sent. Try again in a few seconds.'
 
 export const RATE_LIMIT_MESSAGE =
+  'The provider is limiting requests. Try again in a moment.'
+
+export const RATE_LIMIT_BUILD_MESSAGE =
   'The provider is limiting requests. Nothing was sent. Try again in a moment.'
 
 export const FUNDS_CHANGED_MESSAGE =
@@ -389,6 +398,7 @@ type AxiosLike = {
       ) => unknown
     }
   }
+  get?: (...args: unknown[]) => Promise<unknown>
   request?: (config: Record<string, unknown>) => Promise<unknown>
 }
 
@@ -417,17 +427,9 @@ function installProviderHttpGuards(
   const delays = options?.delaysMs ?? RATE_LIMIT_RETRY_DELAYS_MS
   const sleep = options?.sleep ?? defaultSleep
   const now = options?.now ?? Date.now
-  const fatalByPath = new Map<string, Error>()
 
   axiosInstance.interceptors?.response?.use(
-    (res) => {
-      const cfg = (res as { config?: { url?: string } })?.config
-      if (typeof cfg?.url === 'string') {
-        const pathPrefix = cfg.url.split('?')[0]!.replace(/^\/+/, '')
-        fatalByPath.delete(pathPrefix)
-      }
-      return res
-    },
+    (res) => res,
     async (error: unknown) => {
       const errObj = error as {
         config?: Record<string, unknown> & { method?: string; url?: string; __vigilRetryCount?: number }
@@ -453,29 +455,31 @@ function installProviderHttpGuards(
           return axiosInstance.request(cfg)
         }
       }
-      // MeshJS BlockfrostProvider.fetchAddressUTxOs catches all errors and returns []; record
-      // auth/rate-limit failures so the wrapper below rethrows them instead of looking like an empty address.
-      if ((status === 401 || status === 403 || status === 429) && typeof cfg?.url === 'string') {
-        const pathPrefix = cfg.url.split('?')[0]!.replace(/^\/+/, '')
-        if (pathPrefix.startsWith('addresses/') && pathPrefix.includes('/utxos')) {
-          fatalByPath.set(pathPrefix, makeStatusError(status))
-        }
-      }
       return Promise.reject(error)
     },
   )
 
-  if (provider instanceof BlockfrostProvider) {
-    const origFetchAddressUTxOs = provider.fetchAddressUTxOs.bind(provider)
+  // MeshJS BlockfrostProvider.fetchAddressUTxOs catches all errors and returns [];
+  // wrap each call with its own scoped axios getter so concurrent calls for the same
+  // address each surface their own 401/403/429 failure while 404 still returns [].
+  if (provider instanceof BlockfrostProvider && typeof axiosInstance.get === 'function') {
+    const origFetchAddressUTxOs = BlockfrostProvider.prototype.fetchAddressUTxOs
+    const boundGet = axiosInstance.get.bind(axiosInstance)
     provider.fetchAddressUTxOs = async (address: string, asset?: string) => {
-      const prefix = `addresses/${address}/utxos${asset !== undefined ? `/${asset}` : ''}`
-      const before = fatalByPath.get(prefix)
-      const result = await origFetchAddressUTxOs(address, asset)
-      const after = fatalByPath.get(prefix)
-      if (after !== undefined && after !== before) {
-        fatalByPath.delete(prefix)
-        throw after
-      }
+      let fatal: Error | null = null
+      const scopedAxios = Object.create(axiosInstance) as AxiosLike
+      scopedAxios.get = (...args: unknown[]) =>
+        boundGet(...args).catch((err: unknown) => {
+          const status = (err as { response?: { status?: number } })?.response?.status
+          if (status === 401 || status === 403 || status === 429) {
+            fatal = makeStatusError(status)
+          }
+          throw err
+        })
+      const scopedProvider = Object.create(provider) as BlockfrostProvider
+      ;(scopedProvider as unknown as { _axiosInstance: AxiosLike })._axiosInstance = scopedAxios
+      const result = await origFetchAddressUTxOs.call(scopedProvider, address, asset)
+      if (fatal !== null) throw fatal
       return result
     }
   }
@@ -796,17 +800,30 @@ export function extractErrorDetail(err: unknown): string {
   return redactSecrets(String(cur))
 }
 
-/** Map auth, rate-limit, stale/broken, and unreachable provider errors to plain, secret-redacted messages. */
+export type ProviderErrorContext = 'read' | 'build'
+
+const TYPED_ERROR_NAMES: ReadonlySet<string> = new Set([
+  TX_REJECTED,
+  REVIEW_EXPIRED,
+  EPOCH_REWARD_CHANGED,
+  SUBMIT_UNCERTAIN,
+])
+
+/** Map auth, rate-limit, stale/broken, and unreachable provider errors to a fresh, secret-redacted Error. */
 export function formatBrowserProviderError(
   err: unknown,
   config: ProviderConfig | null,
   network: Network = 'preprod',
+  context: ProviderErrorContext = 'read',
 ): Error {
   if (config?.kind === 'demeter' && hasHttpStatus(err, [401, 403])) {
     return new Error(demeterAuthErrorMessage(network))
   }
-  if (hasHttpStatus(err, [429])) {
-    return new Error(RATE_LIMIT_MESSAGE)
+  if (
+    hasHttpStatus(err, [429]) ||
+    (err instanceof Error && (err.message === RATE_LIMIT_MESSAGE || err.message === RATE_LIMIT_BUILD_MESSAGE))
+  ) {
+    return new Error(context === 'build' ? RATE_LIMIT_BUILD_MESSAGE : RATE_LIMIT_MESSAGE)
   }
   const texts = collectErrorTexts(err)
   if (texts.some((t) => PROVIDER_TROUBLE_PATTERNS.some((re) => re.test(t)))) {
@@ -818,12 +835,9 @@ export function formatBrowserProviderError(
     )
   }
   const raw = err instanceof Error ? err.message : (texts[0] ?? String(err))
-  const clean = redactSecrets(raw)
-  if (err instanceof Error && clean === err.message && err.cause === undefined) {
-    return err
-  }
-  const out = new Error(clean)
-  if (err instanceof Error && err.name && err.name !== 'Error') {
+  // Always construct a fresh Error with no cause so raw provider objects (such as AxiosError with config.baseURL) never escape.
+  const out = new Error(redactSecrets(raw))
+  if (err instanceof Error && TYPED_ERROR_NAMES.has(err.name)) {
     out.name = err.name
   }
   return out
