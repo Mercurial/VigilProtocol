@@ -1075,7 +1075,8 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
         JSON.stringify({
           kind: pending.kind,
           txHash: pending.txHash,
-          lovelace: pending.lovelace !== undefined ? pending.lovelace.toString() : undefined,
+          lovelace: kind !== 'reclaim' ? lovelace?.toString() : undefined,
+          reclaimNetLovelace: kind === 'reclaim' ? lovelace?.toString() : undefined,
           uncertain: pending.uncertain,
         }),
       )
@@ -1372,7 +1373,9 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       const raw = storage?.getItem(PENDING_STORAGE_KEY)
       if (!raw) return null
       try {
-        const parsed = JSON.parse(raw) as { kind: TxKind; txHash: string; lovelace?: string; uncertain?: boolean }
+        const parsed = JSON.parse(raw) as {
+          kind: TxKind; txHash: string; lovelace?: string; reclaimNetLovelace?: string; uncertain?: boolean
+        }
         if (!parsed.kind || !parsed.txHash) return null
         // Once confirmed, never flip a transaction back to pending on a lagging provider read.
         if (confirmedTxs.has(parsed.txHash)) {
@@ -1380,10 +1383,12 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
           return null
         }
         if (parsed.uncertain) uncertainTxs.add(parsed.txHash)
+        // Older reclaim records stored the gross request. They have no net amount to restore.
+        const lovelace = parsed.kind === 'reclaim' ? parsed.reclaimNetLovelace : parsed.lovelace
         return {
           kind: parsed.kind,
           txHash: parsed.txHash,
-          lovelace: parsed.lovelace !== undefined ? BigInt(parsed.lovelace) : undefined,
+          lovelace: lovelace !== undefined ? BigInt(lovelace) : undefined,
           ...(parsed.uncertain ? { uncertain: true } : {}),
         }
       } catch {
@@ -1739,8 +1744,13 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
 
     async reclaim(lovelace) {
       const { built } = requirePrepared('reclaim', { lovelace })
-      const shown = lovelace === 'all' ? undefined : lovelace
-      return signAndSubmit('reclaim', built, shown)
+      // A partial reclaim pays the gross output and funds the fee separately.
+      // A sweep's wallet output is already net of the fee; subtract only any wallet inputs.
+      const net = lovelace === 'all'
+        ? built.outputs.reduce((sum, out) => sum + out.value.lovelace, 0n)
+          - built.selectedInputs.reduce((sum, input) => sum + input.value.lovelace, 0n)
+        : lovelace - built.fee
+      return signAndSubmit('reclaim', built, net)
     },
 
     async close() {

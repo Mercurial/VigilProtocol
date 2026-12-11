@@ -847,23 +847,79 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
     )
     expect(vigilFee(60_000_000n, 500, account.minFeeLovelace)).toBe(calculateFee(60_000_000n, 500))
 
-    // Built withdraw tx matches computed exact fee output and network fee.
+    // The offline submitter records CBOR without consuming UTxOs, so each review sees the same inputs.
+    const walletUtxos = await env.fetcher.fetchAddressUTxOs(env.walletAddress)
+    const readFlow = () => {
+      const body = cst.Transaction.fromCbor(cst.HexBlob(env.submittedTxs.at(-1)!)).toCore().body
+      const walletIn = body.inputs.reduce((sum, input) => {
+        const utxo = walletUtxos.find((u) => u.input.txHash === input.txId && u.input.outputIndex === input.index)
+        return sum + BigInt(utxo?.output.amount.find((a) => a.unit === 'lovelace')?.quantity ?? '0')
+      }, 0n)
+      const paidTo = (address: string) => body.outputs.filter((o) => o.address === address)
+        .reduce((sum, o) => sum + o.value.coins, 0n)
+      const rewards = (body.withdrawals ?? []).reduce((sum, w) => sum + w.quantity, 0n)
+      return { body, walletIn, paidTo, rewards, net: paidTo(env.walletAddress) - walletIn }
+    }
+
     const builtWd = await env.api.buildTx('withdraw')
+    await env.api.withdraw()
+    const wd = readFlow()
     expect(builtWd.networkFeeLovelace).toBeGreaterThan(0n)
+    expect(builtWd.networkFeeLovelace).toBe(wd.body.fee)
     expect(builtWd.vigilFeeLovelace).toBe(account.minFeeLovelace)
-
-    const wdQuote = withdrawQuote(account, builtWd.networkFeeLovelace, builtWd.vigilFeeLovelace)
+    expect(wd.paidTo(TREASURY)).toBe(account.minFeeLovelace)
+    expect(builtWd.withdrawnLovelace).toBe(8_000_000n)
+    expect(builtWd.withdrawnLovelace).toBe(wd.rewards)
+    const wdQuote = withdrawQuote(account, builtWd.networkFeeLovelace, builtWd.vigilFeeLovelace, builtWd.withdrawnLovelace)
+    expect(wdQuote.lines[0]?.lovelace).toBe(wd.rewards)
     expect(wdQuote.feeLovelace).toBe(account.minFeeLovelace)
-    expect(wdQuote.totalLovelace).toBe(8_000_000n - account.minFeeLovelace - builtWd.networkFeeLovelace)
+    expect(wdQuote.totalLovelace).toBe(8_000_000n - account.minFeeLovelace - wd.body.fee)
+    expect(wdQuote.totalLovelace).toBe(wd.net)
 
-    const clQuote = closeQuote(account, 280_000n, builtWd.vigilFeeLovelace)
+    const partAmount = 3_000_000_000n
+    const builtPart = await env.api.buildTx('reclaim', partAmount)
+    await env.api.reclaim(partAmount)
+    const part = readFlow()
+    const partRec = reclaimQuote(account, partAmount, builtPart.networkFeeLovelace)
+    const leftInAccount = part.paidTo(coreDerived.baseAddress)
+    expect(leftInAccount).toBe(account.lovelace - partAmount)
+    expect(partRec.lines[0]?.lovelace).toBe(account.lovelace - leftInAccount)
+    expect(part.body.outputs.some((o) => o.address === env.walletAddress && o.value.coins === partAmount)).toBe(true)
+    expect(part.walletIn).toBeGreaterThan(0n)
+    expect(builtPart.networkFeeLovelace).toBe(part.body.fee)
+    expect(partRec.totalLovelace).toBe(partAmount - part.body.fee)
+    expect(partRec.totalLovelace).toBe(part.net)
+    expect((await env.api.getPendingTx())?.lovelace).toBe(part.net)
+
+    const builtFull = await env.api.buildTx('reclaim', { lovelace: 'all' })
+    await env.api.reclaim('all')
+    const full = readFlow()
+    const fullRec = reclaimQuote(account, account.lovelace, builtFull.networkFeeLovelace)
+    expect(full.paidTo(coreDerived.baseAddress)).toBe(0n)
+    expect(full.walletIn).toBe(0n)
+    expect(builtFull.networkFeeLovelace).toBe(full.body.fee)
+    expect(fullRec.lines[0]?.lovelace).toBe(full.paidTo(env.walletAddress) + full.body.fee)
+    expect(full.paidTo(env.walletAddress)).toBe(account.lovelace - full.body.fee)
+    expect(fullRec.totalLovelace).toBe(full.net)
+    expect((await env.api.getPendingTx())?.lovelace).toBe(full.net)
+
+    const builtClose = await env.api.buildTx('close')
+    await env.api.close()
+    const close = readFlow()
+    const clQuote = closeQuote(account, builtClose.networkFeeLovelace, builtClose.vigilFeeLovelace, builtClose.withdrawnLovelace)
+    expect(builtClose.networkFeeLovelace).toBe(close.body.fee)
+    expect(builtClose.withdrawnLovelace).toBe(8_000_000n)
+    expect(clQuote.lines[0]?.lovelace).toBe(close.rewards)
     expect(clQuote.feeLovelace).toBe(account.minFeeLovelace)
+    expect(close.paidTo(TREASURY)).toBe(account.minFeeLovelace)
+    expect(clQuote.lines.find((l) => l.label === 'Deposit refunded')?.lovelace).toBe(account.depositLovelace)
+    expect(clQuote.totalLovelace).toBe(close.rewards + account.depositLovelace - account.minFeeLovelace - close.body.fee)
+    expect(clQuote.totalLovelace).toBe(close.net)
 
-    // Full reclaim deducts network fee from moved ADA; partial reclaim delivers exact requested amount.
-    const fullRec = reclaimQuote(account, account.lovelace, 170_000n)
-    expect(fullRec.totalLovelace).toBe(account.lovelace - 170_000n)
-    const partRec = reclaimQuote(account, 3_000_000_000n, 170_000n)
-    expect(partRec.totalLovelace).toBe(3_000_000_000n)
+    // Pre-net records remain trackable, but their old gross request cannot be labelled net.
+    const oldTxHash = '45'.repeat(32)
+    env.storage.setItem('vigil.pending.v1', JSON.stringify({ kind: 'reclaim', txHash: oldTxHash, lovelace: partAmount.toString() }))
+    expect(await env.api.getPendingTx()).toEqual({ kind: 'reclaim', txHash: oldTxHash, lovelace: undefined })
   })
 
   it('builds activity from label 84445 rebalance metadata for this account only and formats reasons via optimizer', async () => {

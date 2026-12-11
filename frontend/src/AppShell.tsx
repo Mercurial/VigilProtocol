@@ -605,7 +605,9 @@ export default function AppShell() {
                     : <ExtLink href={explorerTxUrl(pending.txHash, targetNetwork)}>View transaction</ExtLink>}
                 </span>
               }>
-              {pending.lovelace !== undefined ? `${formatAda(pending.lovelace)} ADA. ` : ''}
+              {pending.lovelace !== undefined
+                ? `${pending.kind === 'reclaim' ? 'Net to your wallet: ' : ''}${formatAda(pending.lovelace)} ADA. `
+                : ''}
               {pending.uncertain
                 ? 'Checking for confirmation.'
                 : 'Waiting for confirmation.'}

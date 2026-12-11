@@ -1231,6 +1231,25 @@ describe('TxDialog and AppShell DOM wiring (happy-dom)', () => {
     expect(container.querySelector('.dialog')).not.toBeNull()
   })
 
+  it.each([
+    [2_999_830_000n, '2,999.830000'],
+    [9_999_830_000n, '9,999.830000'],
+  ])('labels a restored pending ADA withdrawal of %s as net', async (lovelace, display) => {
+    const txHash = '77'.repeat(32)
+    const confirmGate = deferred<void>()
+    const awaitConfirmation = vi.fn(() => confirmGate.promise)
+    mockApi.impl.current = makeFakeApi({
+      getPendingTx: vi.fn(async () => ({ kind: 'reclaim' as const, txHash, lovelace })),
+      awaitConfirmation,
+    })
+    await act(async () => root.render(<AppShell />))
+    expect(awaitConfirmation).toHaveBeenCalledWith(txHash)
+    const banner = container.querySelector('.notice')
+    expect(banner?.textContent).toContain('ADA withdrawal submitted')
+    expect(banner?.textContent).toContain(`Net to your wallet: ${display} ADA. Waiting for confirmation.`)
+    await act(async () => confirmGate.resolve())
+  })
+
   it('resumes tracking a stored uncertain pending tx on reload with "may have been sent" banner and disabled buttons (kills A3, A6)', async () => {
     const txHash = '77'.repeat(32)
     const confirmGate = deferred<void>()
