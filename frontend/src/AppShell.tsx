@@ -137,6 +137,7 @@ export default function AppShell() {
   const [dialog, setDialog] = useState<OpenDialog | null>(null)
   const [pending, setPending] = useState<PendingTx | null>(null)
   const [confirmed, setConfirmed] = useState<ReadonlySet<string>>(new Set())
+  const [timedOut, setTimedOut] = useState<ReadonlySet<string>>(new Set())
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const [menu, setMenu] = useState(false)
   const dialogOpen = useRef(false)
@@ -185,6 +186,12 @@ export default function AppShell() {
 
   const track = useCallback((tx: PendingTx) => {
     if (confirmedRef.current.has(tx.txHash)) return
+    setTimedOut((all) => {
+      if (!all.has(tx.txHash)) return all
+      const next = new Set(all)
+      next.delete(tx.txHash)
+      return next
+    })
     setPending(tx)
     void finalizeConfirmedTx({
       confirm: () => api.awaitConfirmation(tx.txHash),
@@ -203,8 +210,17 @@ export default function AppShell() {
         if (!dialogOpen.current) toast({ text: DONE_TEXT[tx.kind], href: explorerTxUrl(tx.txHash, targetNetwork) })
       },
     }).catch((e) => {
+      setTimedOut((all) => new Set(all).add(tx.txHash))
       setPending((p) => (p?.txHash === tx.txHash ? null : p))
-      toast({ tone: 'info', text: e instanceof Error ? e.message : String(e), href: explorerTxUrl(tx.txHash, targetNetwork) })
+      if (!dialogOpen.current) {
+        toast({
+          tone: 'info',
+          text: tx.uncertain
+            ? `${PENDING_TEXT[tx.kind]} was not seen on chain, but it may still arrive.`
+            : e instanceof Error ? e.message : String(e),
+          href: explorerTxUrl(tx.txHash, targetNetwork),
+        })
+      }
     })
   }, [refresh, toast, targetNetwork])
 
@@ -271,7 +287,13 @@ export default function AppShell() {
 
   const closeDialog = () => {
     if (dialog && pending && !dialog.forced) {
-      toast({ tone: 'info', text: `${PENDING_TEXT[pending.kind]} submitted. Waiting for the network.`, href: explorerTxUrl(pending.txHash, targetNetwork) })
+      toast({
+        tone: 'info',
+        text: pending.uncertain
+          ? `${PENDING_TEXT[pending.kind]} may have been sent. Checking the network.`
+          : `${PENDING_TEXT[pending.kind]} submitted. Waiting for the network.`,
+        href: explorerTxUrl(pending.txHash, targetNetwork),
+      })
     }
     setDialog(null)
   }
@@ -366,9 +388,13 @@ export default function AppShell() {
 
         <main className="page">
           {pending && !dialog && (
-            <Notice tone="info" title={`${PENDING_TEXT[pending.kind]} submitted`}
+            <Notice tone={pending.uncertain ? 'warn' : 'info'}
+              title={pending.uncertain ? `${PENDING_TEXT[pending.kind]} may have been sent` : `${PENDING_TEXT[pending.kind]} submitted`}
               action={<span className="pendingside"><Spinner size={14} /><ExtLink href={explorerTxUrl(pending.txHash, targetNetwork)}>View transaction</ExtLink></span>}>
-              {pending.lovelace !== undefined ? `${formatAda(pending.lovelace)} ADA. ` : ''}Waiting for the network to confirm. The figures update when it does.
+              {pending.lovelace !== undefined ? `${formatAda(pending.lovelace)} ADA. ` : ''}
+              {pending.uncertain
+                ? 'Checking the network for this transaction. The figures update if it confirms.'
+                : 'Waiting for the network to confirm. The figures update when it does.'}
             </Notice>
           )}
           <AppScreen
@@ -428,6 +454,7 @@ export default function AppShell() {
           liveAccount={ready?.account ?? null}
           forced={dialog.forced}
           confirmed={confirmed}
+          timedOut={timedOut}
           onSubmitted={track}
           onRefreshAccount={session ? () => refresh(session, true, true) : undefined}
           onClose={closeDialog}

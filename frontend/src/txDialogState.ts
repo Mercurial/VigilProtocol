@@ -3,12 +3,16 @@
 import type { Account, BuiltTx, PendingTx, TxKind, WalletSession } from './api/types'
 
 export type TxStep = 'review' | 'signing' | 'pending' | 'confirmed'
-export type TxDialogNotice = 'none' | 'rejected' | 'expired' | 'epochChanged' | 'uncertain'
+export type TxDialogNotice = 'none' | 'rejected' | 'expired' | 'epochChanged' | 'uncertain' | 'uncertainNotFound'
 
 export interface TxDialogState {
   signing: boolean
   refreshing: boolean
   tx: PendingTx | null
+  /** Uncertain (Outcome 3) tx currently being checked on chain; Confirm stays disabled and no rebuild runs. */
+  checkingTx: PendingTx | null
+  /** Tx whose confirmation wait elapsed without being seen; checked once more on rebuild before calling buildTx. */
+  uncertainTx: PendingTx | null
   notice: TxDialogNotice
   error: string | null
   buildRev: number
@@ -25,7 +29,9 @@ export type TxDialogAction =
   | { type: 'submit_expired'; willRefresh: boolean }
   | { type: 'submit_epoch_changed'; willRefresh: boolean }
   | { type: 'refresh_done' }
-  | { type: 'submit_uncertain'; error: string }
+  | { type: 'submit_uncertain'; tx: PendingTx | null; error: string }
+  | { type: 'wait_timed_out'; tx: PendingTx }
+  | { type: 'uncertain_confirmed'; tx: PendingTx }
   | { type: 'submit_error'; error: string }
   | { type: 'retry_build' }
 
@@ -38,6 +44,8 @@ export function initTxDialogState(
     signing: forced === 'signing',
     refreshing: false,
     tx: forced === 'pending' || forced === 'confirmed' ? { kind, txHash: demoHash } : null,
+    checkingTx: null,
+    uncertainTx: null,
     notice: forced === 'rejected' ? 'rejected' : 'none',
     error: null,
     buildRev: 0,
@@ -55,9 +63,9 @@ export function txDialogReducer(state: TxDialogState, action: TxDialogAction): T
     case 'build_err':
       return { ...state, build: { key: action.key, error: action.error } }
     case 'submit_start':
-      return { ...state, signing: true, notice: 'none', error: null }
+      return { ...state, signing: true, checkingTx: null, uncertainTx: null, notice: 'none', error: null }
     case 'submit_ok':
-      return { ...state, signing: false, tx: action.tx, notice: 'none', error: null }
+      return { ...state, signing: false, tx: action.tx, checkingTx: null, uncertainTx: null, notice: 'none', error: null }
     case 'submit_rejected':
       return {
         ...state,
@@ -93,10 +101,35 @@ export function txDialogReducer(state: TxDialogState, action: TxDialogAction): T
       return {
         ...state,
         signing: false,
+        tx: null,
+        checkingTx: action.tx,
+        uncertainTx: null,
         notice: 'uncertain',
         error: action.error,
         build: null,
+        buildRev: action.tx ? state.buildRev : state.buildRev + 1,
+      }
+    case 'wait_timed_out':
+      return {
+        ...state,
+        signing: false,
+        tx: null,
+        checkingTx: null,
+        uncertainTx: action.tx,
+        notice: 'uncertainNotFound',
+        error: null,
+        build: null,
         buildRev: state.buildRev + 1,
+      }
+    case 'uncertain_confirmed':
+      return {
+        ...state,
+        signing: false,
+        tx: action.tx,
+        checkingTx: null,
+        uncertainTx: null,
+        notice: 'none',
+        error: null,
       }
     case 'submit_error':
       return {
@@ -128,7 +161,7 @@ export function selectDialogBuild(
   reqKey: string,
   readyToBuild: boolean,
 ): { built: BuiltTx | null; buildError: string | null } {
-  if (!readyToBuild || state.refreshing || state.build?.key !== reqKey) {
+  if (!readyToBuild || state.refreshing || state.checkingTx !== null || state.build?.key !== reqKey) {
     return { built: null, buildError: null }
   }
   return {
@@ -151,6 +184,7 @@ export function isDialogConfirmReady(params: {
   return (
     !params.state.signing &&
     !params.state.refreshing &&
+    params.state.checkingTx === null &&
     params.state.tx === null &&
     built !== null &&
     !buildError &&
@@ -160,17 +194,29 @@ export function isDialogConfirmReady(params: {
   )
 }
 
-/** Wait for tx confirmation, refresh session/account first, then mark confirmed (even if refresh fails). */
+export const CONFIRM_REFRESH_TIMEOUT_MS = 15_000
+
+/** Wait for tx confirmation, refresh session/account first (bounded so an unresponsive wallet cannot hang Confirmed), then mark confirmed. */
 export async function finalizeConfirmedTx(deps: {
   confirm: () => Promise<void>
   refreshAfterConfirm: () => Promise<void>
   markDone: () => void
+  refreshTimeoutMs?: number
 }): Promise<void> {
   await deps.confirm()
+  const timeoutMs = deps.refreshTimeoutMs ?? CONFIRM_REFRESH_TIMEOUT_MS
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    await deps.refreshAfterConfirm()
+    await Promise.race([
+      deps.refreshAfterConfirm(),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs)
+      }),
+    ])
   } catch {
-    // A lagging provider read after confirmation must never leave the tx stuck in pending.
+    // A lagging provider read or unresponsive wallet after confirmation must never leave the tx stuck in pending.
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
   }
   deps.markDone()
 }

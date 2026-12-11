@@ -143,7 +143,7 @@ const PROVIDER_TROUBLE_PATTERNS: readonly RegExp[] = [
   /no utxos? (?:are given|found|available|to spend)/i,
   /gave no utxo/i,
   /\b(?:http\s*)?(?:502|503|504)\b/i,
-  /bad gateway|service unavailable|gateway timeout/i,
+  /bad gateway|service unavailable|gateway time-?out/i,
   /\bpgrst\d+/i,
 ]
 
@@ -152,52 +152,56 @@ const UNREACHABLE_PATTERNS: readonly RegExp[] = [
   /fetch failed/i,
   /network error/i,
   /xmlhttprequest is not defined/i,
-  /timed out|timeout|signal is aborted|aborted/i,
+  /timed out|time-?out|signal is aborted|aborted/i,
   /econnrefused|enotfound|econnreset|etimedout/i,
 ]
 
 const TIMEOUT_PATTERNS: readonly RegExp[] = [
-  /timed out|timeout|signal is aborted|aborted|etimedout/i,
+  /timed out|time-?out|signal is aborted|aborted|etimedout|\b(?:http\s*)?504\b/i,
 ]
 
-const BROKEN_BACKEND_PATTERNS: readonly RegExp[] = [
+// Transient / broken backend failures that must never be mistaken for a ledger rejection.
+const TRANSIENT_BACKEND_PATTERNS: readonly RegExp[] = [
   /network\.socket\.connect/i,
   /txsubmitfail[\s\S]*does not exist/i,
+  /mempool(?: is)? full/i,
+  /\b(?:http\s*)?(?:429|500|502|503|504)\b/i,
+  /bad gateway|service unavailable|gateway time-?out|too many requests/i,
+  /failed to fetch|fetch failed|err_network|econnrefused|enotfound|econnreset|etimedout/i,
+  /timed out|time-?out|signal is aborted|aborted/i,
 ]
 
-// Recognisable Cardano ledger / script / UTxO rejections (never worth retrying on a second submit path).
-const LEDGER_REJECTION_PATTERNS: readonly RegExp[] = [
-  /BadInputsUTxO/i,
+// Inputs-spent / already-included failures: a rejection on the first submit path,
+// but evidence of a possible prior send when returned by the second path after a failed first path.
+const INPUTS_SPENT_PATTERNS: readonly RegExp[] = [
+  /\bBadInputsUTxO\b/,
   /all inputs are spent/i,
   /already been included/i,
-  /ValueNotConservedUTxO/i,
-  /OutsideValidityIntervalUTxO/i,
-  /ExpiredUTxO/i,
-  /FeeTooSmallUTxO/i,
-  /OutputTooSmallUTxO/i,
-  /OutputBootAddrAttrsTooBig/i,
-  /InsufficientCollateral/i,
-  /CollateralContainsNonADA/i,
-  /NoCollateralInputs/i,
-  /PlutusFailure/i,
-  /ValidationTagMismatch/i,
-  /CollectErrors/i,
-  /ScriptWitnessNotValidatingUTXOW/i,
-  /MissingVKeyWitnessesUTXOW/i,
-  /InvalidWitnessesUTXOW/i,
-  /MissingRequiredSigners/i,
-  /ExtraRedeemers/i,
-  /PPViewHashesDontMatch/i,
-  /StakeKeyNotRegisteredDELEG/i,
-  /StakeKeyAlreadyRegisteredDELEG/i,
-  /StakePoolNotRegisteredDELEG/i,
-  /DelegateeNotRegisteredDELEG/i,
-  /ConwayCertsFailure/i,
-  /ConwayUtxowFailure/i,
-  /ConwayUtxoFailure/i,
-  /ConwayGovCertFailure/i,
-  /ApplyTxError/i,
-  /ShelleyTxValidationError/i,
+]
+
+// Recognisable Cardano Conway-era ledger predicate failure families (case-sensitive constructor names;
+// deliberately never matches generic English words like "error", "failed", or "refused").
+const LEDGER_REJECTION_PATTERNS: readonly RegExp[] = [
+  // Top-level and era rule failure wrappers
+  /\bApplyTxError\b/,
+  /\bShelleyTxValidationError\b/,
+  /\b(?:Conway|Babbage|Alonzo|Shelley)(?:Utxow|Utxo|Utxos|Certs|Cert|Deleg|Delpl|Delegs|Pool|GovCert|Gov|Ledger|Mempool|TxCert)(?:Pred)?Failure\b/,
+  // Suffixed predicate failure families across UTXO, UTXOW, DELEG, POOL and CERTS
+  /\b[A-Z][A-Za-z]+UTxO\b/,
+  /\b[A-Z][A-Za-z]+UTXOW\b/,
+  /\b[A-Z][A-Za-z]+(?:DELEG|POOL|CERTS)\b/,
+  // Non-suffixed Conway GOV / GOVCERT / CERTS constructors
+  /\bConway(?:IncompleteWithdrawals|DRep[A-Za-z]+|Committee[A-Za-z]+|Treasury[A-Za-z]+|TxCert[A-Za-z]+)\b/,
+  /\b(?:GovActionsDoNotExist|MalformedProposal|ProposalProcedureNetworkIdMismatch|TreasuryWithdrawalsNetworkIdMismatch|ProposalDepositIncorrect|DisallowedVoters|VotersDoNotExist|VotingOnExpiredGovAction|InvalidPrevGovActionId|ConflictingCommitteeUpdate|ExpirationEpochTooSmall|ZeroTreasuryWithdrawals|ProposalCantFollow|DisallowedProposalDuringBootstrap|DisallowedVotesDuringBootstrap|ProposalReturnAccountDoesNotExist|TreasuryWithdrawalReturnAccountsDoNotExist)\b/,
+  // Non-suffixed UTXO / UTXOS / UTXOW / collateral / network / metadata / CBOR constructors
+  /\bWrongNetwork(?:Withdrawal|InTxBody)?\b/,
+  /\b(?:InsufficientCollateral|CollateralContainsNonADA|NoCollateralInputs|TooManyCollateralInputs|IncorrectTotalCollateralField)\b/,
+  /\b(?:PlutusFailure|ValidationTagMismatch|CollectErrors|ExtraRedeemers|MissingRedeemers|PPViewHashesDontMatch|ScriptIntegrityHashMismatch)\b/,
+  /\b(?:MissingRequiredSigners|MissingRequiredDatums|NotAllowedSupplementalDatums|UnspendableUTxONoDatumHash|MalformedScriptWitnesses|MalformedReferenceScripts|OutputBootAddrAttrsTooBig|OutsideForecast|BabbageNonDisjointRefInputs)\b/,
+  /\b(?:MissingTxBodyMetadataHash|MissingTxMetadata|ConflictingMetadataHash|InvalidMetadata|DeserialiseFailure|WithdrawalsNotInRewards)\b/,
+  // Node mempool inputs-spent phrasing (first path only; overridden on second path by isInputsSpentError)
+  /all inputs are spent/i,
+  /already been included/i,
 ]
 
 function browserOrigin(): string | undefined {
@@ -355,10 +359,15 @@ export function isTimeoutError(err: unknown): boolean {
   return collectErrorTexts(err).some((t) => TIMEOUT_PATTERNS.some((re) => re.test(t)))
 }
 
-/** True when a submit error is recognisably a Cardano ledger rejection (not a broken/unreachable backend). */
+/** True when an error indicates inputs are already spent or the tx was already included. */
+export function isInputsSpentError(err: unknown): boolean {
+  return collectErrorTexts(err).some((t) => INPUTS_SPENT_PATTERNS.some((re) => re.test(t)))
+}
+
+/** True when a submit error is recognisably a Cardano ledger rejection (not a transient/broken backend). */
 export function isRecognisedLedgerRejection(err: unknown): boolean {
   const texts = collectErrorTexts(err)
-  if (texts.some((t) => BROKEN_BACKEND_PATTERNS.some((re) => re.test(t)))) return false
+  if (texts.some((t) => TRANSIENT_BACKEND_PATTERNS.some((re) => re.test(t)))) return false
   if (texts.some((t) => EPOCH_REWARD_PATTERNS.some((re) => re.test(t)))) return true
   return texts.some((t) => LEDGER_REJECTION_PATTERNS.some((re) => re.test(t)))
 }

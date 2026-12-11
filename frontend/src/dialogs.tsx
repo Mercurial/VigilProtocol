@@ -283,12 +283,15 @@ function TxState({ icon, title, children }: { icon: ReactNode; title: string; ch
   )
 }
 
+const EMPTY_HASH_SET: ReadonlySet<string> = new Set()
+
 export function TxDialog({
   kind,
   ctx,
   liveAccount,
   forced,
   confirmed,
+  timedOut = EMPTY_HASH_SET,
   onSubmitted,
   onRefreshAccount,
   onClose,
@@ -302,6 +305,8 @@ export function TxDialog({
   forced?: TxStep | 'rejected'
   /** hashes of transactions the network has confirmed */
   confirmed: ReadonlySet<string>
+  /** hashes of transactions whose confirmation wait ran out without being seen */
+  timedOut?: ReadonlySet<string>
   onSubmitted: (tx: PendingTx) => void
   onRefreshAccount?: () => Promise<void> | void
   onClose: () => void
@@ -309,9 +314,9 @@ export function TxDialog({
 }) {
   const { session } = ctx
   const [lockedAccount, setLockedAccount] = useState<Account | null>(null)
-  const account = lockedAccount ?? liveAccount ?? ctx.account
-  const closed = account?.status === 'closed'
   const [state, dispatch] = useReducer(txDialogReducer, undefined, () => initTxDialogState(kind, forced, DEMO_HASH))
+  const account = (state.signing || state.tx || state.checkingTx ? lockedAccount : null) ?? liveAccount ?? ctx.account
+  const closed = account?.status === 'closed'
   const [text, setText] = useState(() => {
     if (kind === 'reclaim' && account && (closed || forced)) return adaInputValue(account.lovelace)
     if (kind === 'deposit' && forced) return session.lovelace >= 600_000_000n ? '500' : '25'
@@ -341,36 +346,57 @@ export function TxDialog({
     : ''
   const reqKey = dialogReqKey({ kind, amount, groupId, startPoolId, accountRev, buildRev: state.buildRev })
   const submitted = state.tx !== null
+  const checking = state.checkingTx !== null
   const forcedSigning = forced === 'signing'
+  const waitingTx = state.checkingTx ?? state.tx
+  const uncertainTx = state.uncertainTx
+
+  // When an in-flight confirmation wait elapses without seeing the tx, move back to review with the
+  // "not seen" notice and allow one final lookup + rebuild.
+  useEffect(() => {
+    if (waitingTx && !confirmed.has(waitingTx.txHash) && timedOut.has(waitingTx.txHash)) {
+      dispatch({ type: 'wait_timed_out', tx: waitingTx })
+    }
+  }, [waitingTx, confirmed, timedOut])
 
   // Build the transaction once for review; the exact built tx is what gets signed.
   // Dependencies are primitives only (`account` identity and `signing` are excluded) so a refresh
   // with unchanged values never triggers a needless rebuild, while any decline/error bumps `buildRev`.
+  // While checking an unknown-outcome tx, no rebuild runs and Confirm stays disabled.
   useEffect(() => {
-    if (submitted || forcedSigning || state.refreshing) return
+    if (submitted || checking || forcedSigning || state.refreshing) return
     if (needsAmount && amount === null) return
     let live = true
     dispatch({ type: 'build_started', key: reqKey })
     const timer = setTimeout(() => {
-      const opts =
-        kind === 'open'
-          ? { groupId, poolId: startPoolId }
-          : kind === 'reclaim' && accountLovelace !== null && amount !== null
-            ? { lovelace: amount === accountLovelace ? ('all' as const) : amount }
-            : amount !== null
-              ? { lovelace: amount }
-              : undefined
-      void api.buildTx(kind, opts).then(
-        (built) => {
+      void (async () => {
+        if (uncertainTx && api.isTxConfirmed) {
+          const landed = await api.isTxConfirmed(uncertainTx.txHash).catch(() => false)
+          if (!live) return
+          if (landed) {
+            dispatch({ type: 'uncertain_confirmed', tx: uncertainTx })
+            onSubmitted(uncertainTx)
+            return
+          }
+        }
+        const opts =
+          kind === 'open'
+            ? { groupId, poolId: startPoolId }
+            : kind === 'reclaim' && accountLovelace !== null && amount !== null
+              ? { lovelace: amount === accountLovelace ? ('all' as const) : amount }
+              : amount !== null
+                ? { lovelace: amount }
+                : undefined
+        try {
+          const built = await api.buildTx(kind, opts)
           if (live) dispatch({ type: 'build_ok', key: reqKey, built })
-        },
-        (e) => {
+        } catch (e) {
           if (live) dispatch({ type: 'build_err', key: reqKey, error: e instanceof Error ? e.message : String(e) })
-        },
-      )
+        }
+      })()
     }, needsAmount ? 350 : 0)
     return () => { live = false; clearTimeout(timer) }
-  }, [kind, needsAmount, amount, accountLovelace, groupId, startPoolId, reqKey, submitted, forcedSigning, state.refreshing])
+  }, [kind, needsAmount, amount, accountLovelace, groupId, startPoolId, reqKey, submitted, checking, forcedSigning, state.refreshing, uncertainTx, onSubmitted])
 
   const readyToBuild = !needsAmount || amount !== null
   const { built, buildError } = selectDialogBuild(state, reqKey, readyToBuild)
@@ -389,12 +415,16 @@ export function TxDialog({
   const nothingArrives = kind === 'withdraw' && quote.totalLovelace === 0n
   const ready = isDialogConfirmReady({ state, reqKey, kind, needsAmount, amount, rewards, nothingArrives })
 
-  const step: TxStep = state.tx
-    ? (forced === 'confirmed' || confirmed.has(state.tx.txHash) ? 'confirmed' : 'pending')
-    : state.signing
-      ? 'signing'
-      : 'review'
-  const seen = state.tx?.lovelace ?? (kind === 'deposit' ? amount : quote.totalLovelace) ?? 0n
+  const activeTx = state.tx ?? state.checkingTx
+  const step: TxStep =
+    activeTx && (forced === 'confirmed' || confirmed.has(activeTx.txHash))
+      ? 'confirmed'
+      : state.tx
+        ? 'pending'
+        : state.signing
+          ? 'signing'
+          : 'review'
+  const seen = activeTx?.lovelace ?? (kind === 'deposit' ? amount : quote.totalLovelace) ?? 0n
 
   const submit = async () => {
     setLockedAccount(account)
@@ -413,6 +443,23 @@ export function TxDialog({
       dispatch({ type: 'submit_ok', tx: sent })
       onSubmitted(sent)
     } catch (e) {
+      if (isSubmitUncertain(e)) {
+        const txHash = e.txHash
+        if (txHash) {
+          const sent: PendingTx = {
+            kind,
+            txHash,
+            lovelace: kind === 'open' ? undefined : kind === 'deposit' ? amount! : quote.totalLovelace ?? undefined,
+            uncertain: true,
+          }
+          dispatch({ type: 'submit_uncertain', tx: sent, error: e.message })
+          onSubmitted(sent)
+          return
+        }
+        setLockedAccount(null)
+        dispatch({ type: 'submit_uncertain', tx: null, error: e.message })
+        return
+      }
       setLockedAccount(null)
       if (isTxRejected(e)) {
         dispatch({ type: 'submit_rejected' })
@@ -429,8 +476,6 @@ export function TxDialog({
             dispatch({ type: 'refresh_done' })
           }
         }
-      } else if (isSubmitUncertain(e)) {
-        dispatch({ type: 'submit_uncertain', error: e instanceof Error ? e.message : String(e) })
       } else {
         dispatch({ type: 'submit_error', error: e instanceof Error ? e.message : String(e) })
       }
@@ -632,10 +677,30 @@ export function TxDialog({
               {buildError}
             </Notice>
           )}
-          {state.notice === 'uncertain' && state.error && (
-            <Notice tone="warn" title="The transaction may have been sent">{state.error}</Notice>
+          {state.notice === 'uncertain' && (
+            <Notice tone="warn" title="The transaction may have been sent"
+              action={state.checkingTx ? <Spinner size={14} /> : undefined}>
+              {state.checkingTx ? (
+                <>
+                  Checking the network for this transaction. Do not sign another one while we look.{' '}
+                  <ExtLink href={explorerTxUrl(state.checkingTx.txHash, session.network)}>
+                    <span className="mono">{shortHash(state.checkingTx.txHash)}</span>
+                  </ExtLink>
+                </>
+              ) : (
+                state.error
+              )}
+            </Notice>
           )}
-          {state.notice !== 'uncertain' && state.error && (
+          {state.notice === 'uncertainNotFound' && state.uncertainTx && (
+            <Notice tone="warn" title="Transaction not seen on chain">
+              This transaction was not seen on chain, but it may still arrive. Check the explorer before signing again.{' '}
+              <ExtLink href={explorerTxUrl(state.uncertainTx.txHash, session.network)}>
+                <span className="mono">{shortHash(state.uncertainTx.txHash)}</span>
+              </ExtLink>
+            </Notice>
+          )}
+          {state.notice !== 'uncertain' && state.notice !== 'uncertainNotFound' && state.error && (
             <Notice tone="bad" title="The transaction could not be sent">{state.error} Your ADA is not affected.</Notice>
           )}
           {review}
@@ -653,10 +718,10 @@ export function TxDialog({
           <p className="txhash">Transaction <ExtLink href={explorerTxUrl(state.tx.txHash, session.network)}><span className="mono">{shortHash(state.tx.txHash)}</span></ExtLink></p>
         </TxState>
       )}
-      {step === 'confirmed' && state.tx && (
+      {step === 'confirmed' && activeTx && (
         <TxState icon={<span className="okmark"><IconCheck size={22} /></span>} title={doneTitle[kind]}>
           {done}
-          <p className="txhash">Transaction <ExtLink href={explorerTxUrl(state.tx.txHash, session.network)}><span className="mono">{truncateMiddle(state.tx.txHash, 8, 8)}</span></ExtLink></p>
+          <p className="txhash">Transaction <ExtLink href={explorerTxUrl(activeTx.txHash, session.network)}><span className="mono">{truncateMiddle(activeTx.txHash, 8, 8)}</span></ExtLink></p>
         </TxState>
       )}
     </Dialog>
