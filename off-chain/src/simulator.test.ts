@@ -192,6 +192,36 @@ describe("PoolSimulator", () => {
     expect(stopped.recent[0]?.blocks).toBe(0);
     expect(stopped.recent[1]?.blocks).toBe(0);
   });
+
+  it("replaces a rolled-back block when a height's block hash changes and retracts blocks above a shorter tip", () => {
+    const pools = makeDevnetPools();
+    const sim = new PoolSimulator(pools);
+    const north = sim.findPool("NORTH")!;
+    const tide = sim.findPool("TIDE")!;
+
+    sim.recordRealBlock(north.hash, 8, 50, "hash-50-a");
+    sim.recordRealBlock(north.hash, 8, 51, "hash-51-a");
+    sim.recordRealBlock(tide.hash, 8, 52, "hash-52-a");
+    // Re-recording the exact same height + hash must not double-count.
+    sim.recordRealBlock(north.hash, 8, 51, "hash-51-a");
+
+    expect(sim.metricsFor(north, 9, 5).recent.find((e) => e.epoch === 8)?.blocks).toBe(2);
+    expect(sim.metricsFor(tide, 9, 5).recent.find((e) => e.epoch === 8)?.blocks).toBe(1);
+
+    // Rollback replaces height 51 (different hash) from NORTH to TIDE.
+    sim.recordRealBlock(tide.hash, 8, 51, "hash-51-b");
+    expect(sim.metricsFor(north, 9, 5).recent.find((e) => e.epoch === 8)?.blocks).toBe(1);
+    expect(sim.metricsFor(tide, 9, 5).recent.find((e) => e.epoch === 8)?.blocks).toBe(2);
+
+    // Rollback replaces height 50 from NORTH to a non-producing pool (genesis).
+    sim.recordRealBlock("ff".repeat(28), 8, 50, "hash-50-b");
+    expect(sim.metricsFor(north, 9, 5).recent.find((e) => e.epoch === 8)?.blocks).toBe(0);
+    expect(sim.metricsFor(tide, 9, 5).recent.find((e) => e.epoch === 8)?.blocks).toBe(2);
+
+    // Chain retraction above height 51 drops height 52 (TIDE).
+    sim.retractBlocksAbove(51);
+    expect(sim.metricsFor(tide, 9, 5).recent.find((e) => e.epoch === 8)?.blocks).toBe(1);
+  });
 });
 
 describe("simulatorPoolSource and createPoolSource", () => {

@@ -65,6 +65,9 @@ async function readAddressLovelace(provider: VigilProvider, address: string): Pr
   }, 0n)
 }
 
+// Must outlast devnet-service's 30s faucet timeout plus its one retry on 5xx.
+const TOPUP_REQUEST_TIMEOUT_MS = 65_000
+
 async function requestTopUp(
   address: string,
   ada: number,
@@ -81,12 +84,13 @@ async function requestTopUp(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ address, ada: amount }),
+      signal: AbortSignal.timeout(TOPUP_REQUEST_TIMEOUT_MS),
     })
   } catch {
     throw new Error(DEVNET_UNREACHABLE_MESSAGE)
   }
   if (res.ok) return
-  if (res.status === 502 || res.status === 503 || res.status === 504) {
+  if (res.status === 500 || res.status === 502 || res.status === 503 || res.status === 504) {
     throw new Error(DEVNET_UNREACHABLE_MESSAGE)
   }
   const text = await res.text().catch(() => '')

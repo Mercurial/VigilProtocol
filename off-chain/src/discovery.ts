@@ -226,6 +226,8 @@ export type DiscoverAccountsInput = {
   compiledCode?: string;
   /** Pre-fetched label `84445` entries to avoid querying the indexer twice in one pass. */
   entries?: readonly RawMetadataEntry[];
+  /** Called when an account status read fails (not called for closed or unregistered accounts). */
+  onStatusError?: (rewardAddress: string, err: unknown) => void;
   timeoutMs?: number;
   fetch?: typeof fetch;
 };
@@ -304,7 +306,8 @@ export async function discoverAccounts(
       if (status.active) {
         discovered.push(params);
       }
-    } catch {
+    } catch (err) {
+      input.onStatusError?.(derived.rewardAddress, err);
       continue;
     }
   }

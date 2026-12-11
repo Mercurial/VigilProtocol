@@ -42,9 +42,14 @@ export type DevnetServiceOptions = {
   intervalSec?: number;
   /** Minimum stake for operator admission (default 100 ADA). */
   minStakeLovelace?: bigint;
+  /** Time after which an unfinished pass is treated as stuck and replaced (default 75s). */
+  operatorPassStaleMs?: number;
+  /** Timeout for one Yaci faucet top-up request (default 30s). */
+  topupTimeoutMs?: number;
 };
 
 type LatestBlockRaw = {
+  hash?: string;
   epoch?: number;
   epoch_slot?: number;
   height?: number;
@@ -56,6 +61,14 @@ type LatestBlockRaw = {
 const MAX_BODY_BYTES = 16_384;
 const MAX_TOPUP_ADA = 50_000;
 const TIP_LAG_WARN_BLOCKS = 3;
+// Longer than the 45s confirmation wait so a normal rebalance is never treated as stale.
+const OPERATOR_PASS_STALE_MS = 75_000;
+const DEFAULT_TOPUP_TIMEOUT_MS = 30_000;
+const TOPUP_RETRY_DELAY_MS = 1_500;
+// Matches the devnet's Shelley genesis `securityParam` (`k = 5`, produced by
+// `--epoch-length 60 --block-time 2`); re-scanning the last k heights on each
+// pass catches rollbacks and updates counts when a height's block hash changes.
+export const DEVNET_ROLLBACK_WINDOW_BLOCKS = 5;
 const execFileAsync = promisify(execFile);
 
 type ProducersTopologyMeta = {
@@ -141,14 +154,16 @@ export type BlockSyncState = {
 
 /**
  * Single-flight block scanner for Yaci Store. Concurrent calls share the active
- * scan promise, and each height is passed to `recordRealBlock` so re-scans
- * cannot double-count any block.
+ * scan promise, each pass re-reads the last `rollbackWindow` heights (default `k = 5`)
+ * plus any new heights at most once per pass, and `recordRealBlock` replaces an entry
+ * whenever a height's block hash changes after a rollback.
  */
 export function createBlockSyncer(options: {
   indexerBase: string;
   simulator: PoolSimulator;
   isStopped?: () => boolean;
   fetchImpl?: typeof fetch;
+  rollbackWindow?: number;
 }): {
   sync: () => Promise<void>;
   state: () => BlockSyncState;
@@ -156,6 +171,7 @@ export function createBlockSyncer(options: {
   const base = options.indexerBase.replace(/\/+$/, "");
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   const isStopped = options.isStopped ?? (() => false);
+  const rollbackWindow = Math.max(0, Math.floor(options.rollbackWindow ?? DEVNET_ROLLBACK_WINDOW_BLOCKS));
 
   let currentEpoch = 0;
   let epochSlot = 0;
@@ -176,10 +192,22 @@ export function createBlockSyncer(options: {
         slotTimeMs = latest.time * 1000;
       }
       const height = typeof latest.height === "number" ? latest.height : 0;
-      if (height <= lastScannedHeight) return;
+      if (height <= 0) return;
+
+      if (height < lastScannedHeight) {
+        options.simulator.retractBlocksAbove(height);
+        lastScannedHeight = height;
+      }
 
       // On first sync, scan from block 1 so real producer blocks are counted from genesis.
-      const from = lastScannedHeight === 0 ? 1 : lastScannedHeight + 1;
+      // On subsequent passes, re-read the last `rollbackWindow` heights up to `height`
+      // plus any new heights — each height is fetched at most once per pass.
+      const from =
+        lastScannedHeight === 0
+          ? 1
+          : rollbackWindow > 0
+            ? Math.max(1, lastScannedHeight - rollbackWindow + 1)
+            : lastScannedHeight + 1;
       for (let h = from; h <= height && !isStopped(); h++) {
         const res = await fetchImpl(`${base}/blocks/${h}`, {
           signal: AbortSignal.timeout(3_000),
@@ -187,9 +215,9 @@ export function createBlockSyncer(options: {
         if (!res.ok) break;
         const b = (await res.json()) as LatestBlockRaw;
         if (typeof b.slot_leader === "string" && typeof b.epoch === "number") {
-          options.simulator.recordRealBlock(b.slot_leader, b.epoch, h);
+          options.simulator.recordRealBlock(b.slot_leader, b.epoch, h, b.hash);
         }
-        lastScannedHeight = h;
+        if (h > lastScannedHeight) lastScannedHeight = h;
       }
     } catch {
       // Transient indexer hiccup; retry on next tick.
@@ -209,6 +237,7 @@ export async function startDevnetService(options: DevnetServiceOptions): Promise
   server: Server;
   url: string;
   simulator: PoolSimulator;
+  runOperatorPass: () => Promise<void>;
   stop: () => Promise<void>;
 }> {
   if (options.env.provider.kind !== "yaci") {
@@ -251,6 +280,8 @@ export async function startDevnetService(options: DevnetServiceOptions): Promise
   const metadataSource = createMetadataLabelSource(options.env.provider);
   const minStakeLovelace = options.minStakeLovelace ?? DEFAULT_MIN_STAKE_LOVELACE;
   const intervalMs = Math.max(5, options.intervalSec ?? 15) * 1_000;
+  const operatorPassStaleMs = options.operatorPassStaleMs ?? OPERATOR_PASS_STALE_MS;
+  const topupTimeoutMs = options.topupTimeoutMs ?? DEFAULT_TOPUP_TIMEOUT_MS;
 
   let stopped = false;
   let topupQueue: Promise<void> = Promise.resolve();
@@ -277,10 +308,17 @@ export async function startDevnetService(options: DevnetServiceOptions): Promise
     },
   };
 
-  let passRunning = false;
+  let passStartedAt = 0; // 0: no pass is running
   async function runOneOperatorPass(): Promise<void> {
-    if (stopped || passRunning) return;
-    passRunning = true;
+    if (stopped) return;
+    if (passStartedAt !== 0) {
+      const ageMs = Date.now() - passStartedAt;
+      if (ageMs < operatorPassStaleMs) return; // the previous pass is still at work
+      console.warn(
+        `[operator] a pass has not come back after ${Math.round(ageMs / 1000)}s; starting a new one`,
+      );
+    }
+    const startedAt = (passStartedAt = Date.now());
     try {
       await syncBlocks();
       const { currentEpoch } = blockSyncer.state();
@@ -291,6 +329,10 @@ export async function startDevnetService(options: DevnetServiceOptions): Promise
         settingsRef,
         networkId: 0,
         entries,
+        onStatusError: (rewardAddress, err) => {
+          const msg = formatProviderError(err, options.env.provider).message;
+          console.warn(`[operator] could not read ${rewardAddress.slice(0, 18)}…: ${msg}`);
+        },
       });
       if (accounts.length === 0) return;
 
@@ -347,7 +389,7 @@ export async function startDevnetService(options: DevnetServiceOptions): Promise
       const msg = formatProviderError(err, options.env.provider).message;
       console.error(`[operator] pass failed: ${msg}`);
     } finally {
-      passRunning = false;
+      if (passStartedAt === startedAt) passStartedAt = 0;
     }
   }
 
@@ -474,18 +516,32 @@ export async function startDevnetService(options: DevnetServiceOptions): Promise
           return;
         }
         // Serialize faucet calls because Yaci's devnet faucet spends a single UTxO chain.
-        const runTopup = async () => {
-          const topupRes = await fetch(`${adminBase}/local-cluster/api/addresses/topup`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ address, adaAmount: Math.round(ada) }),
-            signal: AbortSignal.timeout(20_000),
-          });
-          if (!topupRes.ok) {
-            const text = await topupRes.text().catch(() => "");
-            return { ok: false as const, status: topupRes.status, text };
+        const runTopup = async (): Promise<
+          { ok: true } | { ok: false; status: number; text: string }
+        > => {
+          for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+              const topupRes = await fetch(`${adminBase}/local-cluster/api/addresses/topup`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ address, adaAmount: Math.round(ada) }),
+                signal: AbortSignal.timeout(topupTimeoutMs),
+              });
+              if (topupRes.ok) return { ok: true };
+              const text = await topupRes.text().catch(() => "");
+              // Retry once on a 5xx; if the faucet already sent the first top-up, a second test-ADA top-up is harmless.
+              if (topupRes.status >= 500 && attempt === 0 && !stopped) {
+                await new Promise((r) => setTimeout(r, TOPUP_RETRY_DELAY_MS));
+                continue;
+              }
+              return { ok: false, status: topupRes.status, text };
+            } catch (err) {
+              const isTimeout = err instanceof Error && err.name === "TimeoutError";
+              const text = err instanceof Error ? err.message : String(err);
+              return { ok: false, status: isTimeout ? 504 : 502, text };
+            }
           }
-          return { ok: true as const };
+          return { ok: false, status: 502, text: "faucet unavailable" };
         };
         const prev = topupQueue;
         let release!: () => void;
@@ -500,7 +556,14 @@ export async function startDevnetService(options: DevnetServiceOptions): Promise
           release();
         }
         if (!result.ok) {
-          sendJson(res, 502, { error: `Devnet faucet failed (${result.status}): ${result.text}` });
+          const httpStatus = result.status === 504 ? 504 : 502;
+          const detail = (result.text || "faucet unavailable").replace(/\s+/g, " ").trim().slice(0, 200);
+          console.error(
+            `[devnet] topup failed for ${address.slice(0, 20)}… (HTTP ${result.status}): ${detail}`,
+          );
+          sendJson(res, httpStatus, {
+            error: `Devnet faucet failed (${result.status}): ${result.text}`,
+          });
           return;
         }
         console.log(`[devnet] topped up ${address.slice(0, 20)}… with ${Math.round(ada)} test ADA`);
@@ -548,5 +611,5 @@ export async function startDevnetService(options: DevnetServiceOptions): Promise
     await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
   };
 
-  return { server, url, simulator, stop };
+  return { server, url, simulator, runOperatorPass: runOneOperatorPass, stop };
 }

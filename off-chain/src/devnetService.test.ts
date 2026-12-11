@@ -4,9 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { MeshWallet, serializePoolId } from "@meshsdk/core";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createBlockSyncer, startDevnetService } from "./devnetService.js";
+import {
+  createBlockSyncer,
+  DEVNET_ROLLBACK_WINDOW_BLOCKS,
+  startDevnetService,
+} from "./devnetService.js";
+import { encodeOpenMetadata } from "./metadata.js";
 import {
   DEFAULT_DEVNET_SEED,
   DEVNET_COOLDOWN_EPOCHS,
@@ -71,6 +76,7 @@ describe("devnetService block sync and HTTP headers", () => {
     // 29 blocks in epoch 0 (17 NORTH, 12 TIDE), with a short delay per block response
     // so concurrent sync calls interleave on the exact same heights if unguarded.
     const chain = Array.from({ length: 29 }, (_, idx) => ({
+      hash: `block-${(idx + 1).toString(16).padStart(4, "0")}`,
       height: idx + 1,
       epoch: 0,
       epoch_slot: idx * 2,
@@ -119,18 +125,26 @@ describe("devnetService block sync and HTTP headers", () => {
 
     const syncer = createBlockSyncer({ indexerBase: baseUrl, simulator: sim });
 
-    // Fire two overlapping syncs simultaneously, plus a third mid-scan and a follow-up after.
+    // Fire two overlapping syncs simultaneously, plus a third mid-scan.
     const p1 = syncer.sync();
     const p2 = syncer.sync();
     await new Promise((r) => setTimeout(r, 15));
     const p3 = syncer.sync();
     await Promise.all([p1, p2, p3]);
-    await syncer.sync();
 
-    // Every height 1..29 was fetched exactly once.
+    // Pass 1: every height 1..29 was fetched exactly once across the three overlapping calls.
     expect(fetchesByHeight.size).toBe(29);
     for (let h = 1; h <= 29; h++) {
-      expect(fetchesByHeight.get(h), `height ${h} fetched multiple times`).toBe(1);
+      expect(fetchesByHeight.get(h), `height ${h} fetched multiple times in one pass`).toBe(1);
+    }
+
+    // Pass 2 re-reads only the last k=5 heights (rollback window) and still never double-counts.
+    await syncer.sync();
+    for (let h = 1; h <= 29 - DEVNET_ROLLBACK_WINDOW_BLOCKS; h++) {
+      expect(fetchesByHeight.get(h), `height ${h} should not be re-fetched outside rollback window`).toBe(1);
+    }
+    for (let h = 29 - DEVNET_ROLLBACK_WINDOW_BLOCKS + 1; h <= 29; h++) {
+      expect(fetchesByHeight.get(h), `height ${h} should be re-read once in pass 2`).toBe(2);
     }
 
     const snap = sim.snapshot(1);
@@ -139,6 +153,166 @@ describe("devnetService block sync and HTTP headers", () => {
     expect(northBlocks).toBe(17);
     expect(tideBlocks).toBe(12);
     expect(northBlocks + tideBlocks).toBe(29);
+  });
+
+  it("replaces a rolled-back height's pool count between two passes without fetching any height twice in one pass", async () => {
+    const pools = makePools();
+    const sim = new PoolSimulator(pools);
+    const north = sim.findPool("NORTH")!;
+    const tide = sim.findPool("TIDE")!;
+
+    // 10 blocks in epoch 0: 6 from NORTH (heights 1..5, 8) and 4 from TIDE (heights 6, 7, 9, 10).
+    const chain = Array.from({ length: 10 }, (_, idx) => {
+      const h = idx + 1;
+      const isNorth = h <= 5 || h === 8;
+      return {
+        hash: `v1-block-${h}`,
+        height: h,
+        epoch: 0,
+        epoch_slot: idx * 2,
+        slot: idx * 2,
+        time: 1_700_000_000 + idx * 2,
+        slot_leader: isNorth ? north.hash : tide.hash,
+      };
+    });
+    const passFetches = new Map<number, number>();
+
+    const fakeIndexer = createServer((req, res) => {
+      const path = (req.url ?? "/").split("?")[0]!;
+      if (path === "/blocks/latest") {
+        const tip = chain[chain.length - 1]!;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            hash: tip.hash,
+            height: tip.height,
+            epoch: 1,
+            epoch_slot: 2,
+            slot: 62,
+            time: 1_700_000_062,
+          }),
+        );
+        return;
+      }
+      const m = /^\/blocks\/(\d+)$/.exec(path);
+      if (m) {
+        const h = Number(m[1]);
+        passFetches.set(h, (passFetches.get(h) ?? 0) + 1);
+        const block = chain[h - 1];
+        if (!block) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(block));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    const baseUrl = await listen(fakeIndexer);
+    cleanup.push(() => new Promise<void>((r) => fakeIndexer.close(() => r())));
+
+    const syncer = createBlockSyncer({ indexerBase: baseUrl, simulator: sim });
+
+    // Pass 1: heights 1..10 (NORTH=6, TIDE=4).
+    await syncer.sync();
+    expect(sim.metricsFor(north, 1, 5).recent.find((r) => r.epoch === 0)?.blocks).toBe(6);
+    expect(sim.metricsFor(tide, 1, 5).recent.find((r) => r.epoch === 0)?.blocks).toBe(4);
+
+    // Rollback replaces height 8 (within last k=5 blocks: 6..10) from NORTH to TIDE with a new block hash.
+    chain[7] = { ...chain[7]!, hash: "v2-block-8", slot_leader: tide.hash };
+    passFetches.clear();
+
+    // Pass 2: re-reads rollback window 6..10 once each and moves height 8's count from NORTH to TIDE.
+    await syncer.sync();
+    for (let h = 1; h <= 5; h++) {
+      expect(passFetches.get(h)).toBeUndefined();
+    }
+    for (let h = 6; h <= 10; h++) {
+      expect(passFetches.get(h), `height ${h} fetched multiple times in pass 2`).toBe(1);
+    }
+
+    const northAfter = sim.metricsFor(north, 1, 5).recent.find((r) => r.epoch === 0)!.blocks;
+    const tideAfter = sim.metricsFor(tide, 1, 5).recent.find((r) => r.epoch === 0)!.blocks;
+    expect(northAfter).toBe(5);
+    expect(tideAfter).toBe(5);
+    expect(northAfter + tideAfter).toBe(10);
+  });
+
+  it("drops counts above the new tip when a rollback shortens the chain", async () => {
+    const pools = makePools();
+    const sim = new PoolSimulator(pools);
+    const north = sim.findPool("NORTH")!;
+    const tide = sim.findPool("TIDE")!;
+
+    // 30 blocks in epoch 0: heights 1..16, 28, 29 from NORTH (18); heights 17..27, 30 from TIDE (12).
+    const chain = Array.from({ length: 30 }, (_, idx) => {
+      const h = idx + 1;
+      const isNorth = h <= 16 || h === 28 || h === 29;
+      return {
+        hash: `tip-block-${h}`,
+        height: h,
+        epoch: 0,
+        epoch_slot: idx * 2,
+        slot: idx * 2,
+        time: 1_700_000_000 + idx * 2,
+        slot_leader: isNorth ? north.hash : tide.hash,
+      };
+    });
+
+    const fakeIndexer = createServer((req, res) => {
+      const path = (req.url ?? "/").split("?")[0]!;
+      if (path === "/blocks/latest") {
+        const tip = chain[chain.length - 1]!;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            hash: tip.hash,
+            height: tip.height,
+            epoch: 1,
+            epoch_slot: 2,
+            slot: 62,
+            time: 1_700_000_062,
+          }),
+        );
+        return;
+      }
+      const m = /^\/blocks\/(\d+)$/.exec(path);
+      if (m) {
+        const block = chain[Number(m[1]) - 1];
+        if (!block) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(block));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    const baseUrl = await listen(fakeIndexer);
+    cleanup.push(() => new Promise<void>((r) => fakeIndexer.close(() => r())));
+
+    const syncer = createBlockSyncer({ indexerBase: baseUrl, simulator: sim });
+
+    // Pass 1: heights 1..30 (NORTH=18, TIDE=12).
+    await syncer.sync();
+    expect(sim.metricsFor(north, 1, 5).recent.find((r) => r.epoch === 0)?.blocks).toBe(18);
+    expect(sim.metricsFor(tide, 1, 5).recent.find((r) => r.epoch === 0)?.blocks).toBe(12);
+
+    // Rollback shortens the tip from 30 to 27, dropping heights 28 (NORTH), 29 (NORTH), and 30 (TIDE).
+    chain.length = 27;
+
+    await syncer.sync();
+    const northAfter = sim.metricsFor(north, 1, 5).recent.find((r) => r.epoch === 0)!.blocks;
+    const tideAfter = sim.metricsFor(tide, 1, 5).recent.find((r) => r.epoch === 0)!.blocks;
+    expect(northAfter).toBe(16);
+    expect(tideAfter).toBe(11);
+    expect(northAfter + tideAfter).toBe(27);
   });
 
   it("omits CORS headers on devnet-service responses and exposes cooldownEpochs in /config", async () => {
@@ -226,5 +400,306 @@ describe("devnetService block sync and HTTP headers", () => {
     });
     expect(optRes.status).toBe(404);
     expect(optRes.headers.get("access-control-allow-origin")).toBeNull();
+  });
+
+  it("replaces a stuck operator pass after the stale threshold and recovers after a thrown pass", async () => {
+    const pools = makePools();
+    const north = pools.find((p) => p.ticker === "NORTH")!;
+    const brewed = MeshWallet.brew();
+    const words = Array.isArray(brewed) ? brewed : String(brewed).split(" ");
+    const treasury = "addr_test1vqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqd9tg5t";
+    const toMetadataJson = (value: unknown): unknown => {
+      if (value instanceof Uint8Array) return `0x${Buffer.from(value).toString("hex")}`;
+      if (typeof value === "bigint") return Number(value);
+      if (value instanceof Map) {
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of value.entries()) out[String(k)] = toMetadataJson(v);
+        return out;
+      }
+      if (Array.isArray(value)) return value.map(toMetadataJson);
+      if (value && typeof value === "object") {
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(value)) out[k] = toMetadataJson(v);
+        return out;
+      }
+      return value;
+    };
+    const openMetaJson = toMetadataJson(
+      encodeOpenMetadata({
+        owner: { kind: "key", hash: "11".repeat(28) },
+        group: "core",
+        treasury,
+        feeBps: 500,
+      }),
+    );
+
+    let failMetadata = false;
+    let accountCalls = 0;
+    let settingsUtxoCalls = 0;
+    const hungResponses: Array<{ end: () => void }> = [];
+
+    const fakeIndexer = createServer((req, res) => {
+      const path = (req.url ?? "/").split("?")[0]!;
+      if (path === "/blocks/latest") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ height: 1, epoch: 8, epoch_slot: 5, slot: 485, time: 1_700_000_485 }));
+        return;
+      }
+      if (path === "/blocks/1") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ height: 1, epoch: 7, slot_leader: north.hash }));
+        return;
+      }
+      if (path === "/genesis") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ slot_length: 1, epoch_length: 60 }));
+        return;
+      }
+      if (path.startsWith("/txs/metadata/labels/")) {
+        if (failMetadata) {
+          res.writeHead(500, { "Content-Type": "text/plain" });
+          res.end("metadata failure");
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify([
+            { tx_hash: "22".repeat(32), json_metadata: openMetaJson, block_height: 1 },
+          ]),
+        );
+        return;
+      }
+      if (path.startsWith("/accounts/")) {
+        accountCalls++;
+        if (accountCalls === 1) {
+          // Stall the first account lookup indefinitely (reproduces a hung provider read).
+          hungResponses.push(res);
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            active: true,
+            active_epoch: 8,
+            controlled_amount: "5000000000",
+            withdrawable_amount: "0",
+            pool_id: north.id,
+          }),
+        );
+        return;
+      }
+      if (path.startsWith("/addresses/")) {
+        settingsUtxoCalls++;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end("[]");
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    const indexerUrl = await listen(fakeIndexer);
+    cleanup.push(async () => {
+      for (const r of hungResponses) r.end();
+      await new Promise<void>((r) => fakeIndexer.close(() => r()));
+    });
+
+    const runDir = mkdtempSync(join(tmpdir(), "vigil-devnet-op-"));
+    cleanup.push(() => rmSync(runDir, { recursive: true, force: true }));
+
+    const config: DevnetPublicConfig = {
+      network: "preprod",
+      isDevnet: true,
+      epochLengthSec: 60,
+      slotLengthSec: 1,
+      cooldownEpochs: DEVNET_COOLDOWN_EPOCHS,
+      seed: DEFAULT_DEVNET_SEED,
+      deployment: {
+        seedUtxo: { txHash: "aa".repeat(32), outputIndex: 0 },
+        authKeyHash: "bb".repeat(28),
+        applyDelay: 0,
+        network: "preprod",
+        treasury,
+        feeBps: 500,
+      },
+      settingsPolicy: "cc".repeat(28),
+      settingsAddress: treasury,
+      operatorKeyHash: "dd".repeat(28),
+      groups: { core: [north.hash] },
+      pools,
+    };
+    writeFileSync(join(runDir, "config.json"), JSON.stringify(config));
+    writeFileSync(join(runDir, "keys.json"), JSON.stringify({ operatorMnemonic: words }), { mode: 0o600 });
+
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    cleanup.push(() => {
+      errSpy.mockRestore();
+      warnSpy.mockRestore();
+    });
+
+    const svc = await startDevnetService({
+      env: {
+        network: "preprod",
+        networkId: 0,
+        provider: { kind: "yaci", url: indexerUrl, adminUrl: indexerUrl },
+      },
+      runDir,
+      port: 0,
+      intervalSec: 300,
+      operatorPassStaleMs: 120,
+    });
+    cleanup.push(() => svc.stop());
+
+    // Pass 1 stalls on GET /accounts/...; ticks before stale threshold skip quietly.
+    const stuckPass = svc.runOperatorPass();
+    await new Promise((r) => setTimeout(r, 40));
+    await svc.runOperatorPass();
+    expect(accountCalls).toBe(1);
+    expect(warnSpy).toHaveBeenCalledTimes(0);
+
+    // Once past operatorPassStaleMs, a new tick logs once and runs a replacement pass.
+    await new Promise((r) => setTimeout(r, 120));
+    await svc.runOperatorPass();
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(String(warnSpy.mock.calls[0]?.[0])).toMatch(/has not come back after .*starting a new one/);
+    expect(accountCalls).toBe(2);
+    expect(settingsUtxoCalls).toBeGreaterThan(0);
+
+    // Release the abandoned pass so its late finally cannot leave passStartedAt stuck,
+    // then verify a thrown pass logs an error and is followed cleanly by a normal pass.
+    for (const r of hungResponses) r.end();
+    await stuckPass;
+
+    failMetadata = true;
+    errSpy.mockClear();
+    await svc.runOperatorPass();
+    expect(errSpy).toHaveBeenCalledTimes(1);
+    expect(String(errSpy.mock.calls[0]?.[0])).toMatch(/\[operator\] pass failed:/);
+
+    failMetadata = false;
+    const callsBefore = accountCalls;
+    await svc.runOperatorPass();
+    expect(accountCalls).toBe(callsBefore + 1);
+  });
+
+  it("retries /topup once on a transient faucet 500 and returns 504 with a log on timeout", async () => {
+    const pools = makePools();
+    const north = pools.find((p) => p.ticker === "NORTH")!;
+    const brewed = MeshWallet.brew();
+    const words = Array.isArray(brewed) ? brewed : String(brewed).split(" ");
+    const treasury = "addr_test1vqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqd9tg5t";
+
+    let mode: "flaky" | "hang" = "flaky";
+    let faucetCalls = 0;
+    const hungResponses: Array<{ end: () => void }> = [];
+
+    const fakeServer = createServer((req, res) => {
+      const path = (req.url ?? "/").split("?")[0]!;
+      if (path === "/blocks/latest") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ height: 1, epoch: 7, epoch_slot: 5, slot: 425, time: 1_700_000_425 }));
+        return;
+      }
+      if (path === "/blocks/1") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ height: 1, epoch: 6, slot_leader: north.hash }));
+        return;
+      }
+      if (path === "/genesis") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ slot_length: 1, epoch_length: 60 }));
+        return;
+      }
+      if (path.startsWith("/txs/metadata/labels/")) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end("[]");
+        return;
+      }
+      if (path === "/local-cluster/api/addresses/topup" && req.method === "POST") {
+        faucetCalls++;
+        if (mode === "flaky" && faucetCalls === 1) {
+          res.writeHead(500, { "Content-Type": "text/plain" });
+          res.end("transient faucet error");
+          return;
+        }
+        if (mode === "hang") {
+          hungResponses.push(res);
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ status: "ok" }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    const baseUrl = await listen(fakeServer);
+    cleanup.push(async () => {
+      for (const r of hungResponses) r.end();
+      await new Promise<void>((r) => fakeServer.close(() => r()));
+    });
+
+    const runDir = mkdtempSync(join(tmpdir(), "vigil-devnet-topup-"));
+    cleanup.push(() => rmSync(runDir, { recursive: true, force: true }));
+
+    const config: DevnetPublicConfig = {
+      network: "preprod",
+      isDevnet: true,
+      epochLengthSec: 60,
+      slotLengthSec: 1,
+      cooldownEpochs: DEVNET_COOLDOWN_EPOCHS,
+      seed: DEFAULT_DEVNET_SEED,
+      deployment: {
+        seedUtxo: { txHash: "aa".repeat(32), outputIndex: 0 },
+        authKeyHash: "bb".repeat(28),
+        applyDelay: 0,
+        network: "preprod",
+        treasury,
+        feeBps: 500,
+      },
+      settingsPolicy: "cc".repeat(28),
+      settingsAddress: treasury,
+      operatorKeyHash: "dd".repeat(28),
+      groups: { core: [north.hash] },
+      pools,
+    };
+    writeFileSync(join(runDir, "config.json"), JSON.stringify(config));
+    writeFileSync(join(runDir, "keys.json"), JSON.stringify({ operatorMnemonic: words }), { mode: 0o600 });
+
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    cleanup.push(() => errSpy.mockRestore());
+
+    const svc = await startDevnetService({
+      env: {
+        network: "preprod",
+        networkId: 0,
+        provider: { kind: "yaci", url: baseUrl, adminUrl: baseUrl },
+      },
+      runDir,
+      port: 0,
+      intervalSec: 300,
+      topupTimeoutMs: 150,
+    });
+    cleanup.push(() => svc.stop());
+
+    // First faucet call returns 500; /topup retries once and succeeds.
+    const okRes = await fetch(`${svc.url}/topup`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ address: treasury, ada: 10_000 }),
+    });
+    expect(okRes.status).toBe(200);
+    expect(faucetCalls).toBe(2);
+
+    // Hung faucet call times out as HTTP 504 and logs once to stderr.
+    mode = "hang";
+    const timeoutRes = await fetch(`${svc.url}/topup`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ address: treasury, ada: 10_000 }),
+    });
+    expect(timeoutRes.status).toBe(504);
+    expect(errSpy).toHaveBeenCalled();
+    expect(String(errSpy.mock.calls.at(-1)?.[0])).toMatch(/\[devnet\] topup failed.*HTTP 504/);
   });
 });

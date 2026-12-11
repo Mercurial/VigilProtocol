@@ -409,7 +409,14 @@ test.describe.serial('Vigil local devnet browser end-to-end', () => {
     await expect(page.locator('body')).toContainText(/NORTH|Total withdrawable rewards are shown above/)
     await shot(page, '10-rewards.png')
 
-    // Withdraw away from an epoch boundary so exact rewards stay stable during review -> submit
+    // Capture Overview with live rewards available and the KELP -> NORTH move in Recent activity
+    // (bounded wait for any toast to dismiss; never fails the test if a toast stays visible).
+    await page.locator('.sidenav a', { hasText: 'Overview' }).click()
+    await page.locator('.toast').first().waitFor({ state: 'detached', timeout: 8_000 }).catch(() => {})
+    await shot(page, '10b-overview-rewards.png')
+
+    // Return to Rewards and withdraw away from an epoch boundary so exact rewards stay stable during review -> submit
+    await page.locator('.sidenav a', { hasText: 'Rewards' }).click()
     await waitAwayFromEpochBoundary(config.epochLengthSec, 12)
     await withdrawBtn.click()
     await expect(page.locator('.dialog-foot button.btn-primary')).toBeEnabled({ timeout: 30_000 })

@@ -307,8 +307,12 @@ export class PoolSimulator {
   private readonly states = new Map<string, SimPoolState>();
   // Real block counts from Yaci Store for producing pools: poolHash -> (epoch -> blocks).
   private readonly realBlocks = new Map<string, Map<number, number>>();
-  // Heights already recorded so overlapping or repeated scans can never double-count a block.
-  private readonly seenHeights = new Set<number>();
+  // Recorded block per height so re-scans never double-count and rollbacks replace
+  // the previous pool/epoch entry when the block hash at a height changes.
+  private readonly blocksByHeight = new Map<
+    number,
+    { blockHash: string | null; poolHash: string | null; epoch: number }
+  >();
 
   constructor(pools: readonly DevnetPoolRecord[], seed = DEFAULT_DEVNET_SEED) {
     this.seed = seed;
@@ -359,24 +363,76 @@ export class PoolSimulator {
     return pool;
   }
 
+  private adjustRealBlockCount(poolHash: string, epoch: number, delta: 1 | -1): void {
+    let perEpoch = this.realBlocks.get(poolHash);
+    if (!perEpoch) {
+      if (delta < 0) return;
+      perEpoch = new Map();
+      this.realBlocks.set(poolHash, perEpoch);
+    }
+    const next = (perEpoch.get(epoch) ?? 0) + delta;
+    if (next <= 0) {
+      perEpoch.delete(epoch);
+    } else {
+      perEpoch.set(epoch, next);
+    }
+  }
+
   /**
    * Record a real block forged on chain by `slotLeaderHash` in `epoch`.
-   * When `height` is supplied, each height is counted at most once.
+   * When `height` is supplied, each height is counted once; if `blockHash` is also
+   * supplied and differs from the previously recorded hash at `height`, the prior
+   * block's count is replaced (handling chain rollbacks).
    */
-  recordRealBlock(slotLeaderHash: string, epoch: number, height?: number): void {
+  recordRealBlock(
+    slotLeaderHash: string,
+    epoch: number,
+    height?: number,
+    blockHash?: string,
+  ): void {
+    if (!Number.isInteger(epoch) || epoch < 0) return;
+    const leader = slotLeaderHash.trim().toLowerCase();
+    const pool = this.byHash.get(leader);
+    const nextPoolHash = pool && pool.producing ? leader : null;
+
     if (height !== undefined) {
-      if (!Number.isInteger(height) || height < 0 || this.seenHeights.has(height)) return;
-      this.seenHeights.add(height);
+      if (!Number.isInteger(height) || height < 0) return;
+      const nextBlockHash =
+        typeof blockHash === "string" && blockHash.trim() ? blockHash.trim().toLowerCase() : null;
+      const prev = this.blocksByHeight.get(height);
+      if (prev) {
+        if (nextBlockHash === null || prev.blockHash === nextBlockHash) return;
+        if (prev.poolHash !== null) {
+          this.adjustRealBlockCount(prev.poolHash, prev.epoch, -1);
+        }
+      }
+      this.blocksByHeight.set(height, {
+        blockHash: nextBlockHash,
+        poolHash: nextPoolHash,
+        epoch,
+      });
+      if (nextPoolHash !== null) {
+        this.adjustRealBlockCount(nextPoolHash, epoch, 1);
+      }
+      return;
     }
-    const hash = slotLeaderHash.trim().toLowerCase();
-    const pool = this.byHash.get(hash);
-    if (!pool || !pool.producing || !Number.isInteger(epoch) || epoch < 0) return;
-    let perEpoch = this.realBlocks.get(hash);
-    if (!perEpoch) {
-      perEpoch = new Map();
-      this.realBlocks.set(hash, perEpoch);
+
+    if (nextPoolHash !== null) {
+      this.adjustRealBlockCount(nextPoolHash, epoch, 1);
     }
-    perEpoch.set(epoch, (perEpoch.get(epoch) ?? 0) + 1);
+  }
+
+  /** Remove any recorded blocks above `maxHeight` after a rollback shortened the tip. */
+  retractBlocksAbove(maxHeight: number): void {
+    if (!Number.isInteger(maxHeight) || maxHeight < 0) return;
+    for (const [h, entry] of this.blocksByHeight.entries()) {
+      if (h > maxHeight) {
+        if (entry.poolHash !== null) {
+          this.adjustRealBlockCount(entry.poolHash, entry.epoch, -1);
+        }
+        this.blocksByHeight.delete(h);
+      }
+    }
   }
 
   /** Produce `PoolMetrics` for one pool at `currentEpoch` (for the last `recentEpochs` completed epochs). */
