@@ -5,6 +5,16 @@ a pool and forget it; pools retire, fill up, or stop making blocks, and the
 stake keeps earning less or nothing. Vigil keeps a user's stake on a healthy
 pool without ever taking control of their ADA or rewards.
 
+![The Vigil web app on preprod: an account holding 1,000 test ADA on the pool GRADA, with the operator's move from ADACT under Recent activity](docs/img/overview.png)
+
+*The demo account on preprod, after Vigil's operator moved it off a pool that
+had stopped making blocks.*
+
+Vigil runs on preprod today: see [Preprod deployment](#preprod-deployment) for
+its addresses and transactions. To build it, run its tests and start the web
+app, see [Requirements and quick start](#requirements-and-quick-start) and
+[Web app](#web-app).
+
 ## How it works
 
 Each user gets an account: a staking script (`account`) used as the stake part
