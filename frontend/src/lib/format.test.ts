@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { epochAt, epochClockFromTiming, epochLeftWords, epochTickDelay, formatAdaBar, formatEpochLeft, networkEpochClock, steadyEpochClock } from './format'
+import { epochAt, epochClockFromTiming, epochLeftWords, epochTickDelay, formatAdaBar, formatEpochLeft, formatPoolCount, networkEpochClock, steadyEpochClock } from './format'
 
 describe('formatAdaBar', () => {
   it.each([
@@ -9,6 +9,10 @@ describe('formatAdaBar', () => {
   ])('formats %s lovelace without rounding up', (lovelace, expected) => {
     expect(formatAdaBar(lovelace)).toBe(expected)
   })
+})
+
+it.each([[0, '0 pools'], [1, '1 pool'], [16, '16 pools']])('formats a count of %s pools', (count, expected) => {
+  expect(formatPoolCount(count)).toBe(expected)
 })
 
 describe('epoch clocks', () => {

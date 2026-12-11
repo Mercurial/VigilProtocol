@@ -820,6 +820,11 @@ describe('shell chrome', () => {
     await open()
     expect(row('Pools')).toBe('Automatic')
     expect(row('Starts in')).toContain('NORTH')
+    const poolRow = container.querySelector('.dialog .tx-start-pool')
+    expect(poolRow?.querySelector('dt')?.textContent).toBe('Starts in')
+    expect(poolRow?.querySelector('.tx-start-pool-name')?.textContent).toBe(north.name)
+    expect(poolRow?.querySelector('.tx-start-pool-name')?.hasAttribute('aria-hidden')).toBe(false)
+    expect(poolRow?.querySelector('.chip')?.textContent).toBe('Healthy')
     expect(container.querySelector('.dialog details')?.textContent).toContain("Pool group: Core · 2 pools, Vigil's default group.")
     await close()
     await act(async () => byButton('Choose a pool group').click())
@@ -830,7 +835,7 @@ describe('shell chrome', () => {
     expect(mode()).toBe('Green')
     expect(start()).toContain('Your account would start in REEF')
     await open()
-    expect(row('Pools')).toBe('Green · 1 pools')
+    expect(row('Pools')).toBe('Green · 1 pool')
     expect(row('Starts in')).toContain('REEF')
     await close()
     await act(async () => byButton('Back to Automatic').click())
@@ -877,6 +882,16 @@ describe('shell chrome', () => {
     expect(figure?.getAttribute('title')).toBe('200.000000 ADA')
     act(() => container.querySelector<HTMLButtonElement>('.walletbtn')!.click())
     expect(container.querySelector('.menu-bal')?.textContent).toBe('In account200.000000 ADAIn wallet50.000000 ADA')
+  })
+
+  it('keeps a semantic phone title and the complete wallet amount text', async () => {
+    await mount({ compact: true, session: { ...SESSION_PREPROD, lovelace: 10_000_000_000n } })
+    const heading = container.querySelector('h1.mainbar-title')
+    expect(heading?.textContent).toBe('Overview')
+    expect(heading?.hasAttribute('aria-hidden')).toBe(false)
+    const wallet = container.querySelector('.walletbtn-bal')
+    expect(wallet?.querySelector('.walletbtn-amount')?.textContent).toBe('10,000 ADA')
+    expect(wallet?.getAttribute('title')).toBe('10,000.000000 ADA')
   })
 
   it('moves a single badge between the brand and header without duplicating it', async () => {

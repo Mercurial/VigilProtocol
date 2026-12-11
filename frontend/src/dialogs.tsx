@@ -23,7 +23,7 @@ import {
   wholeAdaText, withdrawQuote,
 } from './lib/fees'
 import type { Quote } from './lib/fees'
-import { adaInputValue, explorerTxUrl, formatAda, formatAdaTrim, parseAda, shortHash, truncateMiddle } from './lib/format'
+import { adaInputValue, explorerTxUrl, formatAda, formatAdaTrim, formatPoolCount, parseAda, shortHash, truncateMiddle } from './lib/format'
 import {
   dialogReqKey,
   initTxDialogState,
@@ -651,16 +651,16 @@ export function TxDialog({
     review = (
       <>
         <dl className="kv">
-          <div><dt>Pools</dt><dd>{automatic ? 'Automatic' : <>{g.name} <span className="muted">· {g.pools.length} pools</span></>}</dd></div>
-          <div>
+          <div><dt>Pools</dt><dd>{automatic ? 'Automatic' : <>{g.name} <span className="muted">· {formatPoolCount(g.pools.length)}</span></>}</dd></div>
+          <div className="tx-start-pool">
             <dt>Starts in</dt>
-            <dd><PoolLogo id={p.id} ticker={p.ticker} size={20} /><strong>{p.ticker}</strong> <span className="muted">{p.name}</span> <HealthChip pool={p} /></dd>
+            <dd><PoolLogo id={p.id} ticker={p.ticker} size={20} /><strong>{p.ticker}</strong> <span className="muted tx-start-pool-name">{p.name}</span> <HealthChip pool={p} /></dd>
           </div>
         </dl>
         <p className="dialog-lead">Your ADA stays yours. Vigil can only move your stake to a pool in this group.</p>
         <Receipt quote={quote} />
         <TxDetails>
-          {automatic && <p>Pool group: {g.name} · {g.pools.length} pools, Vigil&apos;s default group.</p>}
+          {automatic && <p>Pool group: {g.name} · {formatPoolCount(g.pools.length)}, Vigil&apos;s default group.</p>}
           <p>Vigil picked the eligible pool with the best estimated return. Estimates are not a promise of rewards.</p>
           <p>Vigil moves accounts holding at least {wholeAdaText(MIN_STAKE_LOVELACE)} ADA.</p>
           <p>A group&apos;s pools can change, after a delay.</p>

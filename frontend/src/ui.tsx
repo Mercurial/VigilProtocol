@@ -199,9 +199,11 @@ export function Dialog({ title, onClose, children, footer, wide }: {
   title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean
 }) {
   const ref = useRef<HTMLDivElement>(null)
+  // Read before mounting the dialog's children: an autoFocus input can move focus during commit.
+  const [opener] = useState(() => typeof document === 'undefined' ? null : document.activeElement)
   useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null
-    ref.current?.focus()
+    const dialog = ref.current
+    dialog?.focus()
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
       if (e.key !== 'Tab' || !ref.current) return
@@ -217,7 +219,22 @@ export function Dialog({ title, onClose, children, footer, wide }: {
     return () => {
       document.removeEventListener('keydown', onKey)
       document.body.classList.remove('has-dialog')
-      previous?.focus?.()
+      queueMicrotask(() => {
+        // Let the closing commit remove the modal and its inert state. Do not steal focus from a replacement dialog.
+        if (dialog?.isConnected || document.querySelector('[role="dialog"][aria-modal="true"]')) return
+        if (opener instanceof HTMLElement && opener.isConnected && opener !== document.body &&
+            !opener.matches(':disabled') && !opener.closest('[inert], [hidden]')) {
+          opener.focus({ preventScroll: true })
+          if (document.activeElement === opener) return
+        }
+        for (const selector of ['main h1, .mainbar-title', 'main']) {
+          const fallback = document.querySelector<HTMLElement>(selector)
+          if (!fallback || fallback.closest('[inert], [hidden]')) continue
+          if (!fallback.hasAttribute('tabindex')) fallback.tabIndex = -1
+          fallback.focus({ preventScroll: true })
+          if (document.activeElement === fallback) return
+        }
+      })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])

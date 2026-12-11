@@ -5,7 +5,7 @@ import type { Account, ActivityItem, Delegation, Network, Pool, PoolGroup, TxKin
 import { providerRecoveryMessage } from './api/provider'
 import { DEPOSIT_LOVELACE, MIN_STAKE_LOVELACE, MIN_WALLET_TO_OPEN, feeIsFloor, feeLabel, openFeeText, vigilFee, wholeAdaText } from './lib/fees'
 import {
-  EPOCHS_PER_YEAR, annualisedReturn, compactAda, explorerAddressUrl, explorerTxUrl, formatAda, formatDate,
+  EPOCHS_PER_YEAR, annualisedReturn, compactAda, explorerAddressUrl, explorerTxUrl, formatAda, formatDate, formatPoolCount,
   lastEpochBlocks, marginText, networkName, percent, rateText, relativeTime, shortHash, targetNetworkName,
 } from './lib/format'
 import { RewardsChart, Sparkbars, Sparkline } from './charts'
@@ -701,7 +701,7 @@ export function ConnectPanel({ page, groups, groupsError, onRetryGroups, actions
               {groups.map((g) => (
                 <li key={g.id}>
                   <span className="group-main"><strong>{g.name}</strong><span>{g.rule}</span></span>
-                  <span className="group-meta"><span>{g.pools.length} pools</span></span>
+                  <span className="group-meta"><span>{formatPoolCount(g.pools.length)}</span></span>
                 </li>
               ))}
             </ul>
@@ -838,7 +838,7 @@ export function NoAccount({ session, delegation, groups, actions, isDevnet, feeB
             <div><dt>Pools</dt><dd>{isAutomatic ? 'Automatic' : group?.name ?? 'Choose a pool group'}</dd></div>
           </dl>
         )}
-        {group && <p className="muted">{isAutomatic && <>Vigil&apos;s default group, {group.name} · </>}{group.pools.length} pools</p>}
+        {group && <p className="muted">{isAutomatic && <>Vigil&apos;s default group, {group.name} · </>}{formatPoolCount(group.pools.length)}</p>}
         {needsChoice && <p className="muted">Choose a pool group to continue.</p>}
         {canChoose && (
           <>
@@ -863,7 +863,7 @@ export function NoAccount({ session, delegation, groups, actions, isDevnet, feeB
                         <span>{isAutomaticGroup(g) ? `Vigil's default group, ${g.name}` : g.rule}</span>
                       </span>
                       <span className="group-meta">
-                        <span>{g.pools.length} pools</span>
+                        <span>{formatPoolCount(g.pools.length)}</span>
                         <span>{first ? <>starts in <PoolLogo id={first.id} ticker={first.ticker} size={20} />{first.ticker}</> : 'No eligible pool'}</span>
                       </span>
                     </label>
