@@ -110,11 +110,10 @@ const mockApi = vi.hoisted(() => {
 
 vi.mock('./api', () => ({
   api: mockApi.proxy,
-  appMode: 'live',
 }))
 
 import AppShell from './AppShell'
-import { ProviderDialog, TxDialog } from './dialogs'
+import { ConnectDialog, ProviderDialog, TxDialog } from './dialogs'
 
 function makeFakeApi(overrides: Partial<VigilApi> = {}): VigilApi {
   return {
@@ -1322,5 +1321,52 @@ describe('ProviderDialog Demeter choice, validation, save, and masking (happy-do
     })
     expect(onSaved).toHaveBeenCalledTimes(2)
     expect(loadStoredProvider(window.localStorage)).toEqual({ kind: 'demeter', apiKey: validKey })
+  })
+})
+
+describe('ConnectDialog devnet wallet guard (happy-dom)', () => {
+  let container: HTMLDivElement
+  let root: Root
+
+  beforeEach(() => {
+    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+  })
+
+  afterEach(async () => {
+    await act(async () => {
+      root.unmount()
+    })
+    container.remove()
+    vi.restoreAllMocks()
+  })
+
+  it('never renders the built-in devnet wallet off devnet, and shows it on devnet', async () => {
+    mockApi.impl.current = makeFakeApi({
+      detectWallets: vi.fn(async () => [
+        { id: 'vigil-devnet', name: 'Devnet wallet (test keys, this machine only)' },
+        { id: 'lace', name: 'Lace' },
+      ]),
+    })
+
+    await act(async () => {
+      root.render(<ConnectDialog network="preprod" isDevnet={false} onClose={() => {}} onConnected={() => {}} />)
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(container.textContent).toContain('Lace')
+    expect(container.textContent).not.toContain('Devnet wallet')
+
+    await act(async () => {
+      root.render(<ConnectDialog network="preprod" isDevnet onClose={() => {}} onConnected={() => {}} />)
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(container.textContent).toContain('Devnet wallet (test keys, this machine only)')
+    expect(container.textContent).toContain('Built-in')
   })
 })

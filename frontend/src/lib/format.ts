@@ -52,9 +52,50 @@ export function truncateMiddle(s: string, head = 10, tail = 4): string {
 export const shortHash = (hash: string) => truncateMiddle(hash, 4, 4)
 
 export const EPOCH_DAYS = 5
+export const DEFAULT_EPOCH_LENGTH_SEC = EPOCH_DAYS * 86_400
 export const epochsToDays = (epochs: number) => epochs * EPOCH_DAYS
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
+
+export function defaultEpochLengthSec(network: Network): number {
+  return network === 'preview' ? 86_400 : DEFAULT_EPOCH_LENGTH_SEC
+}
+
+/** Format `epochs` as a plain human duration for the active epoch length (60s devnet, 1d preview, 5d preprod/mainnet). */
+export function formatEpochDuration(epochs: number, epochLengthSec = DEFAULT_EPOCH_LENGTH_SEC): string {
+  const totalSec = Math.max(0, Math.round(epochs * epochLengthSec))
+  if (totalSec < 60) return plural(totalSec, 'second')
+  if (totalSec < 3600) {
+    const mins = totalSec / 60
+    if (Number.isInteger(mins)) return plural(mins, 'minute')
+    return `${mins.toFixed(1).replace(/\.0$/, '')} minutes`
+  }
+  if (totalSec < 86_400) {
+    const hrs = Math.round(totalSec / 3600)
+    return plural(hrs, 'hour')
+  }
+  const days = Math.round(totalSec / 86_400)
+  return plural(days, 'day')
+}
+
+/** Format an epoch range like 3..4 epochs as "15 to 20 days" or "3 to 4 minutes". */
+export function formatEpochRange(
+  minEpochs: number,
+  maxEpochs: number,
+  epochLengthSec = DEFAULT_EPOCH_LENGTH_SEC,
+): string {
+  const minSec = Math.round(minEpochs * epochLengthSec)
+  const maxSec = Math.round(maxEpochs * epochLengthSec)
+  if (maxSec < 60) return `${minSec} to ${maxSec} seconds`
+  if (maxSec < 3600) {
+    const lo = Math.max(1, Math.round(minSec / 60))
+    const hi = Math.max(lo, Math.round(maxSec / 60))
+    return lo === hi ? `about ${plural(lo, 'minute')}` : `${lo} to ${hi} minutes`
+  }
+  const lo = Math.max(1, Math.round(minSec / 86_400))
+  const hi = Math.max(lo, Math.round(maxSec / 86_400))
+  return lo === hi ? plural(lo, 'day') : `${lo} to ${hi} days`
+}
 
 export function relativeTime(iso: string, now = Date.now()): string {
   const minutes = Math.round((now - Date.parse(iso)) / 60_000)
@@ -97,7 +138,11 @@ export function healthWord(pool: Pool | null): string {
   }[pool.health]
 }
 
-export function statusSentence(pool: Pool | null, currentEpoch: number): string {
+export function statusSentence(
+  pool: Pool | null,
+  currentEpoch: number,
+  epochLengthSec = DEFAULT_EPOCH_LENGTH_SEC,
+): string {
   if (!pool) return 'This wallet is not delegated, so it earns no rewards.'
   if (pool.outsideGroup) {
     return pool.id
@@ -112,8 +157,8 @@ export function statusSentence(pool: Pool | null, currentEpoch: number): string 
     case 'saturated':
       return `${sat}% saturated. Pools above the saturation ceiling earn less per ADA staked.`
     case 'retiring': {
-      const k = n - currentEpoch
-      return `Retires in epoch ${n} (${plural(k, 'epoch')}, about ${epochsToDays(k)} days). After that this stake earns nothing until it is re-delegated.`
+      const k = Math.max(0, n - currentEpoch)
+      return `Retires in epoch ${n} (${plural(k, 'epoch')}, about ${formatEpochDuration(k, epochLengthSec)}). After that this stake earns nothing until it is re-delegated.`
     }
     case 'retired':
       return `Retired in epoch ${n}. This stake has earned nothing for ${plural(currentEpoch - n, 'epoch')}.`

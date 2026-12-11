@@ -1,8 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import type { AnchorHTMLAttributes, MouseEvent } from 'react'
 
-const TRANSIENT = ['dialog', 'step', 'reject']
-
 function subscribe(cb: () => void) {
   window.addEventListener('popstate', cb)
   return () => window.removeEventListener('popstate', cb)
@@ -18,12 +16,10 @@ export function usePath() {
   return useSyncExternalStore(subscribe, current)
 }
 
-/** A path with the current query carried over, minus one-off dialog parameters. */
+/** A path carrying over any query string. */
 export function href(path: string) {
-  const q = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '')
-  for (const k of TRANSIENT) q.delete(k)
-  const s = q.toString()
-  return s ? `${path}?${s}` : path
+  const s = typeof window !== 'undefined' ? window.location.search : ''
+  return s ? `${path}${s}` : path
 }
 
 export function navigate(path: string) {

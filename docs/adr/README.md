@@ -17,4 +17,5 @@
 | [0013](0013-sign-reviewed-transaction-only.md) | The web app signs the transaction it showed, or nothing | Accepted (2026-12-10) |
 | [0014](0014-post-sign-three-outcomes.md) | After signing, a transaction is submitted, rejected or unknown | Accepted (2026-12-10) |
 | [0015](0015-web-app-chain-providers.md) | Chain providers for the web app | Accepted (2026-12-10) |
-| [0016](0016-ci-browser-harness-and-mutation-bar.md) | CI on x86-64, browser harness outside the repo, and mutation-checked tests | Accepted (2026-12-10) |
+| [0016](0016-ci-browser-harness-and-mutation-bar.md) | CI on x86-64, browser E2E testing, and mutation-checked tests | Accepted (2026-12-10; updated 2026-12-11) |
+| [0017](0017-local-devnet-is-the-main-flow.md) | Local multi-pool devnet is the main flow | Accepted (2026-12-11) |

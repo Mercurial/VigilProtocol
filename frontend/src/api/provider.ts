@@ -7,6 +7,7 @@ import {
   koiosPoolSource,
   type MetadataLabelSource,
   type PoolSource,
+  simulatorPoolSource,
   type VigilProvider,
 } from 'vigil-off-chain'
 import {
@@ -40,6 +41,9 @@ const KOIOS_NETWORK_BY_URL: Record<string, 'api' | 'preprod' | 'preview'> = {
 
 export type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 
+declare const __VIGIL_ROOT_INDEXER_URL__: string | undefined
+declare const __VIGIL_DEVNET_SERVICE_URL__: string | undefined
+
 export interface EnvLike {
   VITE_INDEXER_URL?: string
   VITE_DEMETER_API_KEY?: string
@@ -47,6 +51,67 @@ export interface EnvLike {
   VITE_BLOCKFROST_URL?: string
   VITE_KOIOS_URL?: string
   VITE_KOIOS_TOKEN?: string
+}
+
+/** True only for loopback URLs (`localhost`, `127.0.0.1`, `[::1]`) or the page's own `/yaci-api` dev proxy. */
+export function isLocalDevnetUrl(
+  url: string,
+  origin: string | undefined = browserOrigin(),
+): boolean {
+  const trimmed = url.trim()
+  if (!trimmed) return false
+  if (trimmed === '/yaci-api' || trimmed.startsWith('/yaci-api/')) return true
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+    const host = parsed.hostname.toLowerCase()
+    if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]') {
+      return true
+    }
+    if (origin) {
+      const page = new URL(origin)
+      if (
+        parsed.origin === page.origin &&
+        (parsed.pathname === '/yaci-api' || parsed.pathname.startsWith('/yaci-api/'))
+      ) {
+        return true
+      }
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
+export function isLocalDevnetProvider(
+  config: ProviderConfig | null,
+  origin: string | undefined = browserOrigin(),
+): config is { kind: 'yaci'; url: string } {
+  return config?.kind === 'yaci' && isLocalDevnetUrl(config.url, origin)
+}
+
+function rootIndexerUrlFromBuild(): string {
+  try {
+    return typeof __VIGIL_ROOT_INDEXER_URL__ === 'string' ? __VIGIL_ROOT_INDEXER_URL__.trim() : ''
+  } catch {
+    return ''
+  }
+}
+
+export function devnetServiceUrlFromEnv(
+  origin: string | undefined = browserOrigin(),
+): string | null {
+  try {
+    const raw = typeof __VIGIL_DEVNET_SERVICE_URL__ === 'string' ? __VIGIL_DEVNET_SERVICE_URL__.trim().replace(/\/+$/, '') : ''
+    if (!raw) return null
+    if (raw.startsWith('/')) {
+      return origin ? `${origin}${raw}` : null
+    }
+    return raw
+  } catch {
+    // not defined (e.g. direct Vitest run)
+  }
+  return null
 }
 
 export interface RateLimitRetryOptions {
@@ -95,9 +160,7 @@ export function loadStoredProvider(storage: StorageLike | undefined = browserSto
     if (parsed.kind === 'blockfrost-url' && typeof parsed.url === 'string' && parsed.url.trim()) {
       return { kind: 'blockfrost-url', url: parsed.url.trim() }
     }
-    if (parsed.kind === 'yaci' && typeof parsed.url === 'string' && parsed.url.trim()) {
-      return { kind: 'yaci', url: parsed.url.trim() }
-    }
+    // `yaci` is joined only through the root `.env` (or VITE_INDEXER_URL), never localStorage.
     return null
   } catch {
     return null
@@ -115,19 +178,21 @@ export function clearStoredProvider(storage: StorageLike | undefined = browserSt
   storage?.removeItem(PROVIDER_STORAGE_KEY)
 }
 
-// Precedence: local devnet first (matches off-chain), then Demeter (preferred public
-// browser provider), then Blockfrost, Blockfrost URL, and Koios (matching off-chain order).
-export function loadEnvProvider(env: EnvLike = import.meta.env as EnvLike): ProviderConfig | null {
-  const indexerUrl = (env.VITE_INDEXER_URL ?? '').trim()
+// Precedence: local devnet first (matches off-chain; reads VITE_INDEXER_URL or root ../.env INDEXER_URL),
+// then Demeter (preferred public browser provider), then Blockfrost, Blockfrost URL, and Koios.
+export function loadEnvProvider(env?: EnvLike): ProviderConfig | null {
+  const resolvedEnv = env ?? (import.meta.env as EnvLike)
+  const explicitIndexer = (resolvedEnv.VITE_INDEXER_URL ?? '').trim()
+  const indexerUrl = explicitIndexer || (env === undefined ? rootIndexerUrlFromBuild() : '')
   if (indexerUrl) return { kind: 'yaci', url: indexerUrl }
-  const demeterKey = (env.VITE_DEMETER_API_KEY ?? '').trim()
+  const demeterKey = (resolvedEnv.VITE_DEMETER_API_KEY ?? '').trim()
   if (demeterKey) return { kind: 'demeter', apiKey: demeterKey }
-  const projectId = (env.VITE_BLOCKFROST_PROJECT_ID ?? '').trim()
+  const projectId = (resolvedEnv.VITE_BLOCKFROST_PROJECT_ID ?? '').trim()
   if (projectId) return { kind: 'blockfrost', projectId }
-  const bfUrl = (env.VITE_BLOCKFROST_URL ?? '').trim()
+  const bfUrl = (resolvedEnv.VITE_BLOCKFROST_URL ?? '').trim()
   if (bfUrl) return { kind: 'blockfrost-url', url: bfUrl }
-  const koiosUrl = (env.VITE_KOIOS_URL ?? '').trim()
-  const koiosToken = (env.VITE_KOIOS_TOKEN ?? '').trim()
+  const koiosUrl = (resolvedEnv.VITE_KOIOS_URL ?? '').trim()
+  const koiosToken = (resolvedEnv.VITE_KOIOS_TOKEN ?? '').trim()
   if (koiosUrl || koiosToken) {
     return { kind: 'koios', url: koiosUrl || undefined, token: koiosToken || undefined }
   }
@@ -138,7 +203,11 @@ export function resolveProvider(
   storage: StorageLike | undefined = browserStorage(),
   env?: EnvLike,
 ): ProviderConfig | null {
-  return loadStoredProvider(storage) ?? loadEnvProvider(env)
+  // Local devnet (INDEXER_URL in root .env or VITE_INDEXER_URL) wins over any
+  // stored preprod provider in localStorage, matching off-chain precedence.
+  const envProvider = loadEnvProvider(env)
+  if (envProvider?.kind === 'yaci') return envProvider
+  return loadStoredProvider(storage) ?? envProvider
 }
 
 export function providerLabel(config: ProviderConfig | null): string {
@@ -156,6 +225,9 @@ const PROVIDER_HTTP_TIMEOUT_MS = 15_000
 
 export const PROVIDER_TROUBLE_MESSAGE =
   'The provider answered with stale or broken data. Nothing was sent. Try again in a few seconds.'
+
+export const DEVNET_UNREACHABLE_MESSAGE =
+  'The local devnet is not answering. Start it with `just dev`, or clear INDEXER_URL in the root .env to use preprod.'
 
 export const RATE_LIMIT_MESSAGE =
   'The provider is limiting requests. Try again in a moment.'
@@ -295,12 +367,27 @@ export function koiosBaseUrl(
   return raw || publicUrl
 }
 
+export function yaciBaseUrl(
+  config: Extract<ProviderConfig, { kind: 'yaci' }>,
+  origin: string | undefined = browserOrigin(),
+): string {
+  const raw = config.url.trim().replace(/\/+$/, '')
+  // Route localhost Yaci Store through the Vite dev proxy in a browser so remote
+  // hosts (and localhost without CORS headers) reach it cleanly.
+  if (origin && (/^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?\//i.test(`${raw}/`) || raw === '/yaci-api')) {
+    return `${origin}/yaci-api`
+  }
+  return raw
+}
+
 export function blockfrostBaseUrl(
   config: Extract<ProviderConfig, { kind: 'demeter' | 'blockfrost' | 'blockfrost-url' | 'yaci' }>,
   network: Network,
+  origin: string | undefined = browserOrigin(),
 ): string {
   if (config.kind === 'demeter') return demeterUrl(network, config.apiKey)
   if (config.kind === 'blockfrost') return `https://cardano-${network}.blockfrost.io/api/v0`
+  if (config.kind === 'yaci') return yaciBaseUrl(config, origin)
   return config.url.replace(/\/+$/, '')
 }
 
@@ -492,7 +579,7 @@ export function createChainProvider(
   retryOptions?: RateLimitRetryOptions,
 ): VigilProvider {
   if (config.kind === 'yaci') {
-    const provider = new YaciProvider(config.url)
+    const provider = new YaciProvider(yaciBaseUrl(config, origin))
     installProviderHttpGuards(provider, retryOptions)
     return provider
   }
@@ -542,9 +629,13 @@ export function createBrowserPoolSource(
   fetchImpl?: typeof fetch,
   origin: string | undefined = browserOrigin(),
   retryOptions?: RateLimitRetryOptions,
+  devnetServiceUrl?: string | null,
 ): PoolSource | null {
-  if (config.kind === 'yaci') return null
   const wrappedFetch = createRetryFetch(fetchImpl ?? globalThis.fetch, retryOptions)
+  if (config.kind === 'yaci') {
+    const svc = devnetServiceUrl ?? devnetServiceUrlFromEnv(origin)
+    return svc ? simulatorPoolSource(svc, { fetch: wrappedFetch }) : null
+  }
   if (config.kind === 'koios') {
     return koiosPoolSource(koiosBaseUrl(config, network, origin), config.token, { network, fetch: wrappedFetch })
   }
@@ -562,7 +653,7 @@ export function createBrowserMetadataSource(
   network: Network,
   origin: string | undefined = browserOrigin(),
 ): MetadataLabelSource {
-  if (config.kind === 'yaci') return { kind: 'yaci', url: config.url }
+  if (config.kind === 'yaci') return { kind: 'yaci', url: yaciBaseUrl(config, origin) }
   if (config.kind === 'koios') {
     return { kind: 'koios', url: koiosBaseUrl(config, network, origin), token: config.token }
   }
@@ -589,7 +680,7 @@ function unwrapJsonObject(s: string): Record<string, unknown> | null {
   }
 }
 
-function hasHttpStatus(err: unknown, codes: readonly number[]): boolean {
+export function hasHttpStatus(err: unknown, codes: readonly number[]): boolean {
   const wanted = new Set(codes)
   const codePattern = new RegExp(`\\b(?:HTTP|status(?:\\s+code)?)\\s+(?:${codes.join('|')})\\b`, 'i')
   const want429 = wanted.has(429)
@@ -826,6 +917,14 @@ export function formatBrowserProviderError(
     return new Error(context === 'build' ? RATE_LIMIT_BUILD_MESSAGE : RATE_LIMIT_MESSAGE)
   }
   const texts = collectErrorTexts(err)
+  if (
+    config?.kind === 'yaci' &&
+    (hasHttpStatus(err, [500, 502, 503, 504]) ||
+      texts.some((t) => PROVIDER_TROUBLE_PATTERNS.some((re) => re.test(t))) ||
+      texts.some((t) => UNREACHABLE_PATTERNS.some((re) => re.test(t))))
+  ) {
+    return new Error(DEVNET_UNREACHABLE_MESSAGE)
+  }
   if (texts.some((t) => PROVIDER_TROUBLE_PATTERNS.some((re) => re.test(t)))) {
     return new Error(PROVIDER_TROUBLE_MESSAGE)
   }

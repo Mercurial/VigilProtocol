@@ -1,5 +1,7 @@
 // The data contract between the UI and Vigil's API. Lovelace amounts are bigint.
+import type { SimPoolState } from 'vigil-off-chain'
 
+export type { SimPoolState }
 export type Network = 'preprod' | 'mainnet' | 'preview'
 export type PoolHealth = 'healthy' | 'saturated' | 'retiring' | 'retired' | 'ineligible'
 
@@ -23,7 +25,6 @@ export interface Pool {
   fixedCost: bigint
   pledge: bigint
   liveStake?: bigint
-  blocksMinted?: number
   /** epoch the pool retires (retiring) or retired (retired) in */
   retiringEpoch?: number
   /** reason when ineligible for non-saturation/retirement causes (e.g. pledge not met, no blocks) */
@@ -32,6 +33,10 @@ export interface Pool {
   annualisedReturn?: number
   /** true when the pool is not in the account's group and no pool metrics are shown */
   outsideGroup?: boolean
+  /** true on the local devnet for the 4 pools running real block-producing nodes */
+  producing?: boolean
+  /** current simulated state on the local devnet */
+  simState?: SimPoolState
   /** oldest first, up to the last completed epoch */
   history: PoolEpoch[]
 }
@@ -49,10 +54,18 @@ export interface WalletSession {
   lovelace: bigint
 }
 
+export interface EpochTiming {
+  epoch: number
+  epochSlot: number
+  epochLengthSec: number
+  observedAtMs: number
+}
+
 export interface Delegation {
   pool: Pool | null
   currentEpoch: number
   checkedAt: string
+  epochTiming?: EpochTiming
 }
 
 export interface PoolGroup {
@@ -90,6 +103,8 @@ export interface Account {
   operatorPaused: boolean
   advice: Advice
   currentEpoch: number
+  /** length of one epoch in seconds (432,000 on preprod/mainnet; 60 on local devnet) */
+  epochLengthSec?: number
   /** oldest first */
   rewardHistory: RewardEpoch[]
 }
@@ -100,6 +115,10 @@ export interface ActivityItem {
   time?: string
   from: string
   to: string
+  /** full canonical bech32 pool id for logo matching when a pool has no ticker */
+  fromPoolId?: string
+  /** full canonical bech32 pool id for logo matching when a pool has no ticker */
+  toPoolId?: string
   reason: string
 }
 
@@ -128,6 +147,16 @@ export interface SetupStatus {
   deployed: boolean
   hasProvider: boolean
   providerLabel: string | null
+  /** true when connected to a local Yaci devnet */
+  isDevnet?: boolean
+  /** epoch length in seconds (432,000 on preprod/mainnet, 86,400 on preview, 60 on local devnet) */
+  epochLengthSec?: number
+  /** active operator cool-down in epochs (3 on public networks, 1 on local devnet) */
+  cooldownEpochs?: number
+  /** tickers of real block-producing pools on the local devnet, from devnet-service config */
+  producingTickers?: string[]
+  /** true when the local devnet pool simulator / service API is reachable */
+  devnetServiceAvailable?: boolean
 }
 
 /** A submitted (or possibly submitted), unconfirmed transaction. lovelace is the amount the user sees for it. */
@@ -209,4 +238,12 @@ export interface VigilApi {
   isTxConfirmed?(txHash: string): Promise<boolean>
   /** Drop cached reads so the next call fetches fresh chain state (e.g. on Retry or provider change). */
   invalidateCache?(): void
+  /** On a local devnet, fetch runtime deployment and epoch metadata from the devnet service. */
+  ensureReady?(): Promise<SetupStatus>
+  /** On a local devnet, read the current epoch and slot clock for the top-bar countdown. */
+  getEpochTiming?(): Promise<EpochTiming | null>
+  /** On a local devnet, change a simulated pool's state (`healthy`, `saturated`, `retiring`, `stopped`). */
+  setDevnetPoolState?(poolId: string, state: SimPoolState): Promise<void>
+  /** On a local devnet, top up the built-in devnet wallet via the faucet (default 10,000 ADA). */
+  topUpDevnetWallet?(ada?: number): Promise<void>
 }

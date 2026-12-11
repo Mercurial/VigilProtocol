@@ -5,7 +5,7 @@ import type { Account, Pool, PoolGroup, SetupStatus, WalletSession } from './api
 import { AppScreen } from './AppShell'
 import { How } from './how'
 import { Landing } from './landing'
-import { AccountPage, ActivityPage, MissingProvider, NotDeployed, OverviewPage, PoolsTable, type Actions } from './screens'
+import { AccountPage, ActivityPage, MissingProvider, NotDeployed, OverviewPage, PoolsPage, PoolsTable, type Actions } from './screens'
 import {
   canOpenTxDialog,
   dialogReqKey,
@@ -119,7 +119,6 @@ describe('UI screens and guards', () => {
     for (const pageId of ['overview', 'pools', 'account'] as const) {
       const html = renderToStaticMarkup(
         <AppScreen
-          isDemo={false}
           setup={SETUP_PREPROD}
           pageId={pageId}
           session={SESSION_MAINNET}
@@ -231,7 +230,7 @@ describe('UI screens and guards', () => {
       isDialogConfirmReady({ ...base, state: s, reqKey: reqFor(s, rev) })
 
     // Initial state: disabled before build completes, enabled once build_ok matches reqKey.
-    let s = initTxDialogState('withdraw')
+    let s = initTxDialogState()
     expect(readyFor(s)).toBe(false)
     const key0 = reqFor(s)
     s = txDialogReducer(s, { type: 'build_started', key: key0 })
@@ -359,24 +358,63 @@ describe('UI screens and guards', () => {
     expect(mainnetHtml).not.toContain('preprod.cardanoscan.io')
   })
 
-  it('omits Demo links from landing and /how navigation and footers while keeping them on unconfigured setup screens', () => {
+  it('omits Demo links everywhere and points unconfigured setup screens at just dev', () => {
     const landingHtml = renderToStaticMarkup(<Landing />)
     expect(landingHtml).toContain('class="particles"')
     expect(landingHtml).toContain('01 / 04')
     expect(landingHtml).toContain('04 / 04')
-    expect(landingHtml).not.toContain('/app?demo')
-    expect(landingHtml).not.toContain('Try demo')
+    expect(landingHtml).not.toMatch(/demo/i)
 
     const howHtml = renderToStaticMarkup(<How />)
     expect(howHtml).toContain('class="particles"')
-    expect(howHtml).not.toContain('/app?demo')
-    expect(howHtml).not.toContain('Try demo')
+    expect(howHtml).not.toMatch(/demo/i)
 
     const missingHtml = renderToStaticMarkup(<MissingProvider network="preprod" onConfigure={() => {}} />)
-    expect(missingHtml).toContain('/app?demo')
+    expect(missingHtml).toContain('just dev')
+    expect(missingHtml).toContain('Configure provider')
+    expect(missingHtml).not.toMatch(/demo/i)
 
     const notDeployedHtml = renderToStaticMarkup(<NotDeployed network="preprod" />)
-    expect(notDeployedHtml).toContain('/app?demo')
-    expect(notDeployedHtml).toContain('Open Demo (sample data)')
+    expect(notDeployedHtml).toContain('just dev')
+    expect(notDeployedHtml).not.toMatch(/demo/i)
+  })
+
+  it('shows devnet simulation controls and notices only when isDevnet is true', () => {
+    const producingPool: Pool = { ...POOL_GRADA, ticker: 'NORTH', producing: true, simState: 'healthy' }
+    const group: PoolGroup = { ...GROUP, pools: [producingPool] }
+    const acc = makeAccount({ group, pool: producingPool })
+
+    const preprodOverview = renderToStaticMarkup(
+      <OverviewPage session={SESSION_PREPROD} account={acc} activity={[]} actions={NOOP_ACTIONS} />,
+    )
+    expect(preprodOverview).not.toContain('Make something happen to your pool')
+    expect(preprodOverview).not.toContain('Stop producing blocks')
+
+    const devnetOverview = renderToStaticMarkup(
+      <OverviewPage
+        session={SESSION_PREPROD}
+        account={acc}
+        activity={[]}
+        actions={NOOP_ACTIONS}
+        isDevnet
+        onSetPoolState={() => {}}
+      />,
+    )
+    expect(devnetOverview).toContain('Make something happen to your pool')
+    expect(devnetOverview).toContain('Stop producing blocks')
+    expect(devnetOverview).toContain('Announce retirement')
+    expect(devnetOverview).toContain('Push over 90% saturation')
+
+    const preprodPools = renderToStaticMarkup(<PoolsPage groups={[group]} currentId={producingPool.id} />)
+    expect(preprodPools).not.toContain('Devnet: pool numbers are simulated')
+    expect(preprodPools).not.toContain('Pays rewards on this devnet')
+    expect(preprodPools).not.toContain('Simulate')
+
+    const devnetPools = renderToStaticMarkup(
+      <PoolsPage groups={[group]} currentId={producingPool.id} isDevnet onSetPoolState={() => {}} />,
+    )
+    expect(devnetPools).toContain('Devnet: pool numbers are simulated')
+    expect(devnetPools).toContain('Pays rewards on this devnet')
+    expect(devnetPools).toContain('Simulate')
   })
 })

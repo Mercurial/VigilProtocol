@@ -42,10 +42,21 @@ test-frontend-e2e: build-on-chain build-off-chain
     @echo '{{BOLD + CYAN}}▶ frontend · live E2E · Yaci DevKit{{NORMAL}}'
     @just -f frontend/Justfile test-e2e
 
+# Real Chromium browser E2E against the full local devnet stack (not part of `just test`).
+test-e2e: build-on-chain build-off-chain
+    @echo '{{BOLD + CYAN}}▶ vigil · browser E2E · Playwright + Yaci DevKit{{NORMAL}}'
+    @just -f frontend/Justfile test-browser-e2e
+
 # Serve the web app locally from a fresh clone (builds blueprint + off-chain, installs frontend, runs Vite).
+# Joins a running local devnet automatically when ../.env has INDEXER_URL; otherwise targets preprod.
 frontend: build-on-chain build-off-chain
     @echo '{{BOLD + CYAN}}▶ frontend · serving · Vite{{NORMAL}}'
     @just -f frontend/Justfile dev
+
+# Run the full local Vigil stack: devnet (4 producing + 28 simulated pools), operator service, and web app.
+dev: build-on-chain build-off-chain
+    @echo '{{BOLD + CYAN}}▶ vigil · local devnet + operator + web app{{NORMAL}}'
+    @sh devnet/scripts/dev.sh
 
 # --- Devnet (Yaci DevKit) ---
 test-integration:

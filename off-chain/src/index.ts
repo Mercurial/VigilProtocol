@@ -13,3 +13,4 @@ export * from "./metadata.js";
 export * from "./optimizer.js";
 export * from "./pools.js";
 export * from "./settings.js";
+export * from "./simulator.js";

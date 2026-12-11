@@ -3,7 +3,7 @@
 
 export const LOVELACE_PER_ADA = 1_000_000n
 export const DEPOSIT_LOVELACE = 2_000_000n
-/** Illustrative fallback minimum for static examples and demo mode; live accounts supply computed `minFeeLovelace`. */
+/** Illustrative fallback minimum for static examples; live accounts supply computed `minFeeLovelace`. */
 export const MIN_WITHDRAWAL_FEE = 1_000_000n
 export const MIN_DEPOSIT = 5_000_000n
 export const KEEP_IN_WALLET = 5_000_000n

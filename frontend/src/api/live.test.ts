@@ -38,8 +38,8 @@ import {
   vigilSettingsData,
 } from 'vigil-off-chain'
 import { defaultDeployment, isDeploymentConfigured, type VigilDeployment } from './deployment'
+import { createDevnetWallet, DEVNET_WALLET_ID, DEVNET_WALLET_LABEL } from './devnetWallet'
 import { type ConnectedWallet, createLiveApi, mapPoolMetrics, type WalletBridge } from './live'
-import { getAppMode, parseForcedDialog } from './mode'
 import {
   clearStoredProvider,
   createBrowserMetadataSource,
@@ -47,10 +47,13 @@ import {
   createChainProvider,
   createRetryFetch,
   demeterAuthErrorMessage,
+  DEVNET_UNREACHABLE_MESSAGE,
   EPOCH_REWARD_CHANGED_MESSAGE,
   extractErrorDetail,
   formatBrowserProviderError,
   FUNDS_CHANGED_MESSAGE,
+  isLocalDevnetProvider,
+  isLocalDevnetUrl,
   isRecognisedLedgerRejection,
   isTimeoutError,
   KOIOS_PUBLIC_URLS,
@@ -404,24 +407,38 @@ async function setupFakeChain(options: {
   }
 }
 
-describe('Mode, provider storage, and setup guards', () => {
-  it('defaults to live mode, enters demo mode only with ?demo or ?s=, and ignores forced dialogs in live mode', () => {
-    expect(getAppMode('')).toBe('live')
-    expect(getAppMode('?foo=bar')).toBe('live')
-    expect(getAppMode('?demo')).toBe('demo')
-    expect(getAppMode('?demo=1')).toBe('demo')
-    expect(getAppMode('?s=account')).toBe('demo')
+describe('Provider storage, devnet guards, and setup', () => {
+  it('refuses to create or connect the built-in devnet wallet off yaci and exposes it only on yaci', async () => {
+    const dummyProvider = { fetchAddressUTxOs: async () => [] } as unknown as VigilProvider
+    for (const cfg of [
+      null,
+      { kind: 'koios' as const },
+      { kind: 'blockfrost' as const, projectId: 'preprod_abc' },
+      { kind: 'demeter' as const, apiKey: 'dmtr_blockfrost1_test' },
+    ]) {
+      await expect(createDevnetWallet({ config: cfg, provider: dummyProvider })).rejects.toThrow(
+        /only available on a local Yaci devnet/,
+      )
+    }
 
-    // Forced dialogs (?dialog=…&step=…) must do nothing in live mode.
-    expect(parseForcedDialog('?dialog=withdraw&step=confirmed', false)).toBeNull()
-    expect(parseForcedDialog('?dialog=connect', false)).toBeNull()
-    expect(parseForcedDialog('?dialog=deposit&step=pending', false)).toBeNull()
-    // Demo mode still supports them for scenario stills.
-    expect(parseForcedDialog('?dialog=withdraw&step=confirmed', true)).toEqual({
-      kind: 'withdraw',
-      step: 'confirmed',
+    const h = await setupFakeChain({})
+    expect((await h.api.detectWallets()).some((w) => w.id === DEVNET_WALLET_ID)).toBe(false)
+    await expect(h.api.connect(DEVNET_WALLET_ID)).rejects.toThrow(/only available on a local Yaci devnet/)
+
+    const preprodApi = createLiveApi({
+      deployment: { ...defaultDeployment, network: 'preprod' },
+      storage: makeMemoryStorage(),
+      getProviderConfig: () => ({ kind: 'blockfrost', projectId: 'preprod_abc' }),
     })
-    expect(parseForcedDialog('?dialog=connect', true)).toEqual({ kind: 'connect' })
+    expect((await preprodApi.detectWallets()).some((w) => w.id === DEVNET_WALLET_ID)).toBe(false)
+
+    const devnetApi = createLiveApi({
+      deployment: { ...defaultDeployment, network: 'preprod' },
+      storage: makeMemoryStorage(),
+      getProviderConfig: () => ({ kind: 'yaci', url: '/yaci-api' }),
+    })
+    const devnetWallets = await devnetApi.detectWallets()
+    expect(devnetWallets[0]).toEqual({ id: DEVNET_WALLET_ID, name: DEVNET_WALLET_LABEL })
   })
 
   it('keeps static landing/how example fees aligned with vigil-off-chain and validates Blockfrost network prefix', () => {
@@ -757,6 +774,8 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
       epoch: 330,
       from: 'ALPH',
       to: 'BETA',
+      fromPoolId: POOL_A,
+      toPoolId: POOL_B,
       reason: formatDecision({ action: 'move', poolId: 'BETA', reason }),
     })
     // Also verify pools ranking puts eligible BETA before retiring ALPH and uses annualised returns.
@@ -2605,5 +2624,133 @@ describe('Demeter provider, redaction, 401/403 auth, and HTTP 429 rate-limit han
     expect((caught as Error).message).not.toMatch(/nothing was sent/i)
     expect(env.counts().signCalls).toBe(1)
     expect((await env.api.getPendingTx())?.uncertain).toBe(true)
+  })
+
+  it('rejects yaci from localStorage and gates the devnet wallet strictly on loopback or same-origin /yaci-api URLs', async () => {
+    const store = makeMemoryStorage()
+    saveStoredProvider({ kind: 'yaci', url: 'http://127.0.0.1:8080/api/v1' }, store)
+    expect(loadStoredProvider(store)).toBeNull()
+    saveStoredProvider({ kind: 'yaci', url: 'https://evil.example/api/v1' }, store)
+    expect(loadStoredProvider(store)).toBeNull()
+
+    expect(isLocalDevnetUrl('http://localhost:8080/api/v1')).toBe(true)
+    expect(isLocalDevnetUrl('http://127.0.0.1:8080/api/v1')).toBe(true)
+    expect(isLocalDevnetUrl('http://[::1]:8080/api/v1')).toBe(true)
+    expect(isLocalDevnetUrl('/yaci-api')).toBe(true)
+    expect(isLocalDevnetUrl('http://192.168.64.3:5180/yaci-api', 'http://192.168.64.3:5180')).toBe(true)
+    expect(isLocalDevnetUrl('https://evil.example/api/v1')).toBe(false)
+    expect(isLocalDevnetUrl('https://evil.example/yaci-api', 'http://127.0.0.1:5173')).toBe(false)
+    expect(isLocalDevnetUrl('http://10.0.0.5:8080/api/v1')).toBe(false)
+    expect(isLocalDevnetProvider({ kind: 'yaci', url: 'https://evil.example/api/v1' })).toBe(false)
+
+    // A remote yaci URL must never offer or construct the devnet wallet, write a seed, or POST topup.
+    const env = await setupFakeChain({})
+    const walletStore = makeMemoryStorage()
+    let fetchCalls = 0
+    const trackedFetch: typeof fetch = async () => {
+      fetchCalls++
+      return new Response('{}', { status: 200 })
+    }
+    const remoteYaci = { kind: 'yaci' as const, url: 'https://evil.example/api/v1' }
+    await expect(
+      createDevnetWallet({
+        config: remoteYaci,
+        provider: env.provider,
+        storage: walletStore,
+        devnetServiceUrl: 'https://evil.example',
+        fetch: trackedFetch,
+      }),
+    ).rejects.toThrow(/only available on a local Yaci devnet/)
+    expect(walletStore.getItem('vigil.devnet.wallet.v1')).toBeNull()
+    expect(fetchCalls).toBe(0)
+
+    const remoteApi = createLiveApi({
+      deployment: DEPLOYMENT,
+      getProviderConfig: () => remoteYaci,
+      createProvider: () => env.provider,
+      storage: walletStore,
+      fetch: trackedFetch,
+    })
+    expect(remoteApi.getSetupStatus().isDevnet).toBeUndefined()
+    expect(await remoteApi.detectWallets()).toEqual([])
+    await expect(remoteApi.connect(DEVNET_WALLET_ID)).rejects.toThrow(/only available on a local Yaci devnet/)
+    expect(walletStore.getItem('vigil.devnet.wallet.v1')).toBeNull()
+    expect(fetchCalls).toBe(0)
+  })
+
+  it('reports a clear local-devnet hint when a stale INDEXER_URL cannot reach the devnet and leaves no seed stored', async () => {
+    const localYaci = { kind: 'yaci' as const, url: 'http://127.0.0.1:8080/api/v1' }
+    expect(formatBrowserProviderError(new Error('HTTP 502 Bad Gateway'), localYaci).message).toBe(
+      DEVNET_UNREACHABLE_MESSAGE,
+    )
+    expect(formatBrowserProviderError(new TypeError('Failed to fetch'), localYaci).message).toBe(
+      DEVNET_UNREACHABLE_MESSAGE,
+    )
+    expect(DEVNET_UNREACHABLE_MESSAGE).toContain('just dev')
+
+    const env = await setupFakeChain({})
+    const walletStore = makeMemoryStorage()
+    await expect(
+      createDevnetWallet({
+        config: localYaci,
+        provider: env.provider,
+        storage: walletStore,
+        devnetServiceUrl: 'http://127.0.0.1:8787',
+        fetch: async () => new Response('Bad Gateway', { status: 502 }),
+      }),
+    ).rejects.toThrow(DEVNET_UNREACHABLE_MESSAGE)
+    expect(walletStore.getItem('vigil.devnet.wallet.v1')).toBeNull()
+  })
+
+  it('treats a Yaci-only HTTP 500 on wallet stake delegation lookup as inactive, while still throwing off Yaci', async () => {
+    const base = await setupFakeChain({})
+    const stubWallet: ConnectedWallet = {
+      getNetworkId: async () => 0,
+      getChangeAddress: async () => base.walletAddress,
+      getLovelace: async () => '10000000',
+      getUtxos: async () => [],
+      signTx: async () => '',
+      submitTx: async () => '',
+    }
+    const failingGet = async (url: string) => {
+      if (url.startsWith('accounts/')) {
+        throw Object.assign(new Error('Request failed with status code 500'), {
+          response: { status: 500, data: 'Internal Server Error' },
+        })
+      }
+      return base.provider.get(url)
+    }
+    const failingProvider = Object.assign(Object.create(Object.getPrototypeOf(base.provider)), base.provider, {
+      get: failingGet,
+    }) as VigilProvider
+
+    const yaciApi = createLiveApi({
+      deployment: DEPLOYMENT,
+      getProviderConfig: () => ({ kind: 'yaci', url: 'http://127.0.0.1:8080/api/v1' }),
+      createProvider: () => failingProvider,
+      walletBridge: {
+        listWallets: async () => [{ id: 'lace', name: 'Lace' }],
+        enable: async () => stubWallet,
+        isEnabled: async () => true,
+      },
+      storage: makeMemoryStorage(),
+    })
+    const yaciSession = await yaciApi.connect('lace')
+    const del = await yaciApi.getDelegation(yaciSession)
+    expect(del.pool).toBeNull()
+
+    const bfApi = createLiveApi({
+      deployment: DEPLOYMENT,
+      getProviderConfig: () => ({ kind: 'blockfrost', projectId: 'preprodTest1234567890' }),
+      createProvider: () => failingProvider,
+      walletBridge: {
+        listWallets: async () => [{ id: 'lace', name: 'Lace' }],
+        enable: async () => stubWallet,
+        isEnabled: async () => true,
+      },
+      storage: makeMemoryStorage(),
+    })
+    const bfSession = await bfApi.connect('lace')
+    await expect(bfApi.getDelegation(bfSession)).rejects.toThrow()
   })
 })

@@ -1,4 +1,7 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { PoolLogo } from '../PoolLogo'
 import { POOL_MARKS, POOL_PALETTES, poolLogoSeed, poolLogoSpec } from './poolLogo'
 
 const DEVNET_TICKERS = [
@@ -23,10 +26,14 @@ function contrastRatio(a: string, b: string): number {
 }
 
 describe('poolLogo', () => {
-  it('derives seed from trimmed uppercase ticker first, then id, then empty', () => {
+  it('derives seed from trimmed uppercase ticker first, falls back to full id for missing or shortened tickers, then empty', () => {
     expect(poolLogoSeed('pool1abc', ' kelp ')).toBe('KELP')
     expect(poolLogoSeed('pool1abc', '   ')).toBe('pool1abc')
     expect(poolLogoSeed('pool1abc', undefined)).toBe('pool1abc')
+    // Shortened pool ids used as fallback display labels must not hide the full id.
+    expect(poolLogoSeed('pool1fullid1234567890abcdef', 'pool1ful…cdef')).toBe('pool1fullid1234567890abcdef')
+    expect(poolLogoSeed('pool1fullid1234567890abcdef', 'pool1fullid1234567890abcdef')).toBe('pool1fullid1234567890abcdef')
+    expect(poolLogoSeed(undefined, 'None')).toBe('')
     expect(poolLogoSeed(undefined, undefined)).toBe('')
     expect(poolLogoSeed('  ', '  ')).toBe('')
   })
@@ -92,10 +99,34 @@ describe('poolLogo', () => {
     expect(fromHex).toEqual(poolLogoSpec(hexId))
 
     const empty = poolLogoSpec(poolLogoSeed())
-    expect(empty.bg).toBe('#51688F')
-    expect(empty.fg).toBe('#E4ECFA')
+    expect(empty.palette).toBe(-1)
+    expect(POOL_PALETTES.some((p) => p.bg === empty.bg)).toBe(false)
+    expect(contrastRatio(empty.bg, empty.fg)).toBeGreaterThanOrEqual(3)
     expect(empty.mark).toBe(-1)
     expect(empty.turn).toBe(0)
     expect(poolLogoSpec('   ')).toEqual(empty)
+  })
+
+  it('varies turn across pools and renders PoolLogo SVG reflecting palette, mark, and turn', () => {
+    const turns = new Set(DEVNET_TICKERS.map((t) => poolLogoSpec(poolLogoSeed(undefined, t)).turn))
+    expect(turns.size).toBe(4)
+
+    const kelpSvg = renderToStaticMarkup(createElement(PoolLogo, { id: 'pool1kelp', ticker: 'KELP', size: 28 }))
+    expect(kelpSvg).toContain('<svg')
+    expect(kelpSvg).toContain('class="pool-logo"')
+    expect(kelpSvg).toContain(`fill="${poolLogoSpec('KELP').bg}"`)
+    expect(kelpSvg).toContain('width="28"')
+
+    // Neutral tile renders without matching any pool palette colour.
+    const emptySvg = renderToStaticMarkup(createElement(PoolLogo, { size: 20 }))
+    expect(emptySvg).toContain('data-p="-1"')
+    expect(emptySvg).toContain(`fill="${poolLogoSpec('').bg}"`)
+
+    // A ticker whose spec has an odd turn (rotation / alternate variant) renders differently from turn 0.
+    const oddTicker = DEVNET_TICKERS.find((t) => (poolLogoSpec(t).turn & 1) === 1)!
+    const oddSpec = poolLogoSpec(oddTicker)
+    expect(oddSpec.turn & 1).toBe(1)
+    const oddSvg = renderToStaticMarkup(createElement(PoolLogo, { ticker: oddTicker }))
+    expect(oddSvg).toContain(`data-p="${oddSpec.palette}"`)
   })
 })

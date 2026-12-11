@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import type { ReactNode, RefObject } from 'react'
+import { getLightNetworkInfo } from './api/devnetEnv'
 import { Particles } from './particles'
 import { Link } from './router'
 import { IconArrow, Logo } from './ui'
@@ -308,6 +309,11 @@ function Caption({ n, title, children }: { n: string; title: string; children?: 
 
 export function Landing() {
   const counter = useRef<SVGTSpanElement>(null)
+  const { isDevnet, network } = getLightNetworkInfo()
+  const netChip = isDevnet ? 'Cardano devnet' : `Cardano ${network}`
+  const footNet = isDevnet
+    ? 'Vigil · Cardano devnet · test ADA only'
+    : `Vigil MVP · Cardano ${network}${network !== 'mainnet' ? ' · test ADA only' : ''}`
 
   useEffect(() => {
     window.addEventListener('scroll', schedule, { passive: true })
@@ -344,7 +350,7 @@ export function Landing() {
           <div className="lhero-bg" />
           <div className="lhero-in">
             <div className="lhero-text">
-              <p className="hhero-kicker"><span className="chip-dot" />Cardano preprod</p>
+              <p className="hhero-kicker"><span className="chip-dot" />{netChip}</p>
               <h1>Your stake moves when your pool fails. <span>Your ADA never does.</span></h1>
               <p className="lhero-lead">A staking account that re-delegates for you and cannot spend your funds.</p>
               <div className="lhero-actions">
@@ -412,7 +418,7 @@ export function Landing() {
 
       <footer className="hfoot">
         <div className="hfoot-in">
-          <span className="hfoot-brand"><Logo /><span>Vigil MVP · Cardano preprod · test ADA only</span></span>
+          <span className="hfoot-brand"><Logo /><span>{footNet}</span></span>
         </div>
       </footer>
     </div>

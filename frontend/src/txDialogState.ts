@@ -35,18 +35,14 @@ export type TxDialogAction =
   | { type: 'submit_error'; error: string }
   | { type: 'retry_build' }
 
-export function initTxDialogState(
-  kind: TxKind,
-  forced?: TxStep | 'rejected',
-  demoHash = '',
-): TxDialogState {
+export function initTxDialogState(): TxDialogState {
   return {
-    signing: forced === 'signing',
+    signing: false,
     refreshing: false,
-    tx: forced === 'pending' || forced === 'confirmed' ? { kind, txHash: demoHash } : null,
+    tx: null,
     checkingTx: null,
     uncertainTx: null,
-    notice: forced === 'rejected' ? 'rejected' : 'none',
+    notice: 'none',
     error: null,
     buildRev: 0,
     build: null,

@@ -47,7 +47,7 @@ export interface PoolLogoSpec {
 
 export const POOL_LOGO_SALT = 'vigil-361528:'
 
-const STEEL_INDEX = 10
+const NEUTRAL_TILE = { bg: '#3B4559', fg: '#C8D3E6' } as const
 const FACET_COLOR = 'rgba(0,0,0,0.14)'
 
 function fnv1a32(input: string): number {
@@ -59,24 +59,28 @@ function fnv1a32(input: string): number {
   return h >>> 0
 }
 
-/** Prefer upper-cased trimmed ticker so the same pool name matches across chains and landing; fall back to pool id. */
+/**
+ * Prefer upper-cased trimmed ticker so the same pool name matches across chains and landing;
+ * fall back to the full pool id when there is no real ticker (ignoring shortened `pool1…` labels).
+ */
 export function poolLogoSeed(id?: string, ticker?: string): string {
   const t = ticker?.trim()
-  if (t) return t.toUpperCase()
+  if (t && !t.includes('…') && !/^pool1/i.test(t) && t.toLowerCase() !== 'none') {
+    return t.toUpperCase()
+  }
   return id?.trim() ?? ''
 }
 
-/** Deterministic visual parameters for a pool tile. Empty seed yields a neutral steel tile (mark -1 = single dot). */
+/** Deterministic visual parameters for a pool tile. Empty seed yields a neutral tile outside the 12 pool colours. */
 export function poolLogoSpec(seed: string): PoolLogoSpec {
   const clean = seed.trim()
   if (!clean) {
-    const steel = POOL_PALETTES[STEEL_INDEX]
     return {
-      palette: STEEL_INDEX,
+      palette: -1,
       mark: -1,
       turn: 0,
-      bg: steel.bg,
-      fg: steel.fg,
+      bg: NEUTRAL_TILE.bg,
+      fg: NEUTRAL_TILE.fg,
       facet: FACET_COLOR,
     }
   }
