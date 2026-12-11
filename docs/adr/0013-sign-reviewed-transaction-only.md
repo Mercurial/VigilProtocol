@@ -56,6 +56,7 @@ that `buildTx` built for the review step, or refuses to sign at all:
 
 - A wallet extension's own transaction summary remains the user's independent
   check on what `signTx` signs and is outside Vigil's control.
-- No wallet extension (Lace, Eternl, Typhon) has been tried yet. The behaviour
-  above was checked with a key wallet on the devnet and with a CIP-30 test
-  wallet injected into a browser on preprod.
+- No wallet extension (Lace, Eternl, Typhon) has been tried yet. Signing the
+  reviewed transaction was checked with a mnemonic key wallet on the devnet and
+  with a CIP-30 test wallet injected into a browser on preprod; the refusals
+  are checked in the unit and DOM tests only.

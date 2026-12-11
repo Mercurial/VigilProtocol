@@ -28,7 +28,7 @@ second signature. There are strictly three outcomes:
 - **Rejected:** `isRecognisedLedgerRejection` (`frontend/src/api/provider.ts`)
   matched a ledger predicate failure and no transient 4xx/5xx, timeout, or
   network error. Only here may the app say nothing was sent. Inputs-spent
-  answers are the exception: they first look up `txHash` on chain: found becomes
+  answers are the exception: they first look up `txHash` on chain. Found becomes
   Submitted; unseen for a hash already recorded as uncertain this session stays
   Unknown; otherwise the dialog says the transaction was not accepted and asks
   the user to check recent wallet activity without claiming "nothing was sent"

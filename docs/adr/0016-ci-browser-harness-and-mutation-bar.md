@@ -33,7 +33,7 @@ Verification is split across three layers:
   Demeter validation/redaction/retry), each guard is checked by hand during review: the
   author or the reviewer changes or removes the code and confirms that a test
   in `frontend/src/api/live.test.ts` or `frontend/src/dialogs.test.tsx` fails.
-  Not every such change is caught (20 of 24 on #24); the survivors are listed
+  Not every such change is caught (20 of 24 on #24); the survivors are described
   in the pull request's review. No mutation tool runs in CI.
 
 ## Consequences
