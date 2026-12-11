@@ -13,6 +13,8 @@ import {
   getBundledAccountValidator,
   hasBundledBlueprint,
 } from "./account.js";
+import { startDevnetService } from "./devnetService.js";
+import { runDevnetSetup } from "./devnetSetup.js";
 import {
   discoverAccounts,
   extractLastMoveEpochs,
@@ -107,6 +109,10 @@ const USAGE = {
     "[--max-saturation <n>] [--live-epochs <n>] [--recent-epochs <n>] [--min-improvement <n>] [--cooldown-epochs <n>]",
   withdraw: "usage: withdraw [--allow-zero]",
   close: "usage: close",
+  devnetSetup:
+    "usage: devnet-setup [--producers <path>] [--out-dir <dir>] [--seed <seed>]",
+  devnetService:
+    "usage: devnet-service [--dir <dir>] [--port <n>] [--host <addr>] [--interval <seconds>]",
 } as const;
 
 type ArgSpec = {
@@ -1087,6 +1093,62 @@ async function closeAccount(args: string[]): Promise<void> {
   console.log("Your ADA is still at the account address; run `reclaim` to move it to your wallet.");
 }
 
+async function devnetSetup(args: string[]): Promise<void> {
+  const flags = parseArgs(args, {
+    usage: USAGE.devnetSetup,
+    valueFlags: ["producers", "out-dir", "seed"],
+  });
+  const env = requireProviderEnv();
+  const outDir = resolve(lastFlag(flags, "out-dir") ?? "../devnet/.run");
+  const producersPath = resolve(
+    lastFlag(flags, "producers") ?? resolve(outDir, "producers.json"),
+  );
+  const seed = lastFlag(flags, "seed");
+  await runDevnetSetup({ env, producersPath, outDir, seed });
+}
+
+async function devnetService(args: string[], signal?: AbortSignal): Promise<void> {
+  const flags = parseArgs(args, {
+    usage: USAGE.devnetService,
+    valueFlags: ["dir", "port", "host", "interval"],
+  });
+  const env = requireProviderEnv();
+  const runDir = resolve(lastFlag(flags, "dir") ?? "../devnet/.run");
+  const port = parseNumberFlag(
+    flags,
+    "port",
+    8787,
+    (n) => Number.isInteger(n) && n >= 0 && n <= 65535,
+    USAGE.devnetService,
+  );
+  const host = lastFlag(flags, "host") ?? "127.0.0.1";
+  const intervalSec = parseNumberFlag(
+    flags,
+    "interval",
+    15,
+    (n) => Number.isInteger(n) && n >= 5,
+    USAGE.devnetService,
+  );
+
+  const svc = await startDevnetService({ env, runDir, port, host, intervalSec });
+
+  await new Promise<void>((resolveStop) => {
+    const shutdown = () => {
+      process.off("SIGINT", shutdown);
+      process.off("SIGTERM", shutdown);
+      signal?.removeEventListener("abort", shutdown);
+      void svc.stop().finally(resolveStop);
+    };
+    if (signal?.aborted) {
+      shutdown();
+      return;
+    }
+    process.on("SIGINT", shutdown);
+    process.on("SIGTERM", shutdown);
+    signal?.addEventListener("abort", shutdown, { once: true });
+  });
+}
+
 /** Run one CLI command. `options.signal` stops `operator --every`, as SIGINT and SIGTERM do. */
 export async function runCli(argv: string[], options?: { signal?: AbortSignal }): Promise<void> {
   const [command, ...args] = argv;
@@ -1130,10 +1192,16 @@ export async function runCli(argv: string[], options?: { signal?: AbortSignal })
     case "close":
       await closeAccount(args);
       break;
+    case "devnet-setup":
+      await devnetSetup(args);
+      break;
+    case "devnet-service":
+      await devnetService(args, options?.signal);
+      break;
     default:
       throw new Error(
         `Unknown command "${command}". ` +
-          "Use: provider-check | pools | settings-init | settings-set | open | deposit | reclaim | rebalance | operator | withdraw | close | status",
+          "Use: provider-check | pools | settings-init | settings-set | open | deposit | reclaim | rebalance | operator | withdraw | close | devnet-setup | devnet-service | status",
       );
   }
 }

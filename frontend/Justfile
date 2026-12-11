@@ -18,5 +18,8 @@ test: _install
 test-e2e: _install
     @sh scripts/devnet-e2e.sh
 
+test-browser-e2e: _install
+    @sh scripts/devnet-browser-e2e.sh
+
 clean:
-    @rm -rf node_modules dist
+    @rm -rf node_modules dist test-results

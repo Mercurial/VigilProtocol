@@ -4,6 +4,7 @@ import {
   BrowserWallet,
   type BuiltTx as MeshBuiltTx,
   cst,
+  customNetwork,
   deserializeAddress,
   KoiosProvider,
   minCoin,
@@ -23,6 +24,7 @@ import {
   decodeSettings,
   decodeVigilMetadata,
   DEFAULT_OPTIMIZER_THRESHOLDS,
+  type DevnetPublicConfig,
   epochsPerYearForNetwork,
   extractLastMoveEpochs,
   fetchAccountStatus,
@@ -37,7 +39,10 @@ import {
   type PoolSource,
   type RawMetadataEntry,
   scorePool,
+  type SerializedSimPool,
   settingsRefFor,
+  type SimPoolState,
+  type SimulatorPoolsResponse,
   type VigilConfig,
   type VigilProvider,
 } from 'vigil-off-chain'
@@ -53,6 +58,7 @@ import {
   createBrowserPoolSource,
   createChainProvider,
   createRetryFetch,
+  devnetServiceUrlFromEnv,
   EPOCH_REWARD_CHANGED_MESSAGE,
   extractErrorDetail,
   formatBrowserProviderError,
@@ -78,6 +84,7 @@ import {
   type BuildTxOptions,
   createSubmitUncertainError,
   EPOCH_REWARD_CHANGED,
+  type EpochTiming,
   type Network,
   type PendingTx,
   type Pool,
@@ -93,6 +100,10 @@ import {
   type WalletInfo,
   type WalletSession,
 } from './types'
+import { defaultEpochLengthSec } from '../lib/format'
+
+const DEVNET_WALLET_ID = 'vigil-devnet'
+const DEVNET_WALLET_LABEL = 'Devnet wallet (test keys, this machine only)'
 
 const WALLET_STORAGE_KEY = 'vigil.wallet.v1'
 const PENDING_STORAGE_KEY = 'vigil.pending.v1'
@@ -147,6 +158,8 @@ export interface LiveApiDeps {
   createProvider?: (config: ProviderConfig, network: Network) => VigilProvider
   createPoolSource?: (config: ProviderConfig, network: Network) => PoolSource | null
   createMetadataSource?: (config: ProviderConfig, network: Network) => MetadataLabelSource
+  /** Optional devnet service base URL override (defaults to Vite `/devnet-api` when running on devnet). */
+  devnetServiceUrl?: string | null
   walletBridge?: WalletBridge
   storage?: StorageLike
   fetch?: typeof fetch
@@ -414,7 +427,7 @@ interface MatchedAccount {
 }
 
 export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
-  const deployment = deps.deployment ?? defaultDeployment
+  const staticDeployment = deps.deployment ?? defaultDeployment
   const storage = deps.storage ?? browserStorage()
   const walletBridge = deps.walletBridge ?? defaultWalletBridge
   const fetchImpl = deps.fetch ?? globalThis.fetch
@@ -425,8 +438,99 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
   const submitTimeoutMs = deps.submitTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS
   const cacheTtlMs = deps.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS
   const loadTimeoutMs = deps.loadTimeoutMs ?? DEFAULT_LOAD_TIMEOUT_MS
-  const networkId = networkIdFor(deployment.network)
-  const networkInput: NetworkInput = deps.networkInput ?? deployment.network
+
+  let devnetConfig: DevnetPublicConfig | null = null
+  let devnetConfigLoaded = false
+  let devnetConfigPromise: Promise<void> | null = null
+  let resolvedDevnetNetwork: NetworkInput | null = null
+  let activeDevnetTopUp: ((ada?: number) => Promise<void>) | null = null
+  const devnetPoolMeta = new Map<string, { ticker: string; name: string; producing: boolean }>()
+
+  function activeDeployment(): VigilDeployment {
+    if (!deps.deployment && currentProviderConfig()?.kind === 'yaci' && devnetConfig?.deployment) {
+      return devnetConfig.deployment
+    }
+    return staticDeployment
+  }
+
+  function activeNetworkId(): 0 | 1 {
+    return networkIdFor(activeDeployment().network)
+  }
+
+  function activeEpochLengthSec(): number {
+    if (currentProviderConfig()?.kind === 'yaci') {
+      return devnetConfig?.epochLengthSec ?? 60
+    }
+    return defaultEpochLengthSec(activeDeployment().network)
+  }
+
+  function resolveDevnetServiceUrl(config: ProviderConfig | null): string | null {
+    if (config?.kind !== 'yaci') return null
+    if (deps.devnetServiceUrl !== undefined) return deps.devnetServiceUrl
+    return devnetServiceUrlFromEnv()
+  }
+
+  async function loadDevnetConfigIfNeeded(config: ProviderConfig | null): Promise<void> {
+    if (config?.kind !== 'yaci' || deps.deployment) return
+    const svcUrl = resolveDevnetServiceUrl(config)
+    if (!svcUrl) return
+    if (devnetConfigLoaded) return
+    if (!devnetConfigPromise) {
+      devnetConfigPromise = (async () => {
+        try {
+          const res = await fetchJsonWithTimeout<DevnetPublicConfig>(
+            `${svcUrl}/config`,
+            { method: 'GET', headers: { Accept: 'application/json' } },
+            fetchImpl,
+            5_000,
+          )
+          if (res.ok && res.data?.isDevnet && res.data.deployment) {
+            devnetConfig = res.data
+            devnetPoolMeta.clear()
+            for (const p of res.data.pools ?? []) {
+              devnetPoolMeta.set(canonicalPoolId(p.id), {
+                ticker: p.ticker,
+                name: p.name,
+                producing: Boolean(p.producing),
+              })
+            }
+          }
+        } catch {
+          // Devnet service not running (e.g. plain `just -f devnet/Justfile dev`); degrade cleanly.
+        } finally {
+          devnetConfigLoaded = true
+          devnetConfigPromise = null
+        }
+      })()
+    }
+    await devnetConfigPromise
+  }
+
+  async function resolveNetworkInput(provider: VigilProvider, config: ProviderConfig): Promise<NetworkInput> {
+    if (deps.networkInput) return deps.networkInput
+    if (config.kind !== 'yaci') return activeDeployment().network
+    if (resolvedDevnetNetwork) return resolvedDevnetNetwork
+    try {
+      const block = await readLatestBlock(provider)
+      const slot = Number(block.slot)
+      const time = Number(block.time)
+      const slotLengthMs = (devnetConfig?.slotLengthSec ?? 1) * 1000
+      const epochLength = Math.round(activeEpochLengthSec() / (slotLengthMs / 1000))
+      if (Number.isFinite(slot) && Number.isFinite(time)) {
+        resolvedDevnetNetwork = customNetwork({
+          name: 'devnet',
+          magic: 42,
+          systemStart: time * 1000 - slot * slotLengthMs,
+          slotLengthMs,
+          epochLength,
+        })
+        return resolvedDevnetNetwork
+      }
+    } catch {
+      // fall back to testnet network config
+    }
+    return activeDeployment().network
+  }
 
   let activeWallet: { id: string; name: string; wallet: ConnectedWallet } | null = null
   let cachedProviderKey: string | null = null
@@ -506,8 +610,9 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
   }
 
   function requireReady(): { config: ProviderConfig; provider: VigilProvider } {
-    if (!isDeploymentConfigured(deployment)) {
-      throw new Error(`Vigil is not deployed on ${deployment.network} yet.`)
+    const dep = activeDeployment()
+    if (!isDeploymentConfigured(dep)) {
+      throw new Error(`Vigil is not deployed on ${dep.network} yet.`)
     }
     if (!hasBundledBlueprint()) {
       throw new Error('On-chain blueprint is missing. Run `just build` first.')
@@ -521,43 +626,95 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       return { config, provider: cachedProvider }
     }
     clearCache()
+    resolvedDevnetNetwork = null
     const provider = deps.createProvider
-      ? deps.createProvider(config, deployment.network)
-      : createChainProvider(config, deployment.network, undefined, deps.rateLimitRetry)
+      ? deps.createProvider(config, dep.network)
+      : createChainProvider(config, dep.network, undefined, deps.rateLimitRetry)
     cachedProvider = provider
     cachedProviderKey = key
     return { config, provider }
   }
 
   function getPoolSource(config: ProviderConfig): PoolSource | null {
+    const dep = activeDeployment()
     return deps.createPoolSource
-      ? deps.createPoolSource(config, deployment.network)
-      : createBrowserPoolSource(config, deployment.network, fetchImpl, undefined, deps.rateLimitRetry)
+      ? deps.createPoolSource(config, dep.network)
+      : createBrowserPoolSource(
+          config,
+          dep.network,
+          fetchImpl,
+          undefined,
+          deps.rateLimitRetry,
+          resolveDevnetServiceUrl(config),
+        )
   }
 
   function getMetadataSource(config: ProviderConfig): MetadataLabelSource {
+    const dep = activeDeployment()
     return deps.createMetadataSource
-      ? deps.createMetadataSource(config, deployment.network)
-      : createBrowserMetadataSource(config, deployment.network)
+      ? deps.createMetadataSource(config, dep.network)
+      : createBrowserMetadataSource(config, dep.network)
   }
 
   async function readSettings(provider: VigilProvider, config: ProviderConfig): Promise<VigilConfig> {
     return cached('settings', async () => {
-      const ref = settingsRefFor(deployment, networkId)
+      const dep = activeDeployment()
+      const ref = settingsRefFor(dep, activeNetworkId())
       try {
         const utxo = await findSettingsUtxo(provider, ref)
         if (!utxo?.output.plutusData) {
-          throw new Error(`Vigil Settings UTxO not found on ${deployment.network}.`)
+          throw new Error(`Vigil Settings UTxO not found on ${dep.network}.`)
         }
         return decodeSettings(utxo.output.plutusData).state.config
       } catch (err) {
-        throw formatBrowserProviderError(err, config, deployment.network)
+        throw formatBrowserProviderError(err, config, dep.network)
       }
     })
   }
 
   async function readLatestBlock(provider: VigilProvider) {
     return cached('latestBlock', () => fetchLatestBlock(provider))
+  }
+
+  async function readEpochTiming(provider: VigilProvider, config: ProviderConfig): Promise<EpochTiming | null> {
+    if (config.kind !== 'yaci') return null
+    const svcUrl = resolveDevnetServiceUrl(config)
+    if (svcUrl) {
+      try {
+        const res = await fetchJsonWithTimeout<{
+          epoch?: number
+          epochSlot?: number
+          epochLengthSec?: number
+        }>(`${svcUrl}/health`, { method: 'GET', headers: { Accept: 'application/json' } }, fetchImpl, 5_000)
+        if (res.ok && typeof res.data.epoch === 'number') {
+          return {
+            epoch: res.data.epoch,
+            epochSlot: typeof res.data.epochSlot === 'number' ? res.data.epochSlot : 0,
+            epochLengthSec:
+              typeof res.data.epochLengthSec === 'number' && res.data.epochLengthSec > 0
+                ? res.data.epochLengthSec
+                : activeEpochLengthSec(),
+            observedAtMs: now(),
+          }
+        }
+      } catch {
+        // fall through to latest block
+      }
+    }
+    try {
+      const block = (await provider.get('blocks/latest')) as { epoch?: number; epoch_slot?: number }
+      if (typeof block?.epoch === 'number') {
+        return {
+          epoch: block.epoch,
+          epochSlot: typeof block.epoch_slot === 'number' ? block.epoch_slot : 0,
+          epochLengthSec: activeEpochLengthSec(),
+          observedAtMs: now(),
+        }
+      }
+    } catch {
+      // best effort
+    }
+    return null
   }
 
   async function readProtoParams(provider: VigilProvider, epoch: number) {
@@ -574,21 +731,66 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
   ): Promise<{ groups: PoolGroup[]; metricsByGroup: Map<string, PoolMetrics[]>; poolIndex: Map<string, Pool> }> {
     const key = `groupMetrics:${JSON.stringify(settings.groups)}`
     return cached(key, async () => {
+      const dep = activeDeployment()
       const source = getPoolSource(config)
       const metricsByGroup = new Map<string, PoolMetrics[]>()
       const poolIndex = new Map<string, Pool>()
       const groups: PoolGroup[] = []
+      const simById = new Map<string, SerializedSimPool>()
 
       const entries = Object.entries(settings.groups)
       const uniqueIds = [...new Set(entries.flatMap(([, ids]) => ids.map((id) => canonicalPoolId(id))))]
       const byId = new Map<string, PoolMetrics>()
       if (uniqueIds.length > 0) {
         let fetched: PoolMetrics[]
-        if (source) {
+        const svcUrl = resolveDevnetServiceUrl(config)
+        const useSimulator = config.kind === 'yaci' && Boolean(svcUrl) && !deps.createPoolSource &&
+          (devnetConfig !== null || Boolean(deps.devnetServiceUrl))
+        if (useSimulator && svcUrl) {
+          try {
+            const res = await fetchJsonWithTimeout<SimulatorPoolsResponse>(
+              `${svcUrl}/pools`,
+              { method: 'GET', headers: { Accept: 'application/json' } },
+              retryFetch,
+              DEFAULT_FETCH_TIMEOUT_MS,
+            )
+            if (!res.ok || !Array.isArray(res.data?.pools)) {
+              throw new Error(`Devnet pool simulator /pools failed with HTTP ${res.ok ? 200 : res.status}`)
+            }
+            for (const row of res.data.pools) {
+              const cid = canonicalPoolId(row.id)
+              simById.set(cid, row)
+              devnetPoolMeta.set(cid, {
+                ticker: row.ticker,
+                name: row.name,
+                producing: Boolean(row.producing),
+              })
+            }
+            fetched = uniqueIds.map((id) => {
+              const row = simById.get(id)
+              if (!row) return syntheticDevnetMetrics(id, currentEpoch)
+              return {
+                id,
+                ticker: row.ticker,
+                name: row.name,
+                retired: Boolean(row.retired),
+                retiringEpoch: row.retiringEpoch,
+                saturation: row.saturation,
+                margin: row.margin,
+                fixedCost: BigInt(row.fixedCost),
+                pledge: BigInt(row.pledge),
+                pledgeMet: Boolean(row.pledgeMet),
+                recent: row.recent,
+              }
+            })
+          } catch (err) {
+            throw formatBrowserProviderError(err, config, dep.network)
+          }
+        } else if (source) {
           try {
             fetched = await source.fetchPools(uniqueIds)
           } catch (err) {
-            throw formatBrowserProviderError(err, config, deployment.network)
+            throw formatBrowserProviderError(err, config, dep.network)
           }
         } else {
           fetched = uniqueIds.map((id) => syntheticDevnetMetrics(id, currentEpoch))
@@ -601,7 +803,18 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
           .map((id) => byId.get(canonicalPoolId(id)))
           .filter((m): m is PoolMetrics => m !== undefined)
         metricsByGroup.set(groupId, metrics)
-        const ranked = rankPools(metrics, deployment.network)
+        const ranked = rankPools(metrics, dep.network).map((p) => {
+          const sim = simById.get(p.id)
+          const meta = devnetPoolMeta.get(p.id)
+          if (!sim && !meta) return p
+          return {
+            ...p,
+            ticker: sim?.ticker ?? meta?.ticker ?? p.ticker,
+            name: sim?.name ?? meta?.name ?? p.name,
+            producing: sim ? Boolean(sim.producing) : meta?.producing,
+            simState: sim?.simState,
+          }
+        })
         for (const p of ranked) poolIndex.set(p.id, p)
         groups.push({
           id: groupId,
@@ -617,13 +830,16 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
 
   async function findUserAccount(
     provider: VigilProvider,
+    config: ProviderConfig,
     settings: VigilConfig,
     session: WalletSession,
   ): Promise<MatchedAccount | null> {
     return cached(`acct:match:${session.address}`, async () => {
       const { pubKeyHash } = deserializeAddress(session.address)
       if (!pubKeyHash) return null
-      const settingsRef = settingsRefFor(deployment, networkId)
+      const dep = activeDeployment()
+      const netInput = await resolveNetworkInput(provider, config)
+      const settingsRef = settingsRefFor(dep, activeNetworkId())
       let closedCandidate: MatchedAccount | null = null
 
       for (const groupId of Object.keys(settings.groups)) {
@@ -632,13 +848,13 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
           settingsPolicy: settingsRef.policyId,
           settingsTokenName: settingsRef.tokenName,
           group: groupId,
-          feeBps: deployment.feeBps,
-          treasury: deployment.treasury,
+          feeBps: dep.feeBps,
+          treasury: dep.treasury,
         }
         const account = new VigilAccount({
           params,
           provider,
-          network: networkInput,
+          network: netInput,
           wallet: activeWallet?.wallet,
         })
         const [status, utxos] = await Promise.all([
@@ -668,10 +884,11 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     address: string,
     lovelace: bigint,
   ): WalletSession {
-    const expectedNetId = networkId
+    const dep = activeDeployment()
+    const expectedNetId = activeNetworkId()
     const network: Network =
       walletNetId === expectedNetId
-        ? deployment.network
+        ? dep.network
         : walletNetId === 1
           ? 'mainnet'
           : 'preprod'
@@ -715,6 +932,8 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     const { config, provider } = requireReady()
     if (!activeWallet) throw new Error('Connect a wallet first.')
     const wallet = activeWallet.wallet
+    const dep = activeDeployment()
+    const netInput = await resolveNetworkInput(provider, config)
 
     if (kind === 'open') {
       if (!opts.groupId || !opts.poolId) {
@@ -723,18 +942,18 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       const address = await wallet.getChangeAddress()
       const { pubKeyHash } = deserializeAddress(address)
       if (!pubKeyHash) throw new Error('Wallet address has no payment key hash.')
-      const ref = settingsRefFor(deployment, networkId)
+      const ref = settingsRefFor(dep, activeNetworkId())
       const acc = new VigilAccount({
         params: {
           ownerKeyHash: pubKeyHash,
           settingsPolicy: ref.policyId,
           settingsTokenName: ref.tokenName,
           group: opts.groupId,
-          feeBps: deployment.feeBps,
-          treasury: deployment.treasury,
+          feeBps: dep.feeBps,
+          treasury: dep.treasury,
         },
         provider,
-        network: networkInput,
+        network: netInput,
         wallet,
       })
       return acc.open(opts.poolId, wallet)
@@ -742,12 +961,12 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
 
     const session = lastSession ?? (await readWalletSession(activeWallet.id, activeWallet.name, wallet))
     const matched =
-      lastMatched ?? (await findUserAccount(provider, await readSettings(provider, config), session))
+      lastMatched ?? (await findUserAccount(provider, config, await readSettings(provider, config), session))
     if (!matched) throw new Error('No Vigil account found for this wallet.')
     const acc = new VigilAccount({
       params: matched.params,
       provider,
-      network: networkInput,
+      network: netInput,
       wallet,
     })
 
@@ -813,12 +1032,13 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
         clearAccountCache()
         return new Error(FUNDS_CHANGED_MESSAGE)
       }
-      const mapped = formatBrowserProviderError(err, config, deployment.network)
+      const dep = activeDeployment()
+      const mapped = formatBrowserProviderError(err, config, dep.network)
       if (mapped.message === PROVIDER_TROUBLE_MESSAGE || mapped.message.startsWith('Could not reach ')) {
         return mapped
       }
       const detail = extractErrorDetail(err)
-      const mappedDetail = formatBrowserProviderError(detail, config, deployment.network)
+      const mappedDetail = formatBrowserProviderError(detail, config, dep.network)
       if (mappedDetail.message !== detail) return mappedDetail
       return new Error(`Transaction rejected: ${detail}`)
     }
@@ -956,22 +1176,107 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     }
   }
 
+  function buildSetupStatus(): SetupStatus {
+    const config = currentProviderConfig()
+    const dep = activeDeployment()
+    const isDevnet = config?.kind === 'yaci'
+    return {
+      network: dep.network,
+      deployed: isDeploymentConfigured(dep),
+      hasProvider: config !== null,
+      providerLabel: config ? providerLabel(config) : null,
+      ...(isDevnet
+        ? {
+            isDevnet: true,
+            epochLengthSec: activeEpochLengthSec(),
+            devnetServiceAvailable: devnetConfig !== null,
+          }
+        : {}),
+    }
+  }
+
   return {
     getSetupStatus(): SetupStatus {
+      return buildSetupStatus()
+    },
+
+    async ensureReady(): Promise<SetupStatus> {
       const config = currentProviderConfig()
-      return {
-        network: deployment.network,
-        deployed: isDeploymentConfigured(deployment),
-        hasProvider: config !== null,
-        providerLabel: config ? providerLabel(config) : null,
+      await loadDevnetConfigIfNeeded(config)
+      return buildSetupStatus()
+    },
+
+    async getEpochTiming(): Promise<EpochTiming | null> {
+      const config = currentProviderConfig()
+      if (config?.kind !== 'yaci') return null
+      await loadDevnetConfigIfNeeded(config)
+      const { provider } = requireReady()
+      return readEpochTiming(provider, config)
+    },
+
+    async setDevnetPoolState(poolId: string, state: SimPoolState): Promise<void> {
+      const config = currentProviderConfig()
+      if (config?.kind !== 'yaci') {
+        throw new Error('Pool simulation controls are only available on a local Yaci devnet.')
       }
+      const svcUrl = resolveDevnetServiceUrl(config)
+      if (!svcUrl) {
+        throw new Error('Devnet pool simulator service is not configured.')
+      }
+      const res = await fetchImpl(`${svcUrl}/pools/${encodeURIComponent(poolId)}/state`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ state }),
+      })
+      if (!res.ok) {
+        const text = await res.text().catch(() => '')
+        throw new Error(`Failed to update pool state (HTTP ${res.status}): ${text}`)
+      }
+      clearCache()
+    },
+
+    async topUpDevnetWallet(ada = 10_000): Promise<void> {
+      const config = currentProviderConfig()
+      if (config?.kind !== 'yaci' || !activeDevnetTopUp) {
+        throw new Error('Devnet top-up is only available for the built-in Devnet wallet.')
+      }
+      await activeDevnetTopUp(ada)
+      clearAccountCache()
     },
 
     async detectWallets() {
-      return walletBridge.listWallets()
+      const detected = await walletBridge.listWallets()
+      const config = currentProviderConfig()
+      if (config?.kind === 'yaci' && !deps.walletBridge) {
+        return [{ id: DEVNET_WALLET_ID, name: DEVNET_WALLET_LABEL }, ...detected]
+      }
+      return detected
     },
 
     async connect(walletId) {
+      const config = currentProviderConfig()
+      if (walletId === DEVNET_WALLET_ID) {
+        if (config?.kind !== 'yaci') {
+          throw new Error('Devnet wallet is only available on a local Yaci devnet.')
+        }
+        await loadDevnetConfigIfNeeded(config)
+        const { provider } = requireReady()
+        // Dynamic import keeps devnetWallet out of the bundle loaded by preprod visitors.
+        const mod = await import('./devnetWallet')
+        const handle = await mod.createDevnetWallet({
+          config,
+          provider,
+          storage,
+          devnetServiceUrl: resolveDevnetServiceUrl(config),
+          fetch: fetchImpl,
+        })
+        activeDevnetTopUp = handle.topUp
+        activeWallet = { id: DEVNET_WALLET_ID, name: mod.DEVNET_WALLET_SHORT_NAME, wallet: handle.wallet }
+        lastMatched = null
+        preparedTx = null
+        storage?.setItem(WALLET_STORAGE_KEY, JSON.stringify({ id: DEVNET_WALLET_ID, name: mod.DEVNET_WALLET_SHORT_NAME }))
+        return readWalletSession(DEVNET_WALLET_ID, mod.DEVNET_WALLET_SHORT_NAME, handle.wallet)
+      }
       const wallets = await walletBridge.listWallets()
       const info = wallets.find((w) => w.id === walletId)
       let wallet: ConnectedWallet
@@ -986,6 +1291,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
         throw new Error(safeErrorMessage(err))
       }
       const name = info?.name ?? walletId
+      activeDevnetTopUp = null
       activeWallet = { id: walletId, name, wallet }
       lastMatched = null
       preparedTx = null
@@ -1002,9 +1308,27 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       try {
         const saved = JSON.parse(raw) as { id?: string; name?: string }
         if (!saved.id) return null
+        if (saved.id === DEVNET_WALLET_ID) {
+          const config = currentProviderConfig()
+          if (config?.kind !== 'yaci') return null
+          await loadDevnetConfigIfNeeded(config)
+          const { provider } = requireReady()
+          const mod = await import('./devnetWallet')
+          const handle = await mod.createDevnetWallet({
+            config,
+            provider,
+            storage,
+            devnetServiceUrl: resolveDevnetServiceUrl(config),
+            fetch: fetchImpl,
+          })
+          activeDevnetTopUp = handle.topUp
+          activeWallet = { id: DEVNET_WALLET_ID, name: mod.DEVNET_WALLET_SHORT_NAME, wallet: handle.wallet }
+          return readWalletSession(DEVNET_WALLET_ID, mod.DEVNET_WALLET_SHORT_NAME, handle.wallet)
+        }
         if (!(await walletBridge.isEnabled(saved.id))) return null
         const wallet = await walletBridge.enable(saved.id)
         const name = saved.name ?? saved.id
+        activeDevnetTopUp = null
         activeWallet = { id: saved.id, name, wallet }
         return readWalletSession(saved.id, name, wallet)
       } catch {
@@ -1037,6 +1361,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
 
     async disconnect() {
       activeWallet = null
+      activeDevnetTopUp = null
       lastSession = null
       clearAccountCache()
       storage?.removeItem(WALLET_STORAGE_KEY)
@@ -1048,7 +1373,9 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     },
 
     async getGroups() {
+      await loadDevnetConfigIfNeeded(currentProviderConfig())
       const { config, provider } = requireReady()
+      const dep = activeDeployment()
       try {
         return await withDeadline(
           (async () => {
@@ -1063,23 +1390,28 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
           'Loading pools',
         )
       } catch (err) {
-        throw formatBrowserProviderError(err, config, deployment.network)
+        throw formatBrowserProviderError(err, config, dep.network)
       }
     },
 
     async getDelegation(session) {
+      await loadDevnetConfigIfNeeded(currentProviderConfig())
       const { config, provider } = requireReady()
+      const dep = activeDeployment()
       try {
         return await withDeadline(
           cached(`acct:delegation:${session.address}`, async () => {
-            const block = await readLatestBlock(provider)
+            const [block, epochTiming] = await Promise.all([
+              readLatestBlock(provider),
+              readEpochTiming(provider, config),
+            ])
             const { stakeCredentialHash, stakeScriptCredentialHash } = deserializeAddress(session.address)
             let pool: Pool | null = null
 
             const stakeHash = stakeCredentialHash || stakeScriptCredentialHash
             if (stakeHash) {
               const isScript = !stakeCredentialHash && Boolean(stakeScriptCredentialHash)
-              const rewardAddr = serializeRewardAddress(stakeHash, isScript, networkId)
+              const rewardAddr = serializeRewardAddress(stakeHash, isScript, activeNetworkId())
               const st = await fetchAccountStatus(provider, rewardAddr)
               if (st.poolId) {
                 const norm = canonicalPoolId(st.poolId)
@@ -1092,9 +1424,13 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
                   const source = getPoolSource(config)
                   if (source) {
                     const [metrics] = await source.fetchPools([st.poolId])
-                    pool = metrics ? mapPoolMetrics(metrics, deployment.network) : null
+                    pool = metrics ? mapPoolMetrics(metrics, dep.network) : null
                   } else {
-                    pool = mapPoolMetrics(syntheticDevnetMetrics(st.poolId, block.epoch), deployment.network)
+                    const fallback = mapPoolMetrics(syntheticDevnetMetrics(st.poolId, block.epoch), dep.network)
+                    const meta = devnetPoolMeta.get(norm)
+                    pool = meta
+                      ? { ...fallback, ticker: meta.ticker, name: meta.name, producing: meta.producing }
+                      : fallback
                   }
                 }
               }
@@ -1104,18 +1440,21 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
               pool,
               currentEpoch: block.epoch,
               checkedAt: new Date(now()).toISOString(),
+              ...(epochTiming ? { epochTiming } : {}),
             }
           }),
           loadTimeoutMs,
           'Loading delegation',
         )
       } catch (err) {
-        throw formatBrowserProviderError(err, config, deployment.network)
+        throw formatBrowserProviderError(err, config, dep.network)
       }
     },
 
     async getAccount(session) {
+      await loadDevnetConfigIfNeeded(currentProviderConfig())
       const { config, provider } = requireReady()
+      const dep = activeDeployment()
       try {
         return await withDeadline(
           cached(`acct:account:${session.address}`, async () => {
@@ -1124,7 +1463,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
               readSettings(provider, config),
               readLatestBlock(provider),
             ])
-            const matched = await findUserAccount(provider, settings, session)
+            const matched = await findUserAccount(provider, config, settings, session)
             if (genFor('acct:') === startAcctGen) lastMatched = matched
             if (!matched) return null
 
@@ -1139,13 +1478,15 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
             const currentPoolId = matched.status.poolId ? canonicalPoolId(matched.status.poolId) : null
 
             // Never invent metrics or substitute another pool when the account's pool is not in its group.
+            const rawOutside = outsideGroupPool(currentPoolId)
+            const outsideMeta = currentPoolId ? devnetPoolMeta.get(currentPoolId) : undefined
             const pool: Pool =
               (currentPoolId ? group.pools.find((p) => p.id === currentPoolId) : undefined) ??
-              outsideGroupPool(currentPoolId)
+              (outsideMeta ? { ...rawOutside, ticker: outsideMeta.ticker, name: outsideMeta.name } : rawOutside)
 
             const minFeeLovelace = minCoin(
               output({
-                address: deployment.treasury,
+                address: dep.treasury,
                 value: { lovelace: 1n },
                 datum: {
                   type: 'inline',
@@ -1172,11 +1513,12 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
                     reason: formatDecision(decision),
                   }
 
-            const tickerFor = (poolId: string) => poolIndex.get(poolId)?.ticker ?? shortPoolId(poolId)
+            const tickerFor = (poolId: string) =>
+              poolIndex.get(poolId)?.ticker ?? devnetPoolMeta.get(poolId)?.ticker ?? shortPoolId(poolId)
             const rewardHistory = await cached(`acct:rewards:${matched.account.rewardAddress}`, () =>
               fetchRewardHistory(
                 config,
-                deployment.network,
+                dep.network,
                 matched.account.rewardAddress,
                 tickerFor,
                 retryFetch,
@@ -1197,6 +1539,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
               operatorPaused: settings.paused,
               advice,
               currentEpoch: block.epoch,
+              epochLengthSec: activeEpochLengthSec(),
               rewardHistory,
             }
           }),
@@ -1204,12 +1547,14 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
           'Loading account',
         )
       } catch (err) {
-        throw formatBrowserProviderError(err, config, deployment.network)
+        throw formatBrowserProviderError(err, config, dep.network)
       }
     },
 
     async getActivity(session) {
+      await loadDevnetConfigIfNeeded(currentProviderConfig())
       const { config, provider } = requireReady()
+      const dep = activeDeployment()
       try {
         return await withDeadline(
           cached(`acct:activity:${session.address}`, async () => {
@@ -1217,7 +1562,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
               readSettings(provider, config),
               readLatestBlock(provider),
             ])
-            const matched = lastMatched ?? (await findUserAccount(provider, settings, session))
+            const matched = lastMatched ?? (await findUserAccount(provider, config, settings, session))
             if (!matched) return []
 
             const [{ poolIndex }, entries] = await Promise.all([
@@ -1227,7 +1572,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
             const tickerFor = (poolId: string) => {
               try {
                 const norm = canonicalPoolId(poolId)
-                return poolIndex.get(norm)?.ticker ?? shortPoolId(norm)
+                return poolIndex.get(norm)?.ticker ?? devnetPoolMeta.get(norm)?.ticker ?? shortPoolId(norm)
               } catch {
                 return shortPoolId(poolId)
               }
@@ -1239,14 +1584,18 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
                 const parsed = decodeVigilMetadata(raw.metadata)
                 if (parsed.type !== 'rebalance') continue
                 if (parsed.accountHash !== matched.account.scriptHash) continue
+                const fromPoolId = parsed.fromPool ? canonicalPoolId(parsed.fromPool) : undefined
+                const toPoolId = canonicalPoolId(parsed.toPool)
                 items.push({
                   txHash: raw.txHash,
                   epoch: parsed.epoch ?? 0,
-                  from: parsed.fromPool ? tickerFor(parsed.fromPool) : 'None',
-                  to: tickerFor(parsed.toPool),
+                  from: fromPoolId ? tickerFor(fromPoolId) : 'None',
+                  to: tickerFor(toPoolId),
+                  fromPoolId,
+                  toPoolId,
                   reason: formatDecision({
                     action: 'move',
-                    poolId: tickerFor(parsed.toPool),
+                    poolId: tickerFor(toPoolId),
                     reason: parsed.reason,
                   }),
                 })
@@ -1260,12 +1609,14 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
           'Loading activity',
         )
       } catch (err) {
-        throw formatBrowserProviderError(err, config, deployment.network)
+        throw formatBrowserProviderError(err, config, dep.network)
       }
     },
 
     async buildTx(kind, options): Promise<BuiltTx> {
+      await loadDevnetConfigIfNeeded(currentProviderConfig())
       const { config } = requireReady()
+      const dep = activeDeployment()
       const opts = normalizeBuildOptions(options)
       const key = preparedKey(kind, opts)
       const seq = ++buildSeq
@@ -1290,7 +1641,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
           withdrawnLovelace,
         }
       } catch (err) {
-        throw formatBrowserProviderError(err, config, deployment.network, 'build')
+        throw formatBrowserProviderError(err, config, dep.network, 'build')
       }
     },
 

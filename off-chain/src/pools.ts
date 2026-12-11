@@ -2,6 +2,7 @@ import { serializePoolId } from "@meshsdk/core";
 
 import type { PoolEpochMetrics, PoolMetrics } from "./optimizer.js";
 import { toPoolKeyHash } from "./settings.js";
+import type { SimulatorPoolsResponse } from "./simulator.js";
 
 // Stake-pool metrics fetchers for Koios and Blockfrost-compatible endpoints.
 // Uses only the global `fetch` (no Node imports; safe in browser and Node).
@@ -487,6 +488,73 @@ export function blockfrostPoolSource(
       }
 
       return normalized.map((id) => metricsById.get(id)!);
+    },
+  };
+}
+
+/** Create a `PoolSource` backed by the local devnet pool simulator (`GET /pools`). */
+export function simulatorPoolSource(
+  baseUrl: string,
+  options?: PoolSourceOptions,
+): PoolSource {
+  const base = trimTrailingSlash(baseUrl);
+  const recentLimit = options?.epochs ?? DEFAULT_RECENT_EPOCHS;
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_POOL_FETCH_TIMEOUT_MS;
+  const fetchImpl = options?.fetch ?? globalThis.fetch;
+
+  return {
+    async fetchPools(poolIds: string[]): Promise<PoolMetrics[]> {
+      if (poolIds.length === 0) return [];
+      const normalized = poolIds.map(normalizePoolId);
+      const res = await fetchJson<SimulatorPoolsResponse>(
+        base,
+        "/pools",
+        { method: "GET", headers: { Accept: "application/json" } },
+        timeoutMs,
+        fetchImpl,
+      );
+      if (!res.ok) {
+        throw new Error(`Devnet pool simulator /pools failed with HTTP ${res.status}: ${res.body}`);
+      }
+      if (!Array.isArray(res.data?.pools)) {
+        throw new Error("Devnet pool simulator returned an invalid /pools payload");
+      }
+
+      const byId = new Map<string, PoolMetrics>();
+      for (const row of res.data.pools) {
+        const id = normalizePoolId(row.id);
+        const retiringEpoch =
+          row.retiringEpoch === null || row.retiringEpoch === undefined
+            ? null
+            : parseFiniteNumber(row.retiringEpoch, "retiringEpoch", id);
+        const recent: PoolEpochMetrics[] = (Array.isArray(row.recent) ? row.recent : [])
+          .map((e) => ({
+            epoch: parseFiniteNumber(e.epoch, "epoch", id),
+            blocks: parseFiniteNumber(e.blocks, "blocks", id, 0),
+            delegatorReturn: parseFiniteNumber(e.delegatorReturn, "delegatorReturn", id, 0),
+          }))
+          .sort((a, b) => b.epoch - a.epoch)
+          .slice(0, recentLimit);
+        byId.set(id, {
+          id,
+          ticker: row.ticker || null,
+          name: row.name || null,
+          retired: Boolean(row.retired),
+          retiringEpoch,
+          saturation: parseFiniteNumber(row.saturation, "saturation", id, 0),
+          margin: parseFiniteNumber(row.margin, "margin", id, 0),
+          fixedCost: BigInt(row.fixedCost ?? 0),
+          pledge: BigInt(row.pledge ?? 0),
+          pledgeMet: Boolean(row.pledgeMet),
+          recent,
+        });
+      }
+
+      return normalized.map((id) => {
+        const m = byId.get(id);
+        if (!m) throw new Error(`Unknown pool id: ${id}`);
+        return m;
+      });
     },
   };
 }

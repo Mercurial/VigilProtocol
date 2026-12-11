@@ -20,6 +20,7 @@ import {
   koiosPoolSource,
   type PoolSource,
   type PoolSourceOptions,
+  simulatorPoolSource,
 } from "./pools.js";
 import {
   chainTime,
@@ -313,16 +314,20 @@ export function formatProviderError(err: unknown, config: ProviderConfig): Error
 }
 
 /**
- * Construct a `PoolSource` matching the active provider and network, or `null`
- * on a local Yaci devnet (Yaci Store does not serve stake-pool metrics endpoints).
+ * Construct a `PoolSource` matching the active provider and network.
+ * On a local Yaci devnet, returns the simulator source when `simulatorUrl` or
+ * `VIGIL_POOL_SIMULATOR_URL` is set, and `null` otherwise.
  */
 export function createPoolSource(
   env: ProviderEnv,
-  options?: PoolSourceOptions,
+  options?: PoolSourceOptions & { simulatorUrl?: string },
 ): PoolSource | null {
   const { provider, network } = env;
   const opts: PoolSourceOptions = { network, ...options };
-  if (provider.kind === "yaci") return null;
+  if (provider.kind === "yaci") {
+    const simUrl = (options?.simulatorUrl ?? process.env.VIGIL_POOL_SIMULATOR_URL ?? "").trim();
+    return simUrl ? simulatorPoolSource(simUrl, opts) : null;
+  }
   if (provider.kind === "koios") return koiosPoolSource(provider.url, provider.token, opts);
   return blockfrostPoolSource(provider.url, provider.projectId, opts);
 }

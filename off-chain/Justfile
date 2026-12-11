@@ -86,5 +86,13 @@ withdraw *args="": _install
 close: _install
     npx tsx src/cli.ts close
 
+# Register simulated pools and launch Settings on a running local Yaci devnet.
+devnet-setup *args="": _install
+    npx tsx src/cli.ts devnet-setup {{args}}
+
+# Run the local devnet service (pool simulator HTTP API + operator loop).
+devnet-service *args="": _install
+    npx tsx src/cli.ts devnet-service {{args}}
+
 clean:
     @rm -rf node_modules dist

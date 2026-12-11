@@ -1,11 +1,11 @@
 // The pages of the app, one per sidebar section, for each state: not connected, no account, account open, account closed.
 import { useState } from 'react'
 import type { ReactNode } from 'react'
-import { DEMO_HREF } from './api/mode'
-import type { Account, ActivityItem, Delegation, Network, Pool, PoolGroup, TxKind, WalletSession } from './api/types'
+import type { Account, ActivityItem, Delegation, Network, Pool, PoolGroup, SimPoolState, TxKind, WalletSession } from './api/types'
 import { DEPOSIT_LOVELACE, FEE_BPS, MIN_STAKE_LOVELACE, MIN_WALLET_TO_OPEN, feeIsFloor, feeLabel, vigilFee, wholeAdaText } from './lib/fees'
 import {
-  EPOCHS_PER_YEAR, annualisedReturn, compactAda, explorerAddressUrl, explorerTxUrl, formatAda, formatDate, lastEpochBlocks, marginText, networkName, percent, rateText,
+  DEFAULT_EPOCH_LENGTH_SEC, EPOCHS_PER_YEAR, annualisedReturn, compactAda, explorerAddressUrl, explorerTxUrl, formatAda, formatDate,
+  formatEpochDuration, formatEpochRange, lastEpochBlocks, marginText, networkName, percent, rateText,
   relativeTime, shortHash, statusSentence,
 } from './lib/format'
 import { RewardsChart, Sparkbars, Sparkline } from './charts'
@@ -19,15 +19,35 @@ export { Loading }
 
 /* ---------- the pools of a group, in the operator's order ---------- */
 
-export function PoolsTable({ pools, currentId }: { pools: Pool[]; currentId?: string }) {
+const SIM_STATE_BUTTONS: readonly { state: SimPoolState; label: string }[] = [
+  { state: 'healthy', label: 'Healthy' },
+  { state: 'saturated', label: 'Saturated' },
+  { state: 'retiring', label: 'Retiring' },
+  { state: 'stopped', label: 'Stopped' },
+]
+
+export function PoolsTable({
+  pools,
+  currentId,
+  isDevnet,
+  onSetPoolState,
+  busyPoolId,
+}: {
+  pools: Pool[]
+  currentId?: string
+  isDevnet?: boolean
+  onSetPoolState?: (poolId: string, state: SimPoolState) => void
+  busyPoolId?: string | null
+}) {
   const current = pools.find((p) => p.id === currentId)
   const others = pools.filter((p) => p.id !== currentId)
   const nextId = currentId ? others.find((p) => p.health === 'healthy')?.id : undefined
   const rows = current ? [current, ...others] : others
   const span = pools[0]?.history.length ?? 0
+  const showSim = Boolean(isDevnet && onSetPoolState)
   return (
     <div className="tablewrap">
-      <table className="pools">
+      <table className={showSim ? 'pools has-sim' : 'pools'}>
         <thead>
           <tr>
             <th className="col-order">Order</th>
@@ -39,6 +59,7 @@ export function PoolsTable({ pools, currentId }: { pools: Pool[]; currentId?: st
             <th className="num col-blocks">Blocks, last epoch</th>
             <th className="num" title={span ? `Mean annualised delegator return over the last ${span} completed epochs` : 'Annualised delegator return'}>Annualised return</th>
             <th className="col-status">Status</th>
+            {showSim && <th className="col-sim">Simulate</th>}
           </tr>
         </thead>
         <tbody>
@@ -46,6 +67,8 @@ export function PoolsTable({ pools, currentId }: { pools: Pool[]; currentId?: st
             const mine = p.id === currentId
             const order = others.indexOf(p) + 1
             const ann = annualisedReturn(p, span || 5)
+            const curState: SimPoolState = p.simState ?? (p.health === 'saturated' ? 'saturated' : p.health === 'retiring' ? 'retiring' : p.health === 'ineligible' ? 'stopped' : 'healthy')
+            const rowBusy = busyPoolId === p.id
             return (
               <tr key={p.id} className={mine ? 'is-current' : ''}>
                 <td className="col-order" data-label="Order">
@@ -59,6 +82,7 @@ export function PoolsTable({ pools, currentId }: { pools: Pool[]; currentId?: st
                     {p.id === nextId && <Chip>Next in line</Chip>}
                   </span>
                   <span className="pool-name" title={p.name}>{p.name}</span>
+                  {isDevnet && p.producing && <span className="pool-badge"><Chip tone="ok">Pays rewards on this devnet</Chip></span>}
                 </td>
                 <td data-label="Saturation">
                   <span className="satcell"><Meter value={p.saturation} /><span className="num">{percent(p.saturation)}%</span></span>
@@ -78,6 +102,25 @@ export function PoolsTable({ pools, currentId }: { pools: Pool[]; currentId?: st
                   {p.retiringEpoch && <span className="cell-sub">epoch {p.retiringEpoch}</span>}
                   {!p.retiringEpoch && p.ineligibleReason && <span className="cell-sub">{p.ineligibleReason}</span>}
                 </td>
+                {showSim && (
+                  <td className="col-sim" data-label="Simulate">
+                    <div className="tabs sim-tabs" role="tablist" aria-label={`Simulate state for ${p.ticker}`}>
+                      {SIM_STATE_BUTTONS.map((b) => (
+                        <button
+                          key={b.state}
+                          type="button"
+                          role="tab"
+                          aria-selected={curState === b.state}
+                          className={curState === b.state ? 'is-active' : ''}
+                          disabled={rowBusy}
+                          onClick={() => onSetPoolState?.(p.id, b.state)}
+                        >
+                          {b.label}
+                        </button>
+                      ))}
+                    </div>
+                  </td>
+                )}
               </tr>
             )
           })}
@@ -178,19 +221,25 @@ function earnedLabel(n: number) {
   return n === 0 ? 'Earned, last 6 epochs' : n === 1 ? 'Earned, last epoch' : `Earned, last ${n} epochs`
 }
 
-function ActivityList({ items, network = 'preprod' }: { items: ActivityItem[]; network?: Network }) {
+function ActivityList({ items, network = 'preprod', isDevnet }: { items: ActivityItem[]; network?: Network; isDevnet?: boolean }) {
   return (
     <ul className="activity">
       {items.map((a) => (
         <li key={a.txHash}>
           <div className="activity-main">
-            <span className="activity-move"><PoolLogo ticker={a.from === 'None' ? undefined : a.from} size={20} />{a.from}<IconArrow size={14} /><PoolLogo ticker={a.to} size={20} />{a.to}</span>
+            <span className="activity-move">
+              <PoolLogo id={a.fromPoolId} ticker={a.from === 'None' ? undefined : a.from} size={20} />{a.from}
+              <IconArrow size={14} />
+              <PoolLogo id={a.toPoolId} ticker={a.to} size={20} />{a.to}
+            </span>
             <span className="activity-reason">{a.reason}</span>
           </div>
           <div className="activity-meta">
             {a.epoch > 0 && <span>Epoch {a.epoch}</span>}
             {a.time && <span>{formatDate(a.time)}</span>}
-            <ExtLink href={explorerTxUrl(a.txHash, network)}><span className="mono">{shortHash(a.txHash)}</span></ExtLink>
+            {isDevnet
+              ? <span className="mono">{shortHash(a.txHash)}</span>
+              : <ExtLink href={explorerTxUrl(a.txHash, network)}><span className="mono">{shortHash(a.txHash)}</span></ExtLink>}
           </div>
         </li>
       ))}
@@ -231,8 +280,22 @@ function ChartLegend({ account }: { account: Account }) {
 
 /* ---------- /app: overview of an open account ---------- */
 
-export function OverviewPage({ session, account, activity, actions }: {
-  session: WalletSession; account: Account; activity: ActivityItem[]; actions: Actions
+export function OverviewPage({
+  session,
+  account,
+  activity,
+  actions,
+  isDevnet,
+  onSetPoolState,
+  busyPoolId,
+}: {
+  session: WalletSession
+  account: Account
+  activity: ActivityItem[]
+  actions: Actions
+  isDevnet?: boolean
+  onSetPoolState?: (poolId: string, state: SimPoolState) => void
+  busyPoolId?: string | null
 }) {
   const { pool, group } = account
   const f = useFigures(account)
@@ -242,6 +305,11 @@ export function OverviewPage({ session, account, activity, actions }: {
   const lock = actions.busy ? 'Wait for the pending transaction' : undefined
   const nextPool = group.pools.find((p) => p.id !== pool.id && p.health === 'healthy')
   const lastEpoch = hist[hist.length - 1]
+  const epochLen = account.epochLengthSec ?? DEFAULT_EPOCH_LENGTH_SEC
+  const curSimState: SimPoolState =
+    pool.simState ??
+    (pool.health === 'saturated' ? 'saturated' : pool.health === 'retiring' ? 'retiring' : pool.health === 'ineligible' ? 'stopped' : 'healthy')
+  const poolSimBusy = busyPoolId === pool.id
 
   return (
     <>
@@ -337,14 +405,69 @@ export function OverviewPage({ session, account, activity, actions }: {
             action={activity.length > 0 && <CardLink to="/app/activity">All activity</CardLink>}>
             {activity.length === 0
               ? <p className="empty">Vigil has not moved your stake yet.</p>
-              : <ActivityList items={activity.slice(0, 2)} network={session.network} />}
+              : <ActivityList items={activity.slice(0, 2)} network={session.network} isDevnet={isDevnet} />}
           </Card>
         </div>
         <div className="col">
+          {isDevnet && onSetPoolState && account.status === 'open' && !pool.outsideGroup && (
+            <Card
+              title="Make something happen to your pool"
+              sub={`Simulate an incident on ${pool.ticker}. Vigil's operator checks every 15 seconds.`}
+            >
+              <div className="cardactions">
+                <Button
+                  size="sm"
+                  variant={curSimState === 'stopped' ? 'primary' : 'secondary'}
+                  disabled={poolSimBusy || curSimState === 'stopped'}
+                  onClick={() => onSetPoolState(pool.id, 'stopped')}
+                >
+                  Stop producing blocks
+                </Button>
+                <Button
+                  size="sm"
+                  variant={curSimState === 'retiring' ? 'primary' : 'secondary'}
+                  disabled={poolSimBusy || curSimState === 'retiring'}
+                  onClick={() => onSetPoolState(pool.id, 'retiring')}
+                >
+                  Announce retirement
+                </Button>
+                <Button
+                  size="sm"
+                  variant={curSimState === 'saturated' ? 'primary' : 'secondary'}
+                  disabled={poolSimBusy || curSimState === 'saturated'}
+                  onClick={() => onSetPoolState(pool.id, 'saturated')}
+                >
+                  Push over 90% saturation
+                </Button>
+                {curSimState !== 'healthy' && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={poolSimBusy}
+                    onClick={() => onSetPoolState(pool.id, 'healthy')}
+                  >
+                    Reset to healthy
+                  </Button>
+                )}
+              </div>
+              <p className="card-note">
+                Devnet pool metrics are simulated. NORTH, TIDE, REEF, and GULL run real block-producing nodes and pay real rewards.
+              </p>
+            </Card>
+          )}
           <Card title="Rewards per epoch" sub={hist.length ? `Before the fee. Epochs ${hist[0].epoch} to ${hist[hist.length - 1].epoch}.` : 'Before the fee.'}
             flush={hist.length > 0 && hist.length < 3}
             action={hist.length > 0 && <CardLink to="/app/rewards">Rewards</CardLink>}>
-            {hist.length === 0 ? <p className="empty">No rewards yet. The first rewards arrive 2 to 3 epochs after your first deposit.</p>
+            {hist.length === 0
+              ? (
+                <p className="empty">
+                  {r > 0n
+                    ? 'Total withdrawable rewards are shown above; per-epoch reward history is not available yet.'
+                    : isDevnet
+                      ? `No rewards yet. The first rewards arrive 2 to 3 epochs (${formatEpochRange(2, 3, epochLen)}) after your first deposit on a reward-paying pool (NORTH, TIDE, REEF, or GULL).`
+                      : `No rewards yet. The first rewards arrive 2 to 3 epochs (${formatEpochRange(2, 3, epochLen)}) after your first deposit.`}
+                </p>
+              )
               : hist.length < 3 ? <EpochRows hist={hist} />
               : (
                 <>
@@ -355,7 +478,7 @@ export function OverviewPage({ session, account, activity, actions }: {
           </Card>
 
           <Card title="Account address" sub="Where your ADA is and who controls it" action={<CardLink to="/app/account">Account</CardLink>}>
-            <AddressAnatomy address={account.address} network={session.network} compact />
+            <AddressAnatomy address={account.address} network={session.network} compact isDevnet={isDevnet} />
             <dl className="kv kv-tight">
               <div><dt>Refundable deposit, returned when you close</dt><dd><Ada lovelace={account.depositLovelace} /></dd></div>
               <div><dt>In your wallet ({session.walletName})</dt><dd><Ada lovelace={session.lovelace} /></dd></div>
@@ -377,8 +500,22 @@ const STATUS_KEY: { tone: 'ok' | 'warn' | 'alert' | 'bad'; word: string; text: s
   { tone: 'bad', word: 'Retired', text: 'No longer a pool. Stake left with it earns nothing.' },
 ]
 
-export function PoolsPage({ groups, currentId, myGroupId, walletPool }: {
-  groups: PoolGroup[] | null; currentId?: string; myGroupId?: string; walletPool?: boolean
+export function PoolsPage({
+  groups,
+  currentId,
+  myGroupId,
+  walletPool,
+  isDevnet,
+  onSetPoolState,
+  busyPoolId,
+}: {
+  groups: PoolGroup[] | null
+  currentId?: string
+  myGroupId?: string
+  walletPool?: boolean
+  isDevnet?: boolean
+  onSetPoolState?: (poolId: string, state: SimPoolState) => void
+  busyPoolId?: string | null
 }) {
   const home = myGroupId ?? groups?.find((g) => g.pools.some((p) => p.id === currentId))?.id
   const [groupId, setGroupId] = useState<string | undefined>(undefined)
@@ -403,15 +540,29 @@ export function PoolsPage({ groups, currentId, myGroupId, walletPool }: {
         )}
       </div>
 
+      {isDevnet && (
+        <Notice tone="info" title="Devnet: pool numbers are simulated">
+          Saturation, return, and history are simulated on this local devnet. NORTH, TIDE, REEF, and GULL run real block-producing nodes and pay real rewards; their margin, cost, pledge, and minted blocks come from the chain.
+        </Notice>
+      )}
+
       <Card flush
         title={group ? `${group.name} pools` : 'Pools'}
         sub={group ? group.rule : 'Loading pools'}
         action={group && group.id === myGroupId ? <Chip tone="accent">Your group</Chip> : undefined}>
-        {group ? <PoolsTable pools={group.pools} currentId={marked} /> : <TableSkeleton />}
+        {group ? (
+          <PoolsTable
+            pools={group.pools}
+            currentId={marked}
+            isDevnet={isDevnet}
+            onSetPoolState={onSetPoolState}
+            busyPoolId={busyPoolId}
+          />
+        ) : <TableSkeleton />}
         {group && marked && walletPool && <p className="tablenote">"Your pool" marks the pool your wallet delegates to today.</p>}
       </Card>
 
-      <Card title="What the status means" sub="From on-chain data for the current epoch">
+      <Card title="What the status means" sub={isDevnet ? 'From simulated metrics and on-chain registrations on this devnet' : 'From on-chain data for the current epoch'}>
         <dl className="statuskey">
           {STATUS_KEY.map((s) => (
             <div key={s.word}><dt><Chip tone={s.tone} dot>{s.word}</Chip></dt><dd>{s.text}</dd></div>
@@ -424,11 +575,12 @@ export function PoolsPage({ groups, currentId, myGroupId, walletPool }: {
 
 /* ---------- /app/rewards ---------- */
 
-export function RewardsPage({ account, activity, actions }: { account: Account; activity: ActivityItem[]; actions: Actions }) {
+export function RewardsPage({ account, activity, actions, isDevnet }: { account: Account; activity: ActivityItem[]; actions: Actions; isDevnet?: boolean }) {
   const f = useFigures(account)
   const { r, hist, last } = f
   const closed = account.status === 'closed'
   const lock = actions.busy ? 'Wait for the pending transaction' : undefined
+  const epochLen = account.epochLengthSec ?? DEFAULT_EPOCH_LENGTH_SEC
   return (
     <>
       <div className="stats stats-3">
@@ -453,13 +605,21 @@ export function RewardsPage({ account, activity, actions }: { account: Account; 
       <div className="row row-8-4">
         <div className="col">
           {hist.length >= 3 && (
-            <Card title="Rewards per epoch" sub="Before the fee. An epoch lasts 5 days." action={<ChartLegend account={account} />}>
+            <Card title="Rewards per epoch" sub={`Before the fee. An epoch lasts ${formatEpochDuration(1, epochLen)}.`} action={<ChartLegend account={account} />}>
               <RewardsChart history={hist} activity={activity} currentPool={account.pool.ticker} />
             </Card>
           )}
           <Card title="By epoch" sub="Newest first" flush>
             {hist.length === 0
-              ? <p className="empty">No rewards yet. The first rewards arrive 2 to 3 epochs after your first deposit.</p>
+              ? (
+                <p className="empty">
+                  {r > 0n
+                    ? 'Total withdrawable rewards are shown above; per-epoch reward history is not available yet.'
+                    : isDevnet
+                      ? `No rewards yet. The first rewards arrive 2 to 3 epochs (${formatEpochRange(2, 3, epochLen)}) after your first deposit on a reward-paying pool (NORTH, TIDE, REEF, or GULL).`
+                      : `No rewards yet. The first rewards arrive 2 to 3 epochs (${formatEpochRange(2, 3, epochLen)}) after your first deposit.`}
+                </p>
+              )
               : <EpochRows hist={hist} />}
           </Card>
         </div>
@@ -492,26 +652,27 @@ export function RewardsPage({ account, activity, actions }: { account: Account; 
 
 /* ---------- /app/activity ---------- */
 
-export function ActivityPage({ account, activity, network = 'preprod' }: { account: Account; activity: ActivityItem[]; network?: Network }) {
+export function ActivityPage({ account, activity, network = 'preprod', isDevnet }: { account: Account; activity: ActivityItem[]; network?: Network; isDevnet?: boolean }) {
+  const epochLen = account.epochLengthSec ?? DEFAULT_EPOCH_LENGTH_SEC
   return (
     <div className="row row-8-4">
       <Card title="Re-delegations" sub="Re-delegation records published for your account" flush>
         {activity.length === 0
           ? <p className="empty">Vigil has not moved your stake yet.</p>
-          : <ActivityList items={activity} network={network} />}
+          : <ActivityList items={activity} network={network} isDevnet={isDevnet} />}
       </Card>
       <div className="col">
         <Card title="What is listed here">
           <p className="prose">
-            Re-delegation records published on chain under Vigil&apos;s metadata label (84445) that name this account in the {account.group.name} group. Each record names the pool left, the pool chosen and the reason; use the transaction link to check the on-chain re-delegation.
+            Re-delegation records published on chain under Vigil&apos;s metadata label (84445) that name this account in the {account.group.name} group. Each record names the pool left, the pool chosen and the reason{isDevnet ? '.' : '; use the transaction link to check the on-chain re-delegation.'}
           </p>
           <p className="prose">
             Your own deposits, withdrawals and moves are signed by your wallet. They are in your wallet&apos;s history and on the explorer.
           </p>
-          <ExtLink href={explorerAddressUrl(account.address, network)}>Account address on the explorer</ExtLink>
+          {!isDevnet && <ExtLink href={explorerAddressUrl(account.address, network)}>Account address on the explorer</ExtLink>}
         </Card>
         <Card title="After a move">
-          <p className="prose">Rewards follow a pool change after 2 to 3 epochs (10 to 15 days). Until then the earlier pool&apos;s rewards keep arriving.</p>
+          <p className="prose">Rewards follow a pool change after 2 to 3 epochs ({formatEpochRange(2, 3, epochLen)}). Until then the earlier pool&apos;s rewards keep arriving.</p>
         </Card>
       </div>
     </div>
@@ -520,14 +681,14 @@ export function ActivityPage({ account, activity, network = 'preprod' }: { accou
 
 /* ---------- /app/account ---------- */
 
-export function AccountPage({ session, account, actions }: { session: WalletSession; account: Account; actions: Actions }) {
+export function AccountPage({ session, account, actions, isDevnet }: { session: WalletSession; account: Account; actions: Actions; isDevnet?: boolean }) {
   const empty = account.lovelace === 0n
   const lock = actions.busy ? 'Wait for the pending transaction' : undefined
   return (
     <div className="row row-7-5">
       <div className="col">
         <Card title="Account address" sub="One address, two parts. Deposits go here.">
-          <AddressAnatomy address={account.address} network={session.network} />
+          <AddressAnatomy address={account.address} network={session.network} isDevnet={isDevnet} />
         </Card>
         <Card title="What Vigil can and cannot do">
           <Permissions />
@@ -655,7 +816,7 @@ export function NeedAccount({ page }: { page: string }) {
 
 /* ---------- account closed, ADA still at the address ---------- */
 
-export function Closed({ session, account, actions }: { session: WalletSession; account: Account; actions: Actions }) {
+export function Closed({ session, account, actions, isDevnet }: { session: WalletSession; account: Account; actions: Actions; isDevnet?: boolean }) {
   return (
     <div className="narrow">
       <Card title="Your account is closed" sub="Vigil no longer controls anything.">
@@ -666,7 +827,7 @@ export function Closed({ session, account, actions }: { session: WalletSession; 
         <Notice tone="warn" title="This ADA earns nothing while it stays here">
           It is yours, and only your wallet can move it. Moving it is one transaction signed by {session.walletName} alone.
         </Notice>
-        <AddressAnatomy address={account.address} network={session.network} closed />
+        <AddressAnatomy address={account.address} network={session.network} closed isDevnet={isDevnet} />
         <div className="closed-actions">
           <Button variant="primary" size="lg" disabled={actions.busy} onClick={() => actions.tx('reclaim')}>Move ADA to your wallet</Button>
           <span className="muted">In your wallet now: <Ada lovelace={session.lovelace} /></span>
@@ -683,14 +844,15 @@ export function startPool(group: PoolGroup, walletPool: Pool | null): Pool {
   return group.pools.find((p) => p.id === walletPool?.id && p.health === 'healthy') ?? group.pools[0]
 }
 
-export function NoAccount({ session, delegation, groups, actions }: {
-  session: WalletSession; delegation: Delegation; groups: PoolGroup[]; actions: Actions
+export function NoAccount({ session, delegation, groups, actions, epochLengthSec }: {
+  session: WalletSession; delegation: Delegation; groups: PoolGroup[]; actions: Actions; epochLengthSec?: number
 }) {
   const [groupId, setGroupId] = useState(groups[0]?.id)
   const group = groups.find((g) => g.id === groupId) ?? groups[0]
   const pool = delegation.pool
   const tooPoor = session.lovelace < MIN_WALLET_TO_OPEN
   const start = startPool(group, pool)
+  const epochLen = epochLengthSec ?? delegation.epochTiming?.epochLengthSec ?? DEFAULT_EPOCH_LENGTH_SEC
   return (
     <div className="row row-5-7">
       <div className="col">
@@ -703,7 +865,7 @@ export function NoAccount({ session, delegation, groups, actions }: {
                 <span className="poolhead-ticker">{pool.ticker}</span>
                 <span className="poolhead-name">{pool.name}</span>
               </div>
-              <p className={`verdict verdict-${pool.health}`}>{statusSentence(pool, delegation.currentEpoch)}</p>
+              <p className={`verdict verdict-${pool.health}`}>{statusSentence(pool, delegation.currentEpoch, epochLen)}</p>
               <PoolFacts pool={pool} />
             </>
           ) : (
@@ -770,12 +932,11 @@ export function NotDeployed({ network }: { network: Network }) {
     <div className="narrow">
       <Card title={`Vigil is not deployed on ${network} yet`}>
         <p className="lead">
-          This build carries placeholder deployment details in <code>frontend/src/deployment.json</code>. Once Settings is launched on {network} and its parameters are filled in, live mode will connect automatically.
+          This build carries placeholder deployment details in <code>frontend/src/deployment.json</code>. Once Settings is launched on {network} and its parameters are filled in, the app will connect automatically.
         </p>
-        <p className="muted">You can explore every screen right now with sample data in Demo mode.</p>
-        <div className="closed-actions">
-          <a className="btn btn-primary btn-md" href={DEMO_HREF}>Open Demo (sample data)</a>
-        </div>
+        <p className="muted">
+          Run <code>just dev</code> from the repository root to start Vigil locally on a devnet with no wallet extension and no provider key.
+        </p>
       </Card>
     </div>
   )
@@ -786,12 +947,11 @@ export function MissingProvider({ network, onConfigure }: { network: Network; on
     <div className="narrow">
       <Card title="Configure a chain provider">
         <p className="lead">
-          Vigil runs directly in your browser with no backend. Add a Demeter API key, a {networkName(network)} Blockfrost project id, or pick Koios (public tier works without a token) to read chain data and submit signed transactions.
+          Run <code>just dev</code> to run everything locally on a devnet with no wallet extension and no provider key. To connect to {network}, add a Demeter API key, a {networkName(network)} Blockfrost project id, or Koios (public tier works without a token).
         </p>
         <p className="muted">Your key is stored only in this browser&apos;s local storage.</p>
         <div className="closed-actions">
           <Button variant="primary" size="md" onClick={onConfigure}>Configure provider</Button>
-          <a className="btn btn-secondary btn-md" href={DEMO_HREF}>Try Demo (sample data)</a>
         </div>
       </Card>
     </div>

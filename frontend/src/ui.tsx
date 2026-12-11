@@ -346,12 +346,14 @@ export function AddressAnatomy({
   compact,
   plain,
   closed,
+  isDevnet,
 }: {
   address: string
   network?: Network
   compact?: boolean
   plain?: boolean
   closed?: boolean
+  isDevnet?: boolean
 }) {
   const { payment, stake } = addressParts(address)
   const [copied, setCopied] = useState(false)
@@ -382,49 +384,9 @@ export function AddressAnatomy({
       {!compact && !plain && (
         <div className="anatomy-actions">
           <LinkButton onClick={copy}><IconCopy size={14} />{copied ? 'Copied' : 'Copy address'}</LinkButton>
-          <ExtLink href={explorerAddressUrl(address, network)}>View on explorer</ExtLink>
+          {!isDevnet && <ExtLink href={explorerAddressUrl(address, network)}>View on explorer</ExtLink>}
         </div>
       )}
     </div>
-  )
-}
-
-/* ---------- prototype scenario switcher ---------- */
-
-const SCENARIOS: [string, string][] = [
-  ['disconnected', 'Not connected'],
-  ['no-wallet', 'No wallet installed'],
-  ['wrong-network', 'Wrong network'],
-  ['healthy', 'No account: pool healthy'],
-  ['saturated', 'No account: pool saturated'],
-  ['retiring', 'No account: pool retiring'],
-  ['retired', 'No account: pool retired'],
-  ['undelegated', 'No account: not delegated'],
-  ['account-empty', 'Account: just opened'],
-  ['account', 'Account: open'],
-  ['account-small-rewards', 'Account: small rewards'],
-  ['account-moving', 'Account: Vigil just moved it'],
-  ['account-paused', 'Account: operator paused'],
-  ['account-pending', 'Account: withdrawal pending'],
-  ['account-closed', 'Account: closed, ADA still there'],
-  ['loading', 'Loading'],
-  ['error', 'Data error'],
-]
-export function ScenarioSwitcher() {
-  const current = new URLSearchParams(window.location.search).get('s') ?? 'disconnected'
-  const pick = (value: string) => {
-    const q = new URLSearchParams(window.location.search)
-    q.set('demo', '1')
-    q.set('s', value)
-    for (const k of ['dialog', 'step', 'reject']) q.delete(k)
-    window.location.search = `?${q.toString()}`
-  }
-  return (
-    <label className="scenario">
-      <span>Sample scenario</span>
-      <select value={current} onChange={(e) => pick(e.target.value)}>
-        {SCENARIOS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-      </select>
-    </label>
   )
 }

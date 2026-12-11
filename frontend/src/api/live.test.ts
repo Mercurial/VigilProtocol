@@ -38,8 +38,8 @@ import {
   vigilSettingsData,
 } from 'vigil-off-chain'
 import { defaultDeployment, isDeploymentConfigured, type VigilDeployment } from './deployment'
+import { createDevnetWallet, DEVNET_WALLET_ID, DEVNET_WALLET_LABEL } from './devnetWallet'
 import { type ConnectedWallet, createLiveApi, mapPoolMetrics, type WalletBridge } from './live'
-import { getAppMode, parseForcedDialog } from './mode'
 import {
   clearStoredProvider,
   createBrowserMetadataSource,
@@ -404,24 +404,38 @@ async function setupFakeChain(options: {
   }
 }
 
-describe('Mode, provider storage, and setup guards', () => {
-  it('defaults to live mode, enters demo mode only with ?demo or ?s=, and ignores forced dialogs in live mode', () => {
-    expect(getAppMode('')).toBe('live')
-    expect(getAppMode('?foo=bar')).toBe('live')
-    expect(getAppMode('?demo')).toBe('demo')
-    expect(getAppMode('?demo=1')).toBe('demo')
-    expect(getAppMode('?s=account')).toBe('demo')
+describe('Provider storage, devnet guards, and setup', () => {
+  it('refuses to create or connect the built-in devnet wallet off yaci and exposes it only on yaci', async () => {
+    const dummyProvider = { fetchAddressUTxOs: async () => [] } as unknown as VigilProvider
+    for (const cfg of [
+      null,
+      { kind: 'koios' as const },
+      { kind: 'blockfrost' as const, projectId: 'preprod_abc' },
+      { kind: 'demeter' as const, apiKey: 'dmtr_blockfrost1_test' },
+    ]) {
+      await expect(createDevnetWallet({ config: cfg, provider: dummyProvider })).rejects.toThrow(
+        /only available on a local Yaci devnet/,
+      )
+    }
 
-    // Forced dialogs (?dialog=…&step=…) must do nothing in live mode.
-    expect(parseForcedDialog('?dialog=withdraw&step=confirmed', false)).toBeNull()
-    expect(parseForcedDialog('?dialog=connect', false)).toBeNull()
-    expect(parseForcedDialog('?dialog=deposit&step=pending', false)).toBeNull()
-    // Demo mode still supports them for scenario stills.
-    expect(parseForcedDialog('?dialog=withdraw&step=confirmed', true)).toEqual({
-      kind: 'withdraw',
-      step: 'confirmed',
+    const h = await setupFakeChain({})
+    expect((await h.api.detectWallets()).some((w) => w.id === DEVNET_WALLET_ID)).toBe(false)
+    await expect(h.api.connect(DEVNET_WALLET_ID)).rejects.toThrow(/only available on a local Yaci devnet/)
+
+    const preprodApi = createLiveApi({
+      deployment: { ...defaultDeployment, network: 'preprod' },
+      storage: makeMemoryStorage(),
+      getProviderConfig: () => ({ kind: 'blockfrost', projectId: 'preprod_abc' }),
     })
-    expect(parseForcedDialog('?dialog=connect', true)).toEqual({ kind: 'connect' })
+    expect((await preprodApi.detectWallets()).some((w) => w.id === DEVNET_WALLET_ID)).toBe(false)
+
+    const devnetApi = createLiveApi({
+      deployment: { ...defaultDeployment, network: 'preprod' },
+      storage: makeMemoryStorage(),
+      getProviderConfig: () => ({ kind: 'yaci', url: '/yaci-api' }),
+    })
+    const devnetWallets = await devnetApi.detectWallets()
+    expect(devnetWallets[0]).toEqual({ id: DEVNET_WALLET_ID, name: DEVNET_WALLET_LABEL })
   })
 
   it('keeps static landing/how example fees aligned with vigil-off-chain and validates Blockfrost network prefix', () => {
@@ -757,6 +771,8 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
       epoch: 330,
       from: 'ALPH',
       to: 'BETA',
+      fromPoolId: POOL_A,
+      toPoolId: POOL_B,
       reason: formatDecision({ action: 'move', poolId: 'BETA', reason }),
     })
     // Also verify pools ranking puts eligible BETA before retiring ALPH and uses annualised returns.

@@ -7,13 +7,129 @@ pool without ever taking control of their ADA or rewards.
 
 ![The Vigil web app on preprod: an account holding 1,000 test ADA on the pool GRADA, with the operator's move from ADACT under Recent activity](docs/img/overview.png)
 
-*The demo account on preprod, after Vigil's operator moved it off a pool that
+*A live Vigil account on preprod, after the operator moved it off a pool that
 had stopped making blocks.*
 
-Vigil runs on preprod today: see [Preprod deployment](#preprod-deployment) for
-its addresses and transactions. To build it, run its tests and start the web
-app, see [Requirements and quick start](#requirements-and-quick-start) and
-[Web app](#web-app).
+Run the full lifecycle locally in about ten minutes with `just dev` — see
+[Run it locally](#run-it-locally). For the live public-network deployment, see
+[Preprod deployment](#preprod-deployment).
+
+## Run it locally
+
+On preprod an epoch lasts five days and staking rewards take two to three epochs
+to arrive. Running Vigil locally uses a Yaci DevKit devnet with 60-second epochs
+so you can watch pool incidents, automatic operator re-delegations, real staking
+rewards, and the 5% withdrawal fee in one sitting — with no wallet extension and
+no provider key.
+
+Requirements: [just](https://just.systems), [Aiken](https://aiken-lang.org)
+`v1.1.24`, Node.js `>= 22` and `npm`, and
+[Yaci DevKit](https://devkit.yaci.xyz) (`npm install -g @bloxbean/yaci-devkit`;
+see [docs/FRICTION.md](docs/FRICTION.md) for Linux arm64 Docker notes).
+
+Start everything with one command from the repository root:
+
+```bash
+just dev
+```
+
+Startup takes about two to three minutes (including verifying that all four
+producing pools are forging on one chain with `node-1`) and prints
+`Vigil is running at http://localhost:5173`. It starts:
+
+- A local Yaci DevKit devnet with 60-second epochs (`--block-time 2`,
+  `activeSlotsCoeff = 0.5`, `securityParam = 5`).
+- Four real `cardano-node` block-producing pools (`NORTH` 1%, `TIDE` 3%, `REEF`
+  8%, and `GULL` 20% margin) wired into the devnet alongside Yaci's genesis node.
+- 28 additional registered pools and a ContractsLibrary Settings UTxO with three
+  curated groups (`core` 16, `solo` 8, `green` 8).
+- The local devnet service (`vigil devnet-service`), which serves simulated pool
+  metrics and runs the real Vigil operator pass every 15 seconds.
+- The Vigil web app at `http://localhost:5173`.
+
+Walk-through (about 10 minutes):
+
+1. Open `http://localhost:5173` and click **Launch app**.
+2. Click **Connect wallet** and pick **Devnet wallet (test keys, this machine
+   only)**. It creates a local browser key and funds itself with 10,000 test ADA
+   from the devnet faucet (use the wallet menu to top up another 10,000 test ADA
+   at any time).
+3. Click **Open account** on the `core` group (it starts on `KELP`). Review the
+   2 ADA refundable deposit and network fee, then confirm.
+4. Click **Deposit ADA** and deposit `5000` ADA. Larger deposits make the 5%
+   withdrawal fee clear the ~1.15 ADA ledger minimum output cleanly.
+5. Open **Pools** to inspect the 16 pools in `core` (the four real block
+   producers are marked **Pays rewards on this devnet**) and return to
+   **Overview**.
+6. Under **Make something happen to your pool**, click **Stop producing blocks**
+   on `KELP`. Within about 15 seconds the operator submits a real on-chain
+   re-delegation to `NORTH` and writes the reason under metadata label `84445`.
+   Overview updates automatically and **Activity** lists the move.
+7. Wait about three to four minutes (3 to 4 epochs; watch the epoch countdown in
+   the top bar) for real staking rewards from `NORTH` to arrive. Click
+   **Withdraw**, compare the exact 5% treasury fee and network fee in the
+   dialog, and confirm.
+8. Optionally, trigger **Announce retirement** on `NORTH` to watch the operator
+   move your stake to `TIDE` and earn rewards there as well.
+9. Open **Account**, click **Close account** (returns the 2 ADA deposit and
+   revokes Vigil's staking script), then click **Move ADA to your wallet** to
+   send the 5,000 ADA back.
+10. Press `Ctrl-C` in the terminal to stop the web app, devnet service, extra
+    block producers, and devnet, and clear the temporary devnet files.
+
+**What is real and what is simulated:** The five `cardano-node` processes,
+Plutus V3 `account` validator, ContractsLibrary Settings UTxO, every transaction
+and fee, label `84445` metadata, operator re-delegations, and staking rewards
+from `NORTH`, `TIDE`, `REEF`, and `GULL` are real Cardano ledger state. Because Yaci Store exposes no pool-metrics endpoints, pool saturation, return
+rates, 5-epoch histories, and the incident toggles (`healthy`, `saturated`,
+`retiring`, `stopped`) are served by the local pool simulator, and the other 28
+registered pools do not run nodes behind them.
+
+## Preprod deployment
+
+Vigil is also deployed on the Cardano preprod testnet. When no local devnet is
+running, `just frontend` targets this deployment, and an operator service checks
+its accounts every 15 minutes.
+
+| | |
+|---|---|
+| Settings policy ID | `827c819522336bb92eb1850aedcb9f885618b687405ac9cd6fc36b5d` |
+| Settings token name | `73657474696e6773` (`settings`) |
+| Settings script address | `addr_test1wzp8eqv4ygekhwfwkxzs4mwtn7y9vx9ksaq94jwddlpkkhgaa90ap` |
+| Delay before a Settings change applies | 1 hour |
+| Settings launch | [`64176f27…5643`](https://preprod.cardanoscan.io/transaction/64176f272a25c31f95d0df63eeab3468fe51a1aad3e135e312f68c8df8be5643) |
+| Operator key hash | `3934da6ce47079b8d8cf180531dbc54014b833c85537f00aa65d6c76` |
+| Fee treasury | `addr_test1qp9lthpv0yccg0sq8gnrgvpzvwdxwmpk89u08tptqkpa6x03tn3hwqp67ehht9t58sv8zul0k789j95nhyvqedm0tv6qluxvd4` |
+
+Each account is the `account` validator with its own parameters (owner,
+Settings instance, group, fee, treasury), so each account has its own script
+hash. The live preprod account:
+
+| | |
+|---|---|
+| Account script hash (its stake credential) | `b4550ebfced9cb8e1f76530dad6e62326ed0839208735f73285cc785` |
+| Account address | `addr_test1yzydt3akmzjt5skyax2t9yjscv4ug83z9jlzwgzudq7wkwd5258tlnkeew8p7ajnpkkkuc3jdmgg8ysgwd0hx2zuc7zs774uct` |
+| Reward address | `stake_test17z692r4lemvuhrslwefsmttwvgexa5yrjgy8xhmn9pwv0pgfp8t4y` |
+| Opened, delegated to ADACT | [`08fa05d8…3a23`](https://preprod.cardanoscan.io/transaction/08fa05d832c561ecd571cddeef02e60928afe5c6261047ac28b9f7ee18c43a23) |
+| Deposit of 1,000 tADA | [`a083f64b…1bd8`](https://preprod.cardanoscan.io/transaction/a083f64ba844455320aa5595435ae8115930d934cc5dbd5f4b80bd899bad1bd8) |
+| Operator moved it to GRADA | [`091b25c5…c55e`](https://preprod.cardanoscan.io/transaction/091b25c5236afe883113bfd47a15b62342879af9f497cda2154fc8e7f936c55e) |
+
+Group `core` holds twelve preprod pools. Ten pass Vigil's checks. Two are listed
+to show what Vigil reacts to: ADACT has made no blocks since epoch 324, and
+RUST1 is above the 90% saturation limit. The live account was opened on ADACT.
+The operator's next pass moved it to GRADA, the best eligible pool, and wrote
+the reason on chain under metadata label `84445`: code `no_blocks`, with no
+blocks in either of the last two epochs. The pass after that left it where it
+was.
+
+An earlier preprod account, opened before the validator checked the Settings
+address itself, went through the rest of the lifecycle on preprod: the operator
+moved it
+([`61e28161…2473`](https://preprod.cardanoscan.io/transaction/61e28161b6641c1d5ffccf8f148c62ae58361e588649bd9755a837ce79d72473)),
+its owner closed it
+([`999d1b29…93af`](https://preprod.cardanoscan.io/transaction/999d1b29086066acee842f1404359a326bdc70e048a074684e0e020a35fe93af))
+and reclaimed the ADA
+([`4d0ea007…0690`](https://preprod.cardanoscan.io/transaction/4d0ea0078ae38efb28fc31a674c42de8dc66929d868003be8dc216dd056d0690)).
 
 ## How it works
 
@@ -81,88 +197,40 @@ Working today:
   tests covering owner control, operator pool-group and pause limits, fee
   rounding and tagging, script-credential owners, and Settings parsing.
 - Off-chain TypeScript library (`vigil-off-chain`: `Account`,
-  `ProtocolSettings`, `decideRebalance`, Koios and Blockfrost pool metrics
-  fetchers, label `84445` metadata encoding and on-chain account discovery, and
-  `runOperatorPass`) and CLI, with unit tests covering account derivation,
-  reclaim, fee arithmetic, Settings encoding, pool sources, metadata,
-  discovery, rebalance decisions, and operator passes.
-- End-to-end Yaci DevKit integration test covering Settings launch, account
-  open with label `84445` announcement, on-chain discovery, deposit, operator
-  rebalance, rejected unauthorized operator actions, pause and unpause, real
-  staking reward accrual, reward withdrawal with the tagged treasury fee,
-  registering a second pool and an operator pass moving the account with reason
-  metadata, account close with 2 ADA deposit refund, and partial and full
-  deposit reclaim.
+  `ProtocolSettings`, `decideRebalance`, Koios, Blockfrost, and devnet simulator
+  pool sources, label `84445` metadata encoding and on-chain account discovery,
+  `runOperatorPass`, `devnet-setup`, and `devnet-service`) and CLI, with unit
+  tests covering account derivation, reclaim, fee arithmetic, Settings encoding,
+  pool sources, pool simulator, metadata, discovery, rebalance decisions, and
+  operator passes.
+- One-command local devnet (`just dev`) with four real block-producing pools,
+  28 simulated pools, the operator service, and the web app.
+- End-to-end tests: Yaci DevKit lifecycle integration test (`just test`),
+  headless web app API devnet test (`just test-frontend-e2e`), and real Chromium
+  Playwright browser E2E test (`just test-e2e`) covering the full flow including
+  pool incidents, real staking rewards, exact 5% treasury fees, close, and
+  reclaim.
 - Web app (`frontend/`): React + Vite interface backed by `vigil-off-chain` and
-  MeshJS CIP-30 `BrowserWallet`, with live mode (user-supplied Demeter,
-  Blockfrost, or Koios provider) and demo mode (`/app?demo`), offline unit tests,
-  and a separate devnet live-mode end-to-end test (`just test-frontend-e2e`).
-- [Preprod deployment](#preprod-deployment): Settings, a group of twelve
-  preprod pools, and an operator service that has moved a demo account off a
-  pool that stopped making blocks. The web app's live mode reads this
-  deployment.
+  MeshJS CIP-30 `BrowserWallet`, working both against the local devnet and
+  against the [Preprod deployment](#preprod-deployment) with a user-supplied
+  Demeter, Blockfrost, or Koios provider, plus offline unit and DOM tests.
 
 Not yet:
 
-- Signing with a browser wallet extension has not been tried yet. The web app
-  flow (open, deposit, reclaim, close, and wrong-network handling) has been run
-  in headless Edge on preprod with an injected CIP-30 signing wallet, and on a
-  devnet with a key wallet.
+- Signing with a third-party browser wallet extension (Lace, Eternl, Typhon) has
+  not been tried yet. The web app has been driven in real Chromium against the
+  local devnet with the built-in devnet wallet (`just test-e2e`), and in
+  headless Edge on preprod with an injected CIP-30 signing wallet.
 - A reward withdrawal on preprod, where rewards take two to three five-day
-  epochs to arrive. The off-chain devnet lifecycle test covers withdrawal and
-  its fee.
-
-## Preprod deployment
-
-Vigil runs on the preprod testnet. The web app's live mode uses this
-deployment, and an operator service checks its accounts every 15 minutes.
-
-| | |
-|---|---|
-| Settings policy ID | `827c819522336bb92eb1850aedcb9f885618b687405ac9cd6fc36b5d` |
-| Settings token name | `73657474696e6773` (`settings`) |
-| Settings script address | `addr_test1wzp8eqv4ygekhwfwkxzs4mwtn7y9vx9ksaq94jwddlpkkhgaa90ap` |
-| Delay before a Settings change applies | 1 hour |
-| Settings launch | [`64176f27…5643`](https://preprod.cardanoscan.io/transaction/64176f272a25c31f95d0df63eeab3468fe51a1aad3e135e312f68c8df8be5643) |
-| Operator key hash | `3934da6ce47079b8d8cf180531dbc54014b833c85537f00aa65d6c76` |
-| Fee treasury | `addr_test1qp9lthpv0yccg0sq8gnrgvpzvwdxwmpk89u08tptqkpa6x03tn3hwqp67ehht9t58sv8zul0k789j95nhyvqedm0tv6qluxvd4` |
-
-Each account is the `account` validator with its own parameters (owner,
-Settings instance, group, fee, treasury), so each account has its own script
-hash. The demo account:
-
-| | |
-|---|---|
-| Account script hash (its stake credential) | `b4550ebfced9cb8e1f76530dad6e62326ed0839208735f73285cc785` |
-| Account address | `addr_test1yzydt3akmzjt5skyax2t9yjscv4ug83z9jlzwgzudq7wkwd5258tlnkeew8p7ajnpkkkuc3jdmgg8ysgwd0hx2zuc7zs774uct` |
-| Reward address | `stake_test17z692r4lemvuhrslwefsmttwvgexa5yrjgy8xhmn9pwv0pgfp8t4y` |
-| Opened, delegated to ADACT | [`08fa05d8…3a23`](https://preprod.cardanoscan.io/transaction/08fa05d832c561ecd571cddeef02e60928afe5c6261047ac28b9f7ee18c43a23) |
-| Deposit of 1,000 tADA | [`a083f64b…1bd8`](https://preprod.cardanoscan.io/transaction/a083f64ba844455320aa5595435ae8115930d934cc5dbd5f4b80bd899bad1bd8) |
-| Operator moved it to GRADA | [`091b25c5…c55e`](https://preprod.cardanoscan.io/transaction/091b25c5236afe883113bfd47a15b62342879af9f497cda2154fc8e7f936c55e) |
-
-Group `core` holds twelve preprod pools. Ten pass Vigil's checks today. Two are
-listed to show what Vigil reacts to: ADACT has made no blocks since epoch 324,
-and RUST1 is above the 90% saturation limit. The demo account was opened on
-ADACT. The operator's next pass moved it to GRADA, the best eligible pool, and
-wrote the reason on chain under metadata label `84445`: code `no_blocks`, with
-no blocks in either of the last two epochs. The pass after that left it where
-it was.
-
-An earlier demo account, opened before the validator checked the Settings
-address itself, went through the rest of the lifecycle on preprod: the
-operator moved it
-([`61e28161…2473`](https://preprod.cardanoscan.io/transaction/61e28161b6641c1d5ffccf8f148c62ae58361e588649bd9755a837ce79d72473)),
-its owner closed it
-([`999d1b29…93af`](https://preprod.cardanoscan.io/transaction/999d1b29086066acee842f1404359a326bdc70e048a074684e0e020a35fe93af))
-and reclaimed the ADA
-([`4d0ea007…0690`](https://preprod.cardanoscan.io/transaction/4d0ea0078ae38efb28fc31a674c42de8dc66929d868003be8dc216dd056d0690)).
+  epochs to arrive. Both `just test` and `just test-e2e` verify real reward
+  withdrawals and the 5% fee on the local devnet.
 
 ## Repository layout
 
 - `on-chain/` — Aiken validator (`account`), Settings reader, and unit tests; produces `blueprint/plutus.json`.
-- `off-chain/` — TypeScript library (`vigil-off-chain`), CLI, and unit/integration tests.
-- `frontend/` — React + Vite web app (`vigil-frontend`) backed by `vigil-off-chain` and CIP-30 wallets.
-- `devnet/` — Yaci DevKit runner and integration smoke test.
+- `off-chain/` — TypeScript library (`vigil-off-chain`), CLI, pool simulator, devnet service, and unit/integration tests.
+- `frontend/` — React + Vite web app (`vigil-frontend`), offline unit/DOM tests, and Playwright browser E2E tests.
+- `devnet/` — Yaci DevKit scripts, multi-pool producer launcher, `just dev` stack runner, and integration smoke test.
 - `blueprint/` — Generated CIP-57 Plutus blueprint (`plutus.json`, gitignored).
 - `spec/` — Protocol specification ([spec/vigil.md](spec/vigil.md)).
 - `docs/` — Build and environment notes ([docs/FRICTION.md](docs/FRICTION.md)).
@@ -176,16 +244,18 @@ Tools:
 - [just](https://just.systems)
 - [Aiken](https://aiken-lang.org) `v1.1.24` (see `on-chain/aiken.toml`)
 - Node.js `>= 22` and `npm` (see `off-chain/package.json`)
-- [Yaci DevKit](https://devkit.yaci.xyz) (`yaci-devkit`) — optional for `just test` (skips when absent), required when `CARDANO_INIT_REQUIRE_DEVNET=1` is set (see [docs/FRICTION.md](docs/FRICTION.md) for Linux arm64 Docker notes).
+- [Yaci DevKit](https://devkit.yaci.xyz) (`yaci-devkit`) — required for `just dev`, `just test-e2e`, `just test-frontend-e2e`, and `CARDANO_INIT_REQUIRE_DEVNET=1 just test` (skipped by plain `just test` when absent; see [docs/FRICTION.md](docs/FRICTION.md) for Linux arm64 Docker notes).
 
-Build and test from the repository root:
+Commands from the repository root:
 
 ```bash
+just dev                                   # run the full local devnet stack (4 producing + 28 simulated pools, operator, web app)
 just build                                 # build on-chain blueprint, off-chain library, and frontend
 just test                                  # build the validators, then run on-chain, off-chain, frontend unit, and devnet tests
 CARDANO_INIT_REQUIRE_DEVNET=1 just test    # fail instead of skipping if yaci-devkit is absent
-just frontend                              # build dependencies and serve the web app locally
-just test-frontend-e2e                     # drive the web app's live API against an ephemeral devnet
+just test-e2e                              # run the Playwright Chromium browser E2E test against the local devnet stack
+just test-frontend-e2e                     # drive the web app's API against an ephemeral devnet
+just frontend                              # build dependencies and serve the web app locally (auto-joins a running devnet, else preprod)
 just clean                                 # remove build output and node_modules, stop the devnet, clear its keys in .env
 ```
 
@@ -194,8 +264,9 @@ Individual targets (`just build-on-chain`, `just test-on-chain`,
 `just test-frontend`, `just test-integration`) can also be run directly.
 
 Every pull request and every commit on `master` runs `just build`, `just test`
-with the devnet required, and `just test-frontend-e2e` on x86-64 Linux with the
-stock Yaci DevKit CLI ([.github/workflows/ci.yml](.github/workflows/ci.yml)).
+with the devnet required, `just test-frontend-e2e`, and `just test-e2e` on
+x86-64 Linux with the stock Yaci DevKit CLI
+([.github/workflows/ci.yml](.github/workflows/ci.yml)).
 
 `just test-integration` starts an ephemeral Yaci DevKit devnet with 60-second
 epochs (`--epoch-length 60`) so real staking rewards arrive, runs the devnet
@@ -208,7 +279,7 @@ minutes.
 1. Start a persistent local devnet (writes `INDEXER_URL`, `INDEXER_PORT`, and
    `YACI_ADMIN_URL` into the root [`.env`](.env)). It stays in the foreground,
    so use a second terminal for the CLI. It runs with Yaci's default epoch
-   length, so rewards take far longer to arrive than in the test:
+   length, so rewards take far longer to arrive than in `just dev` or `just test`:
 
 ```bash
 just -f devnet/Justfile dev
@@ -227,8 +298,8 @@ just -f devnet/Justfile dev
   optional, URL defaults to public Koios for the network), or `DEMETER_API_KEY`.
 
 3. Run `just build` once, then the CLI recipes from the repository root in
-   lifecycle order. On a devnet, `<pool>` is its only stake pool: the
-   `slot_leader` of the indexer's latest block (`blocks/latest`).
+   lifecycle order. On a plain single-node devnet, `<pool>` is its genesis stake
+   pool: the `slot_leader` of the indexer's latest block (`blocks/latest`).
 
 ```bash
 just -f off-chain/Justfile settings-init --delay 0              # launch Settings; saves off-chain/settings.json
@@ -242,14 +313,13 @@ just -f off-chain/Justfile close                                # withdraw remai
 just -f off-chain/Justfile reclaim                              # move base-address ADA back to owner wallet (or pass <lovelace>)
 ```
 
-On a public network (Koios or Blockfrost; Yaci DevKit has no stake-pool metrics
-endpoints), inspect pools and run the operator service. The network comes from
-`CARDANO_NETWORK`, in the root `.env` or in the shell, and the provider from
-`off-chain/.env.local` or the shell (see `off-chain/.env.example`). A running
-devnet's `INDEXER_URL` in the root `.env`, or a Blockfrost setting, wins over
-`KOIOS_URL`. To read the preprod deployment with public Koios and no key, run
-this after `just build`; the copy replaces any `off-chain/settings.json` you
-already have:
+On a public network (Koios or Blockfrost), inspect pools and run the operator
+service. The network comes from `CARDANO_NETWORK`, in the root `.env` or in the
+shell, and the provider from `off-chain/.env.local` or the shell (see
+`off-chain/.env.example`). A running devnet's `INDEXER_URL` in the root `.env`,
+or a Blockfrost setting, wins over `KOIOS_URL`. To read the preprod deployment
+with public Koios and no key, run this after `just build`; the copy replaces any
+`off-chain/settings.json` you already have:
 
 ```bash
 cp frontend/src/deployment.json off-chain/settings.json
@@ -276,28 +346,35 @@ Stop the persistent devnet and clear its connection keys in `.env` with
 
 ## Web app
 
-The web app in `frontend/` lets a user connect a CIP-30 Cardano wallet to open a
-Vigil account, deposit ADA, inspect the active pool group and rewards, withdraw
-rewards (showing the exact Vigil fee and network fee before signing), move ADA
-back to their wallet, and close the account.
+The web app in `frontend/` lets a user open a Vigil account, deposit ADA,
+inspect the active pool group and rewards, withdraw rewards (showing the exact
+Vigil fee and network fee before signing), move ADA back to their wallet, and
+close the account.
 
-Start it locally from a fresh clone:
+To run the web app standalone against preprod (or to attach to an already
+running local devnet):
 
 ```bash
 just frontend
 ```
 
-Live mode is the default and reads its network, Settings deployment, treasury,
-and fee from `frontend/src/deployment.json`, which holds Vigil's preprod deployment.
-Supply a Demeter API key, a Blockfrost project id, or a Koios endpoint/token in
-the app's **Provider** dialog (stored only in browser `localStorage`), or copy
-`frontend/.env.example` to `frontend/.env.local` and set one of these variables
-(precedence when no provider is saved in `localStorage`): `VITE_INDEXER_URL`
-(for a local devnet), `VITE_DEMETER_API_KEY`, `VITE_BLOCKFROST_PROJECT_ID`,
-`VITE_BLOCKFROST_URL`, or `VITE_KOIOS_URL` / `VITE_KOIOS_TOKEN`. Any provider
-key set via `VITE_*` at build time is baked into the built files and visible to
-every visitor; for anything public, leave those unset and let each user enter
-their own key in the Provider dialog.
+When the root `.env` sets `INDEXER_URL` (for example while a local devnet is
+running), `just frontend` joins that devnet automatically and proxies its local
+endpoints through Vite; local devnet always takes precedence over browser
+storage and `VITE_*` variables.
+
+When `INDEXER_URL` is blank, the app reads its network, Settings deployment,
+treasury, and fee from `frontend/src/deployment.json` (Vigil's preprod
+deployment) and connects through a CIP-30 wallet. Supply a Demeter API key, a
+Blockfrost project id, or a Koios endpoint/token in the app's **Provider**
+dialog (stored only in browser `localStorage`), or copy `frontend/.env.example`
+to `frontend/.env.local` and set one of these variables (precedence when no
+provider is saved in `localStorage`): `VITE_INDEXER_URL`,
+`VITE_DEMETER_API_KEY`, `VITE_BLOCKFROST_PROJECT_ID`, `VITE_BLOCKFROST_URL`, or
+`VITE_KOIOS_URL` / `VITE_KOIOS_TOKEN`. Any provider key set via `VITE_*` at
+build time is baked into the built files and visible to every visitor; for
+anything public, leave those unset and let each user enter their own key in the
+Provider dialog.
 
 Public Koios (`preprod.koios.rest`, `api.koios.rest`, `preview.koios.rest`)
 currently omits the `Access-Control-Allow-Origin` header on data responses
@@ -305,9 +382,6 @@ currently omits the `Access-Control-Allow-Origin` header on data responses
 proxies `/koios/<network>` through the local Vite server so Koios works out of
 the box; a static deployment needs Demeter, Blockfrost, a Koios instance that
 allows the origin, or its own proxy.
-
-To explore the interface with sample data and a scenario switcher — without a
-wallet, provider key, or deployment — open `/app?demo`.
 
 ## Built with
 
