@@ -841,19 +841,21 @@ export function TxDialog({
               {state.checkingTx ? (
                 <>
                   Checking the network. Do not sign again yet.{' '}
-                  <ExtLink href={explorerTxUrl(state.checkingTx.txHash, session.network)}>
-                    <span className="mono">{shortHash(state.checkingTx.txHash)}</span>
-                  </ExtLink>
+                  {isDevnet ? <span className="mono">{shortHash(state.checkingTx.txHash)}</span>
+                    : <ExtLink href={explorerTxUrl(state.checkingTx.txHash, session.network)}>
+                      <span className="mono">{shortHash(state.checkingTx.txHash)}</span>
+                    </ExtLink>}
                 </>
               ) : 'Check your wallet before signing again.'}
             </Notice>
           )}
           {state.notice === 'uncertainNotFound' && state.uncertainTx && (
             <Notice tone="warn" title="Transaction not seen on chain">
-              It may still arrive. Check the explorer before signing again.{' '}
-              <ExtLink href={explorerTxUrl(state.uncertainTx.txHash, session.network)}>
-                <span className="mono">{shortHash(state.uncertainTx.txHash)}</span>
-              </ExtLink>
+              {isDevnet ? 'It may still arrive. Wait before signing again.' : 'It may still arrive. Check the explorer before signing again.'}{' '}
+              {isDevnet ? <span className="mono">{shortHash(state.uncertainTx.txHash)}</span>
+                : <ExtLink href={explorerTxUrl(state.uncertainTx.txHash, session.network)}>
+                  <span className="mono">{shortHash(state.uncertainTx.txHash)}</span>
+                </ExtLink>}
             </Notice>
           )}
           {openExpired && <Notice tone="warn" title="Open review expired">{state.error}</Notice>}

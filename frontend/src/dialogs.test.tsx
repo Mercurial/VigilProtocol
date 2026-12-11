@@ -978,6 +978,24 @@ describe('TxDialog and AppShell DOM wiring (happy-dom)', () => {
     expect(deposit).toHaveBeenCalledTimes(1)
   })
 
+  it('shows uncertain transaction hashes without public explorer links on devnet', async () => {
+    const txHash = '44'.repeat(32)
+    mockApi.impl.current = makeFakeApi({ withdraw: vi.fn().mockRejectedValue(createSubmitUncertainError(txHash, 'Not sure')) })
+    const ctx = { session: SESSION, account: makeAccount() }
+    const onSubmitted = vi.fn()
+    const render = (timedOut = new Set<string>()) => root.render(<TxDialog kind="withdraw" ctx={ctx} isDevnet
+      timedOut={timedOut} confirmed={new Set()} onSubmitted={onSubmitted} onClose={() => {}} onNext={() => {}} />)
+    await act(async () => render())
+    await act(async () => vi.advanceTimersByTimeAsync(0))
+    await act(async () => primaryBtn(container).click())
+    expect(container.querySelector('.notice .mono')).not.toBeNull()
+    expect(container.querySelector('.notice a')).toBeNull()
+    await act(async () => render(new Set([txHash])))
+    expect(container.textContent).toContain('It may still arrive. Wait before signing again.')
+    expect(container.querySelector('.notice .mono')).not.toBeNull()
+    expect(container.querySelector('.notice a')).toBeNull()
+  })
+
   it('keeps Confirm disabled during unknown wait, re-enables only after not-found timeout and rebuild, and confirms instead if found on rebuild', async () => {
     // Sub-case A: unknown -> wait times out -> isTxConfirmed is false -> rebuilds and re-enables Confirm with no 2nd submit.
     const txHashA = '44'.repeat(32)

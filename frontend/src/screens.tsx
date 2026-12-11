@@ -453,9 +453,9 @@ export function PoolsPage({
           Vigil moves your stake when your pool becomes ineligible. For a better return it needs over 5% more
           {activeCooldown > 0 ? ` and waits ${activeCooldown} ${activeCooldown === 1 ? 'epoch' : 'epochs'} between moves` : ''}.
         </p>
-        {groups && (
+        {Boolean(groups?.length) && (
           <div className="tabs" role="tablist" aria-label="Pool group">
-            {groups.map((g) => (
+            {groups?.map((g) => (
               <button type="button" role="tab" key={g.id} aria-selected={g.id === group?.id}
                 className={g.id === group?.id ? 'is-active' : ''} onClick={() => setGroupId(g.id)}>
                 {g.name}<span>{g.pools.length}</span>
@@ -467,7 +467,7 @@ export function PoolsPage({
 
       <Card flush
         title={group ? `${group.name} pools` : 'Pools'}
-        sub={group ? group.rule : 'Loading pools'}
+        sub={group ? group.rule : groups === null ? 'Loading pools' : undefined}
         action={group && group.id === myGroupId ? <Chip tone="accent">Your group</Chip> : undefined}>
         {group && isDevnet && <p className="tablenote"><SimTag /> Saturation and return.</p>}
         {group ? (
@@ -475,7 +475,7 @@ export function PoolsPage({
             pools={group.pools}
             currentId={marked}
           />
-        ) : <TableSkeleton />}
+        ) : groups === null ? <TableSkeleton /> : <p className="empty">No pool groups are available.</p>}
       </Card>
 
       <Card title="Status">
@@ -679,7 +679,7 @@ export function ConnectPanel({ page, groups, groupsError, onRetryGroups, actions
       </section>
       {page === 'overview' && (
         <Card title="Pool groups" flush action={<CardLink to="/app/pools">View pools</CardLink>}>
-          {groups ? (
+          {groups?.length ? (
             <ul className="grouplist">
               {groups.map((g) => (
                 <li key={g.id}>
@@ -688,7 +688,7 @@ export function ConnectPanel({ page, groups, groupsError, onRetryGroups, actions
                 </li>
               ))}
             </ul>
-          ) : groupsError ? (
+          ) : groups ? <p className="empty">No pool groups are available.</p> : groupsError ? (
             <div className="empty">
               <p>Could not load the pools.</p>
               <RecoveryGuidance message={groupsError} />

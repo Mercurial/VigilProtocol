@@ -171,6 +171,16 @@ describe('UI screens and guards', () => {
     expect(html).not.toContain('0.39%')
   })
 
+  it('shows empty groups instead of loading on signed-out overview and Pools', () => {
+    const views = [renderToStaticMarkup(<ConnectPanel page="overview" groups={[]} actions={NOOP_ACTIONS} />),
+      renderToStaticMarkup(<PoolsPage groups={[]} />)]
+    for (const view of views) {
+      expect(view).toContain('No pool groups are available.')
+      expect(view).not.toContain('Loading pools')
+      expect(view).not.toContain('tableskel')
+    }
+  })
+
   it('renders honest Activity copy without claiming operator-signature verification', () => {
     const html = renderToStaticMarkup(
       <ActivityPage account={makeAccount()} activity={[]} network="preprod" />,
@@ -757,7 +767,7 @@ describe('shell chrome', () => {
     expect(wallet.getAttribute('title')).toBe('50.000000 ADA')
   })
 
-  it.each([null, makeAccount({ status: 'closed' })])('supplies a phone-only wallet label with no open account (%s)', async (account) => {
+  it.each([null, makeAccount({ status: 'closed', lovelace: 0n })])('supplies a phone-only wallet label with no open account (%s)', async (account) => {
     await mount({ account })
     expect(container.querySelector('.walletbtn-staked')).toBeNull()
     const wallet = container.querySelector('.walletbtn-bal')
@@ -765,6 +775,15 @@ describe('shell chrome', () => {
     expect(wallet?.querySelector('.walletbtn-amount')?.textContent).toBe('50.00 ADA')
     expect(wallet?.getAttribute('title')).toBe('50.000000 ADA')
     expect(container.querySelector('.walletbtn-addr svg')).not.toBeNull()
+  })
+
+  it.each([makeAccount({ status: 'closed' }), makeAccount({ pool: { ...OUTSIDE_POOL, id: '' } })])('labels unstaked account ADA in the pill and menu', async (account) => {
+    await mount({ account })
+    const figure = container.querySelector('.walletbtn-staked')
+    expect(figure?.querySelector('.walletbtn-label')?.textContent).toBe('In account')
+    expect(figure?.getAttribute('title')).toBe('200.000000 ADA')
+    act(() => container.querySelector<HTMLButtonElement>('.walletbtn')!.click())
+    expect(container.querySelector('.menu-bal')?.textContent).toBe('In account200.000000 ADAIn wallet50.000000 ADA')
   })
 
   it('moves a single badge between the brand and header without duplicating it', async () => {

@@ -81,19 +81,19 @@ function writeWalletHint(hint: WalletHint | null) {
   } catch { /* Optional; the default skeleton still works. */ }
 }
 
-function WalletFigure({ kind, lovelace, labelled }: { kind: 'Staked' | 'Wallet'; lovelace: bigint; labelled: boolean }) {
+function WalletFigure({ kind, lovelace, labelled }: { kind: 'Staked' | 'In account' | 'Wallet'; lovelace: bigint; labelled: boolean }) {
   return (
-    <span className={kind === 'Staked' ? 'walletbtn-staked' : 'walletbtn-bal'} title={`${formatAda(lovelace)} ADA`}>
+    <span className={kind === 'Wallet' ? 'walletbtn-bal' : 'walletbtn-staked'} title={`${formatAda(lovelace)} ADA`}>
       <span className={`walletbtn-label${labelled ? '' : ' walletbtn-label-phone'}`}>{kind}</span>
       <span className="walletbtn-amount">{formatAdaBar(lovelace)} ADA</span>
     </span>
   )
 }
 
-function WalletBalances({ session, staked }: { session: WalletSession; staked: bigint | null }) {
+function WalletBalances({ session, accountLovelace, accountLabel }: { session: WalletSession; accountLovelace: bigint | null; accountLabel: 'Staked' | 'In account' }) {
   return (
     <dl className="menu-bal">
-      {staked !== null && <div><dt>Staked in Vigil</dt><dd>{formatAda(staked)} ADA</dd></div>}
+      {accountLovelace !== null && <div><dt>{accountLabel === 'Staked' ? 'Staked in Vigil' : accountLabel}</dt><dd>{formatAda(accountLovelace)} ADA</dd></div>}
       <div><dt>In wallet</dt><dd>{formatAda(session.lovelace)} ADA</dd></div>
     </dl>
   )
@@ -455,7 +455,10 @@ export default function AppShell() {
   }, [isDevnet, currentEpoch, checkedAt, targetNetwork])
   const epochClock = isDevnet ? (liveBlocked ? null : devnetTime?.clock)
     : session === undefined || (session && !wrongNetwork && load.state === 'loading') ? undefined : publicClock
-  const accountLovelace = !wrongNetwork && ready?.account && ready.account.status !== 'closed' ? ready.account.lovelace : null
+  const headerAccount = wrongNetwork ? null : ready?.account
+  const accountLabel = headerAccount?.status === 'open' && headerAccount.pool.id ? 'Staked' : 'In account'
+  const accountLovelace = headerAccount && (headerAccount.status === 'open' || headerAccount.lovelace > 0n)
+    ? headerAccount.lovelace : null
   const address = session?.address
   const stakedText = accountLovelace !== null ? formatAdaBar(accountLovelace) : ''
   const walletLoading = session === undefined || (session !== null && !wrongNetwork && load.state === 'loading')
@@ -563,7 +566,7 @@ export default function AppShell() {
                     if (event.key === 'ArrowDown') { event.preventDefault(); if (menu) menuItems()[0]?.focus(); else setMenu(true) }
                     if (event.key === 'Escape' && menu) { event.preventDefault(); closeWalletMenu() }
                   }}>
-                  {accountLovelace !== null && <WalletFigure kind="Staked" lovelace={accountLovelace} labelled />}
+                  {accountLovelace !== null && <WalletFigure kind={accountLabel} lovelace={accountLovelace} labelled />}
                   <WalletFigure kind="Wallet" lovelace={session.lovelace} labelled={accountLovelace !== null} />
                   <span className="walletbtn-addr"><span className="mono">{truncateMiddle(session.address, 9, 4)}</span><IconChevron size={14} /></span>
                 </button>
@@ -572,7 +575,7 @@ export default function AppShell() {
                     <div className="menu-head">
                       <span>{session.walletId === 'vigil-devnet' ? 'Devnet wallet' : session.walletName}</span>
                       <span className="mono" title={session.address}>{truncateMiddle(session.address, 14, 8)}</span>
-                      <WalletBalances session={session} staked={accountLovelace} />
+                      <WalletBalances session={session} accountLovelace={accountLovelace} accountLabel={accountLabel} />
                     </div>
                     <button type="button" role="menuitem" tabIndex={-1} onClick={() => {
                       closeWalletMenu()
