@@ -3,11 +3,12 @@
 Vigil can move your Cardano stake off a pool that stops earning, while only
 your key can spend your ADA.
 
-A new account starts on the pool with the best estimated return on Vigil's
-default list. After that, an operator checks your pool on each pass and moves
-your delegation, without asking you to sign, when the pool has a health problem
-(no blocks reported, retiring, too full) or another pool in your group reports
-a materially better return. Each move is recorded on chain with its reason.
+By default, a new account starts on the best eligible pool, by estimated
+return, in Vigil's default group. After that, an operator checks your pool on
+each pass and moves your delegation, without asking you to sign, when the pool
+has a health problem (no blocks reported, retiring, too full) or another pool
+in your group reports a materially better return. Each move by the operator
+service is recorded on chain with its reason.
 Vigil is unaudited and runs on the Cardano preprod testnet.
 
 ![The Vigil web app on a local devnet: 5,000 test ADA staked with NORTH, rewards available, and the operator's move from KELP to NORTH](docs/img/overview.png)
@@ -19,7 +20,7 @@ rewards are waiting, with the 5% fee shown before withdrawal.*
 ## Try it
 
 You need [just](https://just.systems), [Aiken](https://aiken-lang.org)
-`v1.1.24` and Node.js `>= 22` with `npm`. On Linux arm64, see
+`v1.1.24` and Node.js 22.12 or later on 22.x, or 24.x, with `npm`. On Linux arm64, see
 [docs/FRICTION.md](docs/FRICTION.md) for running Yaci DevKit in Docker. From
 the repository root:
 
@@ -44,11 +45,12 @@ About ten minutes:
    your account would start in `NORTH`. Click **Open account**, check
    **Starts in** `NORTH`, and confirm. Click **Deposit ADA** and deposit
    `5000`.
-3. Wait three to four minutes (3 to 4 epochs) for rewards. On **Rewards**,
-   click **Withdraw**, check the 5% fee and the network fee, and confirm.
-4. Open **Devnet tools**, pick `NORTH` and click **Stop blocks**. Within about
-   15 seconds the operator moves the stake to `TIDE` on chain and records why.
-   **Activity** lists the move.
+3. Wait until **Rewards** shows at least 25 test ADA, usually three to four
+   minutes (3 to 4 epochs); the 5% fee is then above the ledger minimum. Click
+   **Withdraw**, check the 5% fee and the network fee, and confirm.
+4. Open **Devnet tools**, pick `NORTH` and click **Stop blocks**. The operator
+   checks every 15 seconds; on its next pass it submits a move to `TIDE` and
+   records why. Once the move is confirmed on chain, **Activity** lists it.
 5. On **Account**, click **Close account** to get the 2 ADA deposit back. Then
    click **Withdraw … ADA**, which shows the exact amount left at the account
    address, and confirm.
@@ -97,10 +99,11 @@ back. To stop automation, close the account.
 
 ## How pools are chosen
 
-Before signing, you can open **Choose a pool group** and pick a different named
-group, which need not be a subset of the default list; **Back to Automatic**
-returns to the default. If no pool in the chosen group is eligible, the app
-won't open the account.
+When Settings has more than one group, you can open **Choose a pool group**
+before signing and pick another named group, which need not be a subset of the
+default one; **Back to Automatic** returns to the default. If there are several
+groups and none is the default `core`, you must pick one. If no pool in the
+chosen group is eligible, the app won't open the account.
 
 Changing group later means closing the account, withdrawing the ADA left at its
 address, then opening and funding a new one, each a transaction you review; the
@@ -112,7 +115,8 @@ current pool has retired or announced retirement, is at or above 90%
 saturation, misses its pledge, reports invalid metrics, or has no blocks in
 either of the two latest reported epochs. It also moves a healthy account when
 another pool's mean return over the latest 5 reported epochs is more than 5%
-higher, at most once every 3 epochs.
+higher (any higher return, if the current pool's is zero or below), at most once
+every 3 epochs.
 
 No move is guaranteed: the operator must be running and serve your account
 (on preprod, accounts paying Vigil's treasury at least 5% with at least 100
@@ -123,22 +127,30 @@ look stopped. See the [operator policy](spec/vigil.md#operator-policy).
 ## Fees
 
 Vigil takes a fee only when you withdraw rewards: 5% by default, fixed when you
-open the account and capped at 10% by the validator. Deposits and moves carry
-no Vigil fee; every transaction pays the normal network fee. On 30.409565 ADA
-of rewards, for example, the fee is 1.520479 ADA.
+open the account. The validator caps the rate at 10%. Deposits and moves carry
+no Vigil fee. You pay the network fee for your own transactions; the operator
+pays it for its moves. On 30.409565 ADA of rewards, for example, the fee is
+1.520479 ADA.
 
-A Cardano output must hold about 1 ADA, so the fee is never less than that:
-below about 20 ADA of rewards it is more than 5%, and below about 10 ADA more
-than 10% ([fee formula](spec/vigil.md#fee-formula)).
+A positive fee must be paid in an output of at least about 1 ADA, the ledger
+minimum, so on small withdrawals you pay a larger share: more than 5% below
+about 20 ADA of rewards, and more than 10% below about 10 ADA. A zero fee needs
+no output ([fee formula](spec/vigil.md#fee-formula)).
 
 ## Leaving
 
-Neither the operator nor the admin has to approve your exit, and it works while
-Vigil is paused or after its Settings are closed. Close the account, which
-withdraws any remaining rewards (paying the fee), deregisters it and returns
-its 2 ADA deposit. Then move the ADA from the account address to your wallet.
-Closing with only a few lovelace of rewards still pays the minimum fee output
-of about 1 ADA ([owner exit](spec/vigil.md#owner-exit)).
+Close the account, which withdraws any remaining rewards (paying the fee),
+deregisters it and returns its 2 ADA deposit. Then move the ADA from the account
+address to your wallet. Closing with only a few lovelace of rewards still pays
+the minimum fee output of about 1 ADA.
+
+On chain, leaving needs only your signature: neither the operator nor the admin
+has to approve, even while Vigil is paused or after Settings is closed. The web
+app, though, finds your account through the live Settings and its current group
+names. If Settings is closed or your group is removed, the app may not find it.
+You can still leave with any client that knows the account's original
+parameters (owner, Settings NFT, group, fee and treasury) and can sign for your
+key ([owner exit](spec/vigil.md#owner-exit)).
 
 ## Limits
 
@@ -149,7 +161,8 @@ of about 1 ADA ([owner exit](spec/vigil.md#owner-exit)).
   leave, but cannot touch your ADA or rewards already earned
   ([threats](spec/vigil.md#if-a-key-is-stolen)).
 - On mainnet, Settings would need a multisig or script admin and a delay of at
-  least one epoch (`432,000,000` ms); `settings-init` refuses less.
+  least one epoch (`432,000,000` ms). `settings-init` refuses a shorter delay;
+  it does not check the admin.
 - Signing with third-party wallet extensions (Lace, Eternl, Typhon) is
   untested.
 - No reward withdrawal has been made on preprod yet, where rewards take three
@@ -214,7 +227,8 @@ ContractsLibrary Settings UTxO.
 validators, the off-chain library, the web app, and the devnet lifecycle tests,
 which use real staking rewards and the 5% fee. The devnet tests need Yaci
 DevKit and are skipped without it; `CARDANO_INIT_REQUIRE_DEVNET=1 just test`
-makes them mandatory. The browser end-to-end tests run with `just test-e2e`.
+makes them mandatory. The browser end-to-end tests run with `just test-e2e`,
+after a one-time Chromium install described in the development guide.
 Every pull request runs all of these.
 
 More: the [spec](spec/vigil.md), [architecture](docs/architecture.md),
@@ -237,4 +251,5 @@ Clark Alesna (solo).
 
 The source is public so it can be read and reviewed. It is not open source:
 all rights are reserved, and no licence to use, copy, modify or deploy it is
-granted. See [LICENSE](LICENSE). Third-party components keep their own licences.
+granted, except that you may build and run it locally to review or evaluate it.
+See [LICENSE](LICENSE). Third-party components keep their own licences.

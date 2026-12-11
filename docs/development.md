@@ -7,11 +7,16 @@ Vigil is, start with the [README](../README.md#try-it).
 
 - [just](https://just.systems)
 - [Aiken](https://aiken-lang.org) `v1.1.24` (see `on-chain/aiken.toml`)
-- Node.js `>= 22` and `npm` (see `off-chain/package.json`)
-- [Yaci DevKit](https://devkit.yaci.xyz) (`yaci-devkit`), for `just dev`,
+- Node.js 22.12 or later on 22.x, or 24.x, and `npm`. The web app's tools
+  don't support earlier 22.x releases; CI uses Node 22.
+- [Yaci DevKit](https://devkit.yaci.xyz) (`yaci-devkit`), version 0.12.0 in CI
+  (`npm install -g @bloxbean/yaci-devkit@0.12.0`), for `just dev`,
   `just test-e2e`, `just test-frontend-e2e` and
   `CARDANO_INIT_REQUIRE_DEVNET=1 just test`. Plain `just test` skips the devnet
   tests without it. For Linux arm64 Docker, see [FRICTION.md](FRICTION.md).
+- Chromium for Playwright, for `just test-e2e` only. After `just build`, run
+  `(cd frontend && npx playwright install --with-deps chromium)` once, or point
+  `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` at an existing Chromium.
 
 ## Run the local stack
 
@@ -69,7 +74,9 @@ devnet smoke test and the off-chain lifecycle test, and tear the devnet down.
 
 The browser test, `just test-e2e`, drives the whole flow in real Chromium: pool
 incidents, real staking rewards, the exact 5% treasury fee, closing and
-reclaiming.
+reclaiming. It starts the full local stack first, so install Chromium
+beforehand (see [Requirements](#requirements)); without it, Playwright stops
+with "No Chromium binary found for Playwright".
 
 Every pull request and every commit on `master` runs `just build`, `just test`
 with the devnet required, `just test-frontend-e2e` and `just test-e2e` on
@@ -167,25 +174,41 @@ Without `<lovelace>` it reclaims everything and pays the fee from that.
 Stop the devnet and clear its keys in `.env` with
 `just -f devnet/Justfile clean`.
 
-## Read preprod and run the operator
+## Read preprod pools
 
-On a public network (Demeter, Blockfrost or Koios) you can inspect pools and
-run the operator. The network comes from `CARDANO_NETWORK`, in the root `.env`
-or the shell, and the provider from `off-chain/.env.local` or the shell (see
-`off-chain/.env.example`). A running devnet's `INDEXER_URL`, or a Blockfrost
-setting, wins over `KOIOS_URL`.
+The read-only commands need a chain provider but no wallet. The network comes
+from `CARDANO_NETWORK`, in the root `.env` or the shell, and the provider from
+`off-chain/.env.local` or the shell (see `off-chain/.env.example`). A running
+devnet's `INDEXER_URL`, or a Blockfrost setting, wins over `KOIOS_URL`.
 
 To read the preprod deployment with public Koios and no key, run this after
 `just build`. The copy replaces any `off-chain/settings.json` you already have.
+The variables set inline apply only to that one command.
 
 ```bash
 cp frontend/src/deployment.json off-chain/settings.json
 CARDANO_NETWORK=preprod KOIOS_URL=https://preprod.koios.rest/api/v1 just -f off-chain/Justfile pools core
 ```
 
+With the network and provider set in `.env` files instead, these work too:
+
 ```bash
 just -f off-chain/Justfile provider-check <stake-address>       # check provider block, protocol parameters, and stake status
 just -f off-chain/Justfile pools core                           # rank pools in a Settings group (or pass --pools <id,id,...>)
+```
+
+## Run the operator
+
+The operator needs more than a provider, even with `--dry-run`: a `MNEMONIC`
+for the operator wallet, a treasury (`--treasury <addr>` or `VIGIL_TREASURY`),
+and a Koios or Blockfrost provider for pool metrics. If the wallet is not the
+operator named in Settings, the pass reports the wrong operator and evaluates
+no accounts. So run it against a Settings deployment you launched yourself on a
+public testnet, with `settings-init` as in
+[the devnet steps](#drive-an-account-from-the-cli-on-a-devnet), not against the
+public preprod one. (`just dev` runs its own operator on the devnet.)
+
+```bash
 just -f off-chain/Justfile operator --dry-run                   # discover accounts and evaluate moves (--every <sec>, --accounts <file>, threshold flags)
 ```
 
@@ -194,7 +217,8 @@ error or timeout) is reported, and the next starts after the wait. The operator
 serves only accounts that pay its treasury, at least its minimum fee (5% by
 default) and hold at least its stake floor (100 ADA by default); it reports the
 others as skipped (`other treasury`, `fee below minimum` or
-`stake below minimum`).
+`stake below minimum`). Without `--dry-run`, its wallet pays the network fee
+for every move.
 
 ## Troubleshooting
 

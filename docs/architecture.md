@@ -43,7 +43,7 @@ flowchart LR
     Operator -->|"signs rebalance"| OperatorSvc
     OperatorSvc -->|"finds accounts, writes reason"| Metadata
     OperatorSvc -->|"pool metrics"| PoolData
-    OperatorSvc -->|"reads once"| Settings
+    OperatorSvc -->|"reads each pass"| Settings
     OperatorSvc -->|"builds rebalance tx"| OffChain
     OffChain -->|"writes open announcement"| Metadata
     OffChain -->|"deposits and spends ADA"| PayPart
@@ -122,8 +122,10 @@ sequenceDiagram
 
 Each operator pass finds active accounts, reads Settings once, fetches each
 group's pool metrics once and decides whether an account should move. A
-`rebalance` transaction is signed by the operator alone. It carries the live
-Settings UTxO as a reference input and the reason under label `84445`.
+`rebalance` transaction is signed and paid for by the operator alone, one per
+moved account. It fetches the live Settings UTxO again as a reference input
+and carries the reason under label `84445`. A manual CLI `rebalance` carries no
+reason.
 
 The validator checks the certificate shape, reads Settings through the fixed
 Settings NFT, and accepts only if Settings is not paused, the operator signed,
@@ -138,11 +140,11 @@ sequenceDiagram
     participant Account as account validator
 
     OpSvc->>Indexer: discoverAccounts (label 84445), keep active ones
-    OpSvc->>Settings: read once
+    OpSvc->>Settings: read once per pass
     Settings-->>OpSvc: Config(operator, paused, groups)
     OpSvc->>Indexer: fetchPools once per group
     OpSvc->>OpSvc: decideRebalance(metrics, currentPool, thresholds)
-    OpSvc->>Ledger: submit rebalance tx (delegation + Settings ref + reason)
+    OpSvc->>Ledger: submit rebalance tx (delegation + fresh Settings ref + reason)
     Ledger->>Account: publish(DelegateCredential)
     Account->>Account: owner did not sign
     Account->>Account: certificate is a pool delegation

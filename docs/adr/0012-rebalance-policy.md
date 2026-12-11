@@ -14,8 +14,9 @@ pledge.
 
 ## Decision
 
-Each operator pass reads Settings once and stops early if it is paused or the
-wallet is not `config.operator`. It fetches each group's pool metrics once,
+Each operator pass reads Settings once to decide, and stops early if it is
+paused or the wallet is not `config.operator`; each move it submits fetches the
+Settings UTxO again as its reference input. It fetches each group's pool metrics once,
 checks every account against an admission rule, and runs the pure
 `decideRebalance` function for the accounts it admits. Every default below can
 be overridden with a CLI flag.
@@ -33,7 +34,7 @@ other-treasury or dust accounts to ride on or drain the operator's fees.
 | `maxSaturation = 0.9` | Pools at or above 90% saturation are ineligible. |
 | `liveEpochs = 2` | A pool must have made at least 1 block in each of the last 2 completed epochs. |
 | `recentEpochs = 5` | Eligible pools are ranked by mean annualised `delegatorReturn` over the last 5 completed epochs. Pool margin and fixed cost are already inside `delegatorReturn`. |
-| `minImprovement = 0.05` | An eligible current pool is replaced only when the best eligible pool beats its mean return by more than 5% relative. |
+| `minImprovement = 0.05` | An eligible current pool is replaced only when the best eligible pool beats its mean return by more than 5% relative. If the current mean return is zero or below, any higher return qualifies. |
 | `cooldownEpochs = 3` | A `better_return` move is allowed only if the account has not moved in the last 3 epochs (`currentEpoch - lastMoveEpoch >= 3`). |
 
 The operator reads an account's last move epoch from the `epoch` field of its
@@ -73,9 +74,10 @@ Decisions are deterministic, testable and based on live pool data. The 5%
 threshold and the 3-epoch cool-down together keep healthy pools from churning
 on block luck, and one failing account cannot halt a pass.
 
-Each moved account pays its own base fee, very large accounts are not yet
-checked against pool headroom, and reading the cool-down from unauthenticated
-metadata is safe only because `better_return` moves are soft.
+The operator pays a separate network fee for each moved account. Very large
+accounts are not yet checked against pool headroom, and reading the cool-down
+from unauthenticated metadata is safe only because `better_return` moves are
+soft.
 
 Pools are not compared on declared margin and fixed cost alone, since recent
 `delegatorReturn` already captures what delegators were actually paid.

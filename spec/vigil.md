@@ -111,9 +111,12 @@ pays it too.
 Whatever the operator, the admin or any off-chain code does:
 
 1. Only `owner` can spend ADA at the account address.
-2. Only `owner` can withdraw rewards, and each withdrawal must pay `treasury` a
-   fee of at most 10% of the amount (rounded up), tagged with that reward
-   account.
+2. Only `owner` can withdraw rewards. When the fee is positive, the
+   transaction must include an output to `treasury` of at least the fee,
+   tagged with that reward account. The fee is computed at a rate capped at 10%
+   (rounded up). The validator sets a minimum, not a maximum, and the output
+   must also meet the ledger minimum (about 1 ADA), so a small withdrawal can
+   pay more than 10% of its amount. A zero fee needs no output.
 3. The operator can publish only a block-production delegation, only to a pool
    in `groups[group]`, only while `paused` is false, and only with the genuine
    Settings UTxO as a reference input.
@@ -151,8 +154,10 @@ seconds on the local devnet. None of this policy is enforced on chain. The
 reasons for each default, and the gaps still open, are in
 [ADR 0012](../docs/adr/0012-rebalance-policy.md).
 
-Each pass reads Settings once and stops if it is paused or the operator wallet
-is not `config.operator`. It serves only accounts whose `treasury` matches its
+Each pass reads Settings once to decide, and stops if it is paused or the
+operator wallet is not `config.operator`. Each move it submits fetches the
+Settings UTxO again as its reference input, and the operator's wallet pays that
+transaction's network fee, one transaction per moved account. It serves only accounts whose `treasury` matches its
 own, whose `fee_bps` is at least `500` and whose controlled stake is at least
 100 ADA; others are skipped with no transaction.
 
@@ -167,24 +172,33 @@ date (see [Pool data and its limits](#pool-data-and-its-limits)).
 - If the account is undelegated, delegated outside its group, or its pool is
   ineligible, it moves at once to the best eligible pool.
 - If its pool is eligible, it moves only when the best pool's return is more
-  than 5% higher (`better_return`) and the account has not moved in the last 3
-  epochs. The devnet service shortens this cool-down to 1 epoch.
+  than 5% higher (any higher return, if the current pool's is zero or below;
+  `better_return`) and the account has not moved in the last 3 epochs. The devnet service shortens this cool-down to 1 epoch.
 - If no pool in the group is eligible, it stays.
 
-Every move carries a `rebalance` record (below) with the reason. Example: an
+Every move the operator service makes carries a `rebalance` record (below)
+with the reason; a manual CLI `rebalance` does not. Example: an
 account on a pool that made no blocks in the latest completed epoch gets
 `no_blocks` with `epochs_without_blocks = 1` and `live_epochs = 2`, and moves
 on the next pass whatever its cool-down.
 
 ## Owner exit
 
-The owner leaves in two steps, in any Settings state and without the operator
-or admin:
+On chain, the owner leaves in two steps, in any Settings state and without the
+operator or admin:
 
 1. `close` withdraws any remaining rewards, paying the fee, and deregisters the
    account's stake credential, which refunds its deposit.
 2. `reclaim` spends the ADA at the account address back to the owner's wallet.
    A partial `reclaim` needs some ADA in the wallet for the network fee.
+
+Finding the account is a separate matter. The web app rebuilds an owner's
+account from the live Settings UTxO and its current group identifiers, so if
+Settings is closed or the account's group is removed, the app may not find it.
+Recovery then needs a client that knows the account's original parameters
+(owner, Settings policy and token name, group, `fee_bps`, `treasury`) and can
+sign for the owner. The CLI reads them from `off-chain/account.json`, which it
+writes only for accounts it opened itself.
 
 In Conway a stake credential can only deregister with a zero reward balance, so
 closing an account that holds dust rewards means withdrawing them first and
@@ -271,7 +285,8 @@ reports, not chain state the validator can check.
 |---|---|
 | The operator is offline | No moves. Owners are unaffected. |
 | Settings is paused | The validator rejects operator moves. Owners are unaffected. |
-| Settings is closed | Automation ends for good for every account. Owners are unaffected. |
+| Settings is closed | Automation ends for good for every account. Owners can still leave on chain, but the web app may not find their accounts (see [Owner exit](#owner-exit)). |
+| An account's group is removed from Settings | The validator rejects operator moves for it. The owner can still leave on chain, but the web app may not find the account. |
 | No eligible pool in the group | The account stays where it is. |
 | Pool data for a group cannot be fetched | Its accounts are reported as errors and none of them moves; the pass continues. |
 | An account cannot be processed | It is reported as an error; the pass continues. |

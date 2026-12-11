@@ -6,8 +6,8 @@ Accepted (2026-12-11; amended 2026-12-11)
 
 ## Context
 
-On Cardano preprod an epoch lasts five days, staking rewards take 10 to 15 days
-to arrive, and nobody controls when a pool retires, saturates or stops producing
+On Cardano preprod an epoch lasts five days, staking rewards take three to four
+epochs (15 to 20 days) to arrive, and nobody controls when a pool retires, saturates or stops producing
 blocks. Someone trying Vigil on preprod cannot watch the operator react to an
 incident, see real rewards arrive and withdraw with the 5% fee in one sitting.
 
