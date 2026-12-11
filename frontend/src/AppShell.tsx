@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, appMode } from './api'
-import { DEMO_HREF, LIVE_HREF, parseForcedDialog } from './api/mode'
+import { LIVE_HREF, parseForcedDialog } from './api/mode'
 import { safeErrorMessage } from './api/provider'
 import type {
   Account, ActivityItem, Delegation, PendingTx, PoolGroup, SetupStatus, TxKind, WalletSession,
@@ -330,7 +330,6 @@ export default function AppShell() {
       <button type="button" className="proto-btn" onClick={() => setProviderOpen(true)}>
         Provider: {setup.providerLabel ?? 'Configure'}
       </button>
-      <a className="proto-exit" href={DEMO_HREF}>Try demo (sample data)</a>
     </div>
   )
 
