@@ -125,8 +125,9 @@ export function withdrawQuote(
  * Moving everything pays the network fee from the moved ADA; moving a part sends
  * the exact amount and pays the network fee from the wallet's own ADA.
  */
-export function reclaimQuote(account: Account, amount: bigint | null, nf: bigint | null): Quote {
-  const everything = amount !== null && amount === account.lovelace
+export function reclaimQuote(account: Account, amount: bigint | null, nf: bigint | null,
+  everything = amount !== null && amount === account.lovelace,
+): Quote {
   const lines: QuoteLine[] = [
     { label: 'From your account', lovelace: amount, sign: '+' },
     { label: everything ? 'Network fee, from this withdrawal' : 'Network fee, from your wallet', lovelace: nf, sign: '−' },
@@ -135,7 +136,7 @@ export function reclaimQuote(account: Account, amount: bigint | null, nf: bigint
     lines,
     totalLabel: NET_TO_WALLET,
     totalLovelace: lineTotal(lines),
-    after: { label: 'Left in your account', lovelace: amount === null ? null : nonNegative(account.lovelace - amount) },
+    after: { label: 'Left in your account', lovelace: amount === null ? null : everything ? 0n : nonNegative(account.lovelace - amount) },
   }
 }
 

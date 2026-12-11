@@ -10,6 +10,7 @@ import {
   KOIOS_PUBLIC_URLS,
   loadStoredProvider,
   type ProviderConfig,
+  RECLAIM_BALANCE_CHANGED_MESSAGE,
   REVIEW_EXPIRED_MESSAGE,
   safeErrorMessage,
   saveStoredProvider,
@@ -475,11 +476,12 @@ export function TxDialog({
   const closed = account?.status === 'closed'
   const [text, setText] = useState(() => (kind === 'reclaim' && account && closed ? adaInputValue(account.lovelace) : ''))
 
+  const [maxSelected, setMaxSelected] = useState(kind === 'reclaim' && closed)
   const needsAmount = kind === 'deposit' || kind === 'reclaim'
-  const parsed = needsAmount ? parseAda(text) : null
   const most = kind === 'deposit' ? maxDeposit(session.lovelace) : account?.lovelace ?? 0n
+  const parsed = maxSelected ? (most > 0n ? most : null) : needsAmount ? parseAda(text) : null
   let amountError: string | null = null
-  if (needsAmount && text.trim() !== '') {
+  if (needsAmount && !maxSelected && text.trim() !== '') {
     if (parsed === null) amountError = 'Enter an amount, for example 250.5.'
     else if (kind === 'deposit' && parsed < MIN_DEPOSIT) amountError = `Minimum deposit is ${wholeAdaText(MIN_DEPOSIT)} ADA.`
     else if (kind === 'deposit' && parsed > most)
@@ -490,7 +492,7 @@ export function TxDialog({
       amountError = 'Leave at least 1 ADA, or withdraw everything.'
   }
   const amount = needsAmount && parsed !== null && !amountError ? parsed : null
-  const accountLovelace = account?.lovelace ?? null
+  const reclaimAll = kind === 'reclaim' && amount !== null && (maxSelected || amount === most)
   const groupId = ctx.group?.id
   const startPoolId = ctx.startPool?.id
   const accountRev = account
@@ -534,8 +536,8 @@ export function TxDialog({
         const opts =
           kind === 'open'
             ? { groupId, poolId: startPoolId }
-            : kind === 'reclaim' && accountLovelace !== null && amount !== null
-              ? { lovelace: amount === accountLovelace ? ('all' as const) : amount }
+            : kind === 'reclaim' && amount !== null
+              ? { lovelace: reclaimAll ? ('all' as const) : amount }
               : amount !== null
                 ? { lovelace: amount }
                 : undefined
@@ -548,19 +550,21 @@ export function TxDialog({
       })()
     }, needsAmount ? 350 : 0)
     return () => { live = false; clearTimeout(timer) }
-  }, [kind, needsAmount, amount, accountLovelace, groupId, startPoolId, reqKey, submitted, checking, state.refreshing, openExpired, uncertainTx, onSubmitted])
+  }, [kind, needsAmount, amount, reclaimAll, groupId, startPoolId, reqKey, submitted, checking, state.refreshing, openExpired, uncertainTx, onSubmitted])
 
   const readyToBuild = !needsAmount || amount !== null
   const { built, buildError } = selectDialogBuild(state, reqKey, readyToBuild)
   const nf = built?.networkFeeLovelace ?? null
   const builtFee = built?.vigilFeeLovelace
   const builtRewards = built?.withdrawnLovelace
+  const reclaimed = built?.reclaimAmounts
+  const reviewedReclaim = reclaimed?.grossLovelace ?? amount
 
   let quote: Quote
   if (kind === 'open' || !account) quote = openQuote(nf)
   else if (kind === 'deposit') quote = depositQuote(account, amount, nf)
   else if (kind === 'withdraw') quote = withdrawQuote(account, nf, builtFee, builtRewards)
-  else if (kind === 'reclaim') quote = reclaimQuote(account, amount, nf)
+  else if (kind === 'reclaim') quote = reclaimQuote(account, reviewedReclaim, nf, reclaimAll)
   else quote = closeQuote(account, nf, builtFee, builtRewards)
 
   const rewards = builtRewards ?? account?.rewardsLovelace ?? 0n
@@ -579,6 +583,7 @@ export function TxDialog({
   const seen = activeTx?.lovelace ?? (kind === 'deposit' ? amount : quote.totalLovelace) ?? 0n
 
   const submit = async () => {
+    if (reclaimAll) setMaxSelected(true)
     setLockedAccount(account)
     dispatch({ type: 'submit_start' })
     try {
@@ -586,7 +591,10 @@ export function TxDialog({
       if (kind === 'open') res = await api.open(ctx.group!.id, ctx.startPool!.id)
       else if (kind === 'deposit') res = await api.deposit(amount!)
       else if (kind === 'withdraw') res = await api.withdraw()
-      else if (kind === 'reclaim') res = await api.reclaim(amount === account!.lovelace ? 'all' : amount!)
+      else if (kind === 'reclaim') {
+        const requested = reclaimAll ? 'all' : amount!
+        res = reclaimed ? await api.reclaim(requested, reclaimed) : await api.reclaim(requested)
+      }
       else res = await api.close()
       const sent: PendingTx = {
         kind, txHash: res.txHash,
@@ -624,10 +632,9 @@ export function TxDialog({
         }
       } else if (isReviewExpired(e) || isEpochRewardChanged(e)) {
         const willRefresh = Boolean(onRefreshAccount)
-        dispatch({
-          type: isReviewExpired(e) ? 'submit_expired' : 'submit_epoch_changed',
-          willRefresh,
-        })
+        dispatch(isReviewExpired(e)
+          ? { type: 'submit_expired', willRefresh, balanceChanged: safeErrorMessage(e) === RECLAIM_BALANCE_CHANGED_MESSAGE }
+          : { type: 'submit_epoch_changed', willRefresh })
         if (onRefreshAccount) {
           try {
             await onRefreshAccount()
@@ -646,7 +653,7 @@ export function TxDialog({
     kind === 'open' ? 'Open account'
     : kind === 'deposit' ? (amount ? `Deposit ${formatAdaTrim(amount)} ADA` : 'Deposit')
     : kind === 'withdraw' ? 'Withdraw rewards'
-    : kind === 'reclaim' ? (amount ? `Withdraw ${formatAdaTrim(amount)} ADA` : 'Withdraw')
+    : kind === 'reclaim' ? (reviewedReclaim ? `Withdraw ${formatAdaTrim(reviewedReclaim)} ADA` : 'Withdraw')
     : 'Close account'
 
   /* ----- review bodies ----- */
@@ -712,14 +719,14 @@ export function TxDialog({
       </>
     )
   } else if (kind === 'reclaim' && account) {
-    const everything = amount !== null && amount === account.lovelace
     review = (
       <>
-        <AmountField label="Amount" value={text} onChange={setText} error={amountError} autoFocus={!closed}
-          hint={<>In account: <Ada lovelace={account.lovelace} /></>}
-          chip="Max" onChip={() => setText(adaInputValue(most))} />
+        <AmountField label="Amount" value={reclaimAll ? adaInputValue(reviewedReclaim ?? most) : text}
+          onChange={(value) => { setMaxSelected(false); setText(value) }} error={amountError} autoFocus={!closed}
+          hint={<>In account: <Ada lovelace={(reclaimAll ? reclaimed?.grossLovelace : undefined) ?? account.lovelace} /></>}
+          chip="Max" onChip={() => { setMaxSelected(true); setText(adaInputValue(most)) }} />
         <Receipt quote={quote} idle={amount === null} />
-        {(closed || everything) && (
+        {(closed || reclaimAll) && (
           <TxDetails><p>{closed ? 'Your wallet signs alone.' : 'Account stays open. Rewards remain.'}</p></TxDetails>
         )}
       </>
@@ -810,6 +817,7 @@ export function TxDialog({
       {step === 'review' && (
         <>
           {state.notice === 'rejected' && <Notice tone="warn" title="Declined in your wallet">Nothing was sent.</Notice>}
+          {state.notice === 'balanceChanged' && <Notice tone="warn" title={RECLAIM_BALANCE_CHANGED_MESSAGE} />}
           {state.notice === 'expired' && (
             <Notice tone="warn" title={REVIEW_EXPIRED_MESSAGE}>
               Check the new amounts.

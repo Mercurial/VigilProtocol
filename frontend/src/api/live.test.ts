@@ -69,6 +69,7 @@ import {
   providerLabel,
   RATE_LIMIT_BUILD_MESSAGE,
   RATE_LIMIT_MESSAGE,
+  RECLAIM_BALANCE_CHANGED_MESSAGE,
   redactSecrets,
   REVIEW_EXPIRED_MESSAGE,
   safeErrorMessage,
@@ -889,6 +890,7 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
     expect(builtPart.networkFeeLovelace).toBe(part.body.fee)
     expect(partRec.totalLovelace).toBe(partAmount - part.body.fee)
     expect(partRec.totalLovelace).toBe(part.net)
+    expect(builtPart.reclaimAmounts).toEqual({ grossLovelace: partAmount, netLovelace: part.net })
     expect((await env.api.getPendingTx())?.lovelace).toBe(part.net)
 
     const builtFull = await env.api.buildTx('reclaim', { lovelace: 'all' })
@@ -901,6 +903,7 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
     expect(fullRec.lines[0]?.lovelace).toBe(full.paidTo(env.walletAddress) + full.body.fee)
     expect(full.paidTo(env.walletAddress)).toBe(account.lovelace - full.body.fee)
     expect(fullRec.totalLovelace).toBe(full.net)
+    expect(builtFull.reclaimAmounts).toEqual({ grossLovelace: account.lovelace, netLovelace: full.net })
     expect((await env.api.getPendingTx())?.lovelace).toBe(full.net)
 
     const builtClose = await env.api.buildTx('close')
@@ -920,6 +923,49 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
     const oldTxHash = '45'.repeat(32)
     env.storage.setItem('vigil.pending.v1', JSON.stringify({ kind: 'reclaim', txHash: oldTxHash, lovelace: partAmount.toString() }))
     expect(await env.api.getPendingTx()).toEqual({ kind: 'reclaim', txHash: oldTxHash, lovelace: undefined })
+  })
+
+  it.each([true, false])('rejects a Max review when the set of account inputs changes (arrival = %s)', async (arrives) => {
+    const env = await setupFakeChain({})
+    const session = await env.api.connect('lace')
+    const derived = deriveAccount({ ownerKeyHash: env.ownerPkh, settingsPolicy: env.settingsRef.policyId,
+      settingsTokenName: SETTINGS_TOKEN_NAME, group: 'core', feeBps: DEPLOYMENT.feeBps, treasury: TREASURY }, 0)
+    env.accountInfos.set(derived.rewardAddress, { active: true, poolId: POOL_A, balance: '10000000', rewards: '0', withdrawals: '0' })
+    const input = (index: number, quantity: string): UTxO => ({
+      input: { txHash: '46'.repeat(32), outputIndex: index },
+      output: { address: derived.baseAddress, amount: [{ unit: 'lovelace', quantity }] },
+    })
+    const first = input(0, '6000000')
+    const second = input(1, '4000000')
+    const extra = input(2, '5000000')
+    let accountInputs = [first, second]
+    const originalFetch = env.fetcher.fetchAddressUTxOs.bind(env.fetcher)
+    env.fetcher.fetchAddressUTxOs = async (...args) => args[0] === derived.baseAddress
+      ? accountInputs : originalFetch(...args)
+    await env.api.getAccount(session)
+    const firstReview = await env.api.buildTx('reclaim', { lovelace: 'all' })
+    expect(firstReview.reclaimAmounts?.grossLovelace).toBe(10_000_000n)
+
+    accountInputs = arrives ? [first, second, extra] : [first]
+    await expect(env.api.reclaim('all', firstReview.reclaimAmounts)).rejects.toMatchObject({
+      name: REVIEW_EXPIRED, message: RECLAIM_BALANCE_CHANGED_MESSAGE,
+    })
+    expect(env.counts().signCalls).toBe(0)
+    expect(env.submittedTxs).toHaveLength(0)
+
+    env.api.invalidateCache?.()
+    await env.api.getAccount(session)
+    const fresh = await env.api.buildTx('reclaim', { lovelace: 'all' })
+    const grossLovelace = arrives ? 15_000_000n : 6_000_000n
+    const netLovelace = grossLovelace - fresh.networkFeeLovelace
+    expect(fresh.reclaimAmounts).toEqual({ grossLovelace, netLovelace })
+    await env.api.reclaim('all', fresh.reclaimAmounts)
+    expect(env.counts().signCalls).toBe(1)
+    const signed = cst.Transaction.fromCbor(cst.HexBlob(env.submittedTxs[0]!)).toCore().body
+    expect(signed.inputs).toHaveLength(accountInputs.length)
+    expect(signed.outputs).toHaveLength(1)
+    expect(signed.outputs[0]?.value.coins).toBe(netLovelace)
+    expect((await env.api.getPendingTx())?.lovelace).toBe(netLovelace)
   })
 
   it('builds activity from label 84445 rebalance metadata for this account only and formats reasons via optimizer', async () => {

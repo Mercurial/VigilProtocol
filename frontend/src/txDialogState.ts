@@ -3,7 +3,7 @@
 import type { Account, BuiltTx, PendingTx, TxKind, WalletSession } from './api/types'
 
 export type TxStep = 'review' | 'signing' | 'pending' | 'confirmed'
-export type TxDialogNotice = 'none' | 'rejected' | 'expired' | 'openExpired' | 'epochChanged' | 'uncertain' | 'uncertainNotFound'
+export type TxDialogNotice = 'none' | 'rejected' | 'expired' | 'balanceChanged' | 'openExpired' | 'epochChanged' | 'uncertain' | 'uncertainNotFound'
 
 export interface TxDialogState {
   signing: boolean
@@ -26,7 +26,7 @@ export type TxDialogAction =
   | { type: 'submit_start' }
   | { type: 'submit_ok'; tx: PendingTx }
   | { type: 'submit_rejected' }
-  | { type: 'submit_expired'; willRefresh: boolean }
+  | { type: 'submit_expired'; willRefresh: boolean; balanceChanged?: boolean }
   | { type: 'submit_open_expired'; error: string }
   | { type: 'submit_epoch_changed'; willRefresh: boolean }
   | { type: 'refresh_done' }
@@ -77,7 +77,7 @@ export function txDialogReducer(state: TxDialogState, action: TxDialogAction): T
         ...state,
         signing: false,
         refreshing: action.willRefresh,
-        notice: 'expired',
+        notice: action.balanceChanged ? 'balanceChanged' : 'expired',
         error: null,
         build: null,
         buildRev: state.buildRev + (action.willRefresh ? 0 : 1),

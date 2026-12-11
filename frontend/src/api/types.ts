@@ -128,12 +128,18 @@ export interface TxResult {
   txHash: string
 }
 
+export interface ReclaimAmounts {
+  grossLovelace: bigint
+  netLovelace: bigint
+}
+
 export interface BuiltTx {
   networkFeeLovelace: bigint
   /** Exact Vigil fee output lovelace from the built tx (for withdraw / close). */
   vigilFeeLovelace?: bigint
   /** Exact rewards withdrawn by the built tx (for withdraw / close). */
   withdrawnLovelace?: bigint
+  reclaimAmounts?: ReclaimAmounts
 }
 
 export interface BuildTxOptions {
@@ -238,7 +244,7 @@ export interface VigilApi {
   deposit(lovelace: bigint): Promise<TxResult>
   withdraw(): Promise<TxResult>
   /** Sends ADA from the account address back to the wallet. */
-  reclaim(lovelace: bigint | 'all'): Promise<TxResult>
+  reclaim(lovelace: bigint | 'all', reviewed?: ReclaimAmounts): Promise<TxResult>
   close(): Promise<TxResult>
   awaitConfirmation(txHash: string): Promise<void>
   /** Single non-polling lookup for whether a transaction hash is already visible on chain. */

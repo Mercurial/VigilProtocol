@@ -215,6 +215,8 @@ export const FUNDS_CHANGED_MESSAGE =
 export const EPOCH_REWARD_CHANGED_MESSAGE =
   'Your rewards changed. Nothing was sent.'
 
+export const RECLAIM_BALANCE_CHANGED_MESSAGE = 'Your balance changed. Review the new amount.'
+
 export const REVIEW_EXPIRED_MESSAGE =
   'The figures were out of date. Nothing was sent.'
 

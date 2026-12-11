@@ -100,7 +100,7 @@ const mockApi = vi.hoisted(() => {
     open: (g, p) => impl.current.open(g, p),
     deposit: (l) => impl.current.deposit(l),
     withdraw: () => impl.current.withdraw(),
-    reclaim: (l) => impl.current.reclaim(l),
+    reclaim: (l, reviewed) => reviewed ? impl.current.reclaim(l, reviewed) : impl.current.reclaim(l),
     close: () => impl.current.close(),
     awaitConfirmation: (h) => impl.current.awaitConfirmation(h),
     isTxConfirmed: (h) => impl.current.isTxConfirmed?.(h) ?? Promise.resolve(false),
@@ -526,6 +526,43 @@ describe('TxDialog and AppShell DOM wiring (happy-dom)', () => {
       await Promise.resolve()
     })
     expect(reclaim).toHaveBeenCalledWith('all')
+  })
+
+  it.each([
+    [15_000_000n, '15', '14.720000'],
+    [6_000_000n, '6', '5.720000'],
+  ])('requires a fresh Max review when the balance changes to %s', async (gross, shown, net) => {
+    const account = makeAccount()
+    const txHash = 'dd'.repeat(32)
+    let reviewGross = 12_000_000n // The build already sees more than the displayed account snapshot.
+    const buildTx = vi.fn(async () => ({ networkFeeLovelace: 280_000n,
+      reclaimAmounts: { grossLovelace: reviewGross, netLovelace: reviewGross - 280_000n } }))
+    const reclaim = vi.fn(async () => ({ txHash })).mockRejectedValueOnce(
+      Object.assign(new Error('Your balance changed. Review the new amount.'), { name: REVIEW_EXPIRED }),
+    )
+    const onRefreshAccount = vi.fn(async () => { reviewGross = gross })
+    const onSubmitted = vi.fn()
+    mockApi.impl.current = makeFakeApi({ buildTx, reclaim })
+    const render = (confirmed: ReadonlySet<string>) => root.render(<TxDialog kind="reclaim" ctx={{ session: SESSION, account }}
+      confirmed={confirmed} onSubmitted={onSubmitted} onRefreshAccount={onRefreshAccount} onClose={() => {}} onNext={() => {}} />)
+    await act(async () => render(new Set()))
+    await act(async () => [...container.querySelectorAll('button')].find((b) => b.textContent === 'Max')!.click())
+    await act(async () => vi.advanceTimersByTimeAsync(350))
+    expect(primaryBtn(container).textContent).toBe('Withdraw 12 ADA')
+    expect(container.querySelector('.receipt-total dd')?.textContent).toBe('11.720000 ADA')
+    await act(async () => primaryBtn(container).click())
+    expect(reclaim).toHaveBeenCalledWith('all', { grossLovelace: 12_000_000n, netLovelace: 11_720_000n })
+    expect(onSubmitted).not.toHaveBeenCalled()
+    expect(onRefreshAccount).toHaveBeenCalledTimes(1)
+    expect(container.textContent).toContain('Your balance changed. Review the new amount.')
+    expect(primaryBtn(container).disabled).toBe(true)
+    await act(async () => vi.advanceTimersByTimeAsync(350))
+    expect(primaryBtn(container).textContent).toBe(`Withdraw ${shown} ADA`)
+    expect(container.querySelector('.receipt-total dd')?.textContent).toBe(`${net} ADA`)
+    await act(async () => primaryBtn(container).click())
+    expect(onSubmitted).toHaveBeenCalledWith({ kind: 'reclaim', txHash, lovelace: gross - 280_000n })
+    await act(async () => render(new Set([txHash])))
+    expect(container.querySelector('.txstate')?.textContent).toContain(`Net to your wallet: ${net} ADA.`)
   })
 
   it('offers only Close review and does not rebuild after devnet Open eligibility expires', async () => {

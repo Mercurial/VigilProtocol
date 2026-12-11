@@ -77,6 +77,7 @@ import {
   providerLabel,
   type RateLimitRetryOptions,
   resolveProvider,
+  RECLAIM_BALANCE_CHANGED_MESSAGE,
   REVIEW_EXPIRED_MESSAGE,
   safeErrorMessage,
   type StorageLike,
@@ -922,8 +923,8 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     return kind
   }
 
-  function reviewExpiredError(): Error {
-    const e = new Error(REVIEW_EXPIRED_MESSAGE)
+  function reviewExpiredError(message = REVIEW_EXPIRED_MESSAGE): Error {
+    const e = new Error(message)
     e.name = REVIEW_EXPIRED
     return e
   }
@@ -934,6 +935,24 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       return preparedTx
     }
     throw reviewExpiredError()
+  }
+
+  function maxReclaimInputs(built: MeshBuiltTx) {
+    const walletInputs = new Set(built.selectedInputs.map((i) => `${i.txHash}#${i.outputIndex}`))
+    return built.inputs.filter((i) => !walletInputs.has(`${i.txHash}#${i.outputIndex}`))
+  }
+
+  function reclaimAmounts(built: MeshBuiltTx, requested: BuildTxOptions['lovelace']) {
+    if (requested === 'all' || requested === undefined) {
+      const grossLovelace = maxReclaimInputs(built).reduce((sum, input) => sum + input.value.lovelace, 0n)
+      const netLovelace = built.outputs.reduce((sum, out) => sum + out.value.lovelace, 0n)
+        - built.selectedInputs.reduce((sum, input) => sum + input.value.lovelace, 0n)
+      if (grossLovelace - built.fee !== netLovelace) throw new Error('Could not verify the withdrawal amounts.')
+      return { grossLovelace, netLovelace }
+    }
+    const grossLovelace = built.outputs.find((out) => out.label === 'reclaim')?.value.lovelace
+    if (grossLovelace !== requested) throw new Error('Could not verify the withdrawal amount.')
+    return { grossLovelace, netLovelace: grossLovelace - built.fee }
   }
 
   async function isDevnetOpenPoolEligible(config: ProviderConfig, provider: VigilProvider, groupId: string, poolId: string) {
@@ -1674,6 +1693,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       preparedTx = null
       try {
         const built = await withDeadline(buildForKind(kind, opts), loadTimeoutMs, 'Building transaction')
+        const reclaim = kind === 'reclaim' ? reclaimAmounts(built, opts.lovelace) : undefined
         if (seq === buildSeq) {
           preparedTx = { key, built, gen, devnetOpen: kind === 'open' && config.kind === 'yaci' }
         }
@@ -1689,6 +1709,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
           networkFeeLovelace: built.fee,
           vigilFeeLovelace: feeOut ? feeOut.value.lovelace : 0n,
           withdrawnLovelace,
+          ...(reclaim ? { reclaimAmounts: reclaim } : {}),
         }
       } catch (err) {
         throw formatBrowserProviderError(err, config, dep.network, 'build')
@@ -1742,15 +1763,32 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       return signAndSubmit('withdraw', built, net)
     },
 
-    async reclaim(lovelace) {
-      const { built } = requirePrepared('reclaim', { lovelace })
-      // A partial reclaim pays the gross output and funds the fee separately.
-      // A sweep's wallet output is already net of the fee; subtract only any wallet inputs.
-      const net = lovelace === 'all'
-        ? built.outputs.reduce((sum, out) => sum + out.value.lovelace, 0n)
-          - built.selectedInputs.reduce((sum, input) => sum + input.value.lovelace, 0n)
-        : lovelace - built.fee
-      return signAndSubmit('reclaim', built, net)
+    async reclaim(lovelace, reviewed) {
+      const opts = { lovelace }
+      const prepared = requirePrepared('reclaim', opts)
+      const { built } = prepared
+      const amounts = reclaimAmounts(built, lovelace)
+      const rejectChangedBalance = () => {
+        if (preparedTx === prepared) preparedTx = null
+        throw reviewExpiredError(RECLAIM_BALANCE_CHANGED_MESSAGE)
+      }
+      if (reviewed && (amounts.grossLovelace !== reviewed.grossLovelace || amounts.netLovelace !== reviewed.netLovelace)) {
+        rejectChangedBalance()
+      }
+      if (lovelace === 'all') {
+        const { provider } = requireReady()
+        const inputs = maxReclaimInputs(built)
+        const address = inputs[0]?.address
+        if (!address) throw reviewExpiredError()
+        const current = await withDeadline(provider.fetchAddressUTxOs(address), loadTimeoutMs, 'Checking account balance')
+        if (requirePrepared('reclaim', opts) !== prepared) throw reviewExpiredError()
+        const currentIds = new Set(current.map((u) => `${u.input.txHash}#${u.input.outputIndex}`))
+        const currentGross = current.reduce((sum, u) =>
+          sum + BigInt(u.output.amount.find((asset) => asset.unit === 'lovelace')?.quantity ?? '0'), 0n)
+        if (currentGross !== amounts.grossLovelace || currentIds.size !== inputs.length ||
+          inputs.some((i) => !currentIds.has(`${i.txHash}#${i.outputIndex}`))) rejectChangedBalance()
+      }
+      return signAndSubmit('reclaim', built, amounts.netLovelace)
     },
 
     async close() {
