@@ -74,6 +74,17 @@ async function fetchAccount(stakeAddress: string): Promise<IndexerAccount | null
   }
 }
 
+// Only the one-shot reads use this; reward and rebalance reads already poll.
+async function fetchAccountWithTimeoutRetry(stakeAddress: string, stage: string): Promise<IndexerAccount | null> {
+  try {
+    return await fetchAccount(stakeAddress)
+  } catch (error) {
+    if (!(error instanceof DOMException) || error.name !== 'TimeoutError') throw error
+    console.warn(`[devnet browser] ${stage}: indexer account GET timed out; retrying once`)
+    return fetchAccount(stakeAddress)
+  }
+}
+
 async function fetchAddressLovelace(address: string): Promise<bigint> {
   const res = await fetch(`${INDEXER_URL}/addresses/${address}/utxos`, {
     headers: { Accept: 'application/json' },
@@ -354,7 +365,7 @@ test.describe.serial('Vigil local devnet browser end-to-end', () => {
     expect(depositedOutput).toBe(5_000_000_000n)
     expect(await fetchAddressLovelace(accountAddress)).toBe(5_000_000_000n)
 
-    const accAfterOpen = await fetchAccount(stakeAddress)
+    const accAfterOpen = await fetchAccountWithTimeoutRetry(stakeAddress, 'initial NORTH delegation')
     expect(accAfterOpen?.active).toBe(true)
     expect(accAfterOpen?.pool_id).toBe(northId)
 
@@ -456,7 +467,7 @@ test.describe.serial('Vigil local devnet browser end-to-end', () => {
 
     const closeTx = await fetchJson<IndexerTx>(`${INDEXER_URL}/txs/${closeRes.txHash}`)
     expect(BigInt(closeTx.fees)).toBe(receiptValue(closeRes.receipt, /Network fee/i))
-    const accAfterClose = await fetchAccount(stakeAddress)
+    const accAfterClose = await fetchAccountWithTimeoutRetry(stakeAddress, 'account after close')
     expect(accAfterClose === null || accAfterClose.active === false).toBe(true)
 
     // 9. Move all 5,000 ADA back to wallet from Close Confirmed dialog
@@ -505,7 +516,7 @@ test.describe.serial('Vigil local devnet browser end-to-end', () => {
       await page.getByRole('button', { name: 'Done' }).click()
 
       const { stakeAddress, stakeHash: tideStakeHash } = await readAccountAddresses(page)
-      const accOnNorth = await fetchAccount(stakeAddress)
+      const accOnNorth = await fetchAccountWithTimeoutRetry(stakeAddress, 'incident scenario initial NORTH delegation')
       expect(accOnNorth?.pool_id).toBe(northId)
 
       // Stop NORTH via the single incident helper -> operator moves account to TIDE
