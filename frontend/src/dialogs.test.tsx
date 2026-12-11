@@ -17,7 +17,7 @@ import {
   type VigilApi,
   type WalletSession,
 } from './api/types'
-import { FUNDS_CHANGED_MESSAGE, loadStoredProvider, PROVIDER_STORAGE_KEY, REVIEW_EXPIRED_MESSAGE } from './api/provider'
+import { DEVNET_UNREACHABLE_MESSAGE, FUNDS_CHANGED_MESSAGE, loadStoredProvider, PROVIDER_STORAGE_KEY, REVIEW_EXPIRED_MESSAGE } from './api/provider'
 
 interface Deferred<T> {
   promise: Promise<T>
@@ -179,6 +179,140 @@ describe('TxDialog and AppShell DOM wiring (happy-dom)', () => {
     vi.restoreAllMocks()
   })
 
+  it('keeps the deposit receipt outside Details and shows the minimum note only below the threshold', async () => {
+    mockApi.impl.current = makeFakeApi()
+    const account = makeAccount()
+
+    await act(async () => {
+      root.render(
+        <TxDialog
+          kind="deposit"
+          ctx={{ session: SESSION, account }}
+          liveAccount={account}
+          confirmed={new Set()}
+          onSubmitted={() => {}}
+          onClose={() => {}}
+          onNext={() => {}}
+        />,
+      )
+    })
+
+    const input = container.querySelector<HTMLInputElement>('#amount')!
+    const details = container.querySelector<HTMLDetailsElement>('details.tx-details')!
+    expect(details.open).toBe(false)
+    expect(details.querySelector('summary')?.textContent).toBe('Details')
+    expect(details.previousElementSibling?.classList.contains('receipt')).toBe(true)
+    expect(details.textContent).toContain('Where it goes')
+    expect(container.querySelector('.dialog-note')).toBeNull()
+
+    await act(async () => {
+      setInputValue(input, '10')
+      await vi.advanceTimersByTimeAsync(350)
+    })
+    expect(container.querySelector('.dialog-note')?.textContent).toMatch(/Below .* ADA, Vigil does not move the account\./)
+    expect(details.previousElementSibling?.textContent).toContain('Network fee')
+    expect(details.previousElementSibling?.textContent).toContain('In your account')
+    expect(primaryBtn(container).textContent).toBe('Deposit 10 ADA')
+
+    await act(async () => {
+      setInputValue(input, '190')
+      await vi.advanceTimersByTimeAsync(350)
+    })
+    expect(container.querySelector('.dialog-note')).toBeNull()
+
+    await act(async () => setInputValue(input, 'no'))
+    expect(container.querySelector('#amount-error')?.textContent).toBe('Enter an amount, for example 250.5.')
+    expect(primaryBtn(container).disabled).toBe(true)
+  })
+
+  it.each([
+    [0n, 'No rewards yet', 'The first arrive 3 to 4 epochs after a deposit.'],
+    [1_000_000n, 'Nothing would arrive', 'The fees are larger than these rewards.'],
+  ])('leaves fees in the receipt when %s rewards cannot be withdrawn', async (rewardsLovelace, title, body) => {
+    const account = makeAccount({ rewardsLovelace })
+    const buildTx = vi.fn(async () => ({ networkFeeLovelace: 280_000n, vigilFeeLovelace: 1_140_000n, withdrawnLovelace: rewardsLovelace }))
+    mockApi.impl.current = makeFakeApi({ buildTx })
+    await act(async () => {
+      root.render(
+        <TxDialog
+          kind="withdraw"
+          ctx={{ session: SESSION, account }}
+          liveAccount={account}
+          confirmed={new Set()}
+          onSubmitted={() => {}}
+          onClose={() => {}}
+          onNext={() => {}}
+        />,
+      )
+    })
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+
+    expect(container.querySelector('.receipt')?.textContent).toContain('Network fee')
+    expect(container.querySelector('.notice')?.textContent).toContain(title)
+    expect(container.querySelector('.notice')?.textContent).toContain(body)
+    if (rewardsLovelace > 0n) {
+      expect(container.querySelector('.receipt-total dt')?.textContent).toBe('Net to your wallet')
+      expect(container.querySelector('.receipt-total dd')?.textContent).toBe('−0.420000 ADA')
+      expect(container.querySelector('.receipt-total .ada-sign')?.textContent).toBe('−')
+    }
+    const details = container.querySelector<HTMLDetailsElement>('details.tx-details')
+    expect(details?.open).toBe(false)
+    expect(details?.textContent).toContain('5% of withdrawn rewards. Never below 1.140000 ADA, the smallest payment Cardano allows.')
+    expect(primaryBtn(container).disabled).toBe(true)
+  })
+
+  it.each([false, true])('describes signing accurately for built-in wallet = %s', async (builtIn) => {
+    const session = builtIn ? { ...SESSION, walletId: 'vigil-devnet', walletName: 'Devnet wallet' } : SESSION
+    const gate = deferred<TxResult>()
+    mockApi.impl.current = makeFakeApi({ withdraw: () => gate.promise })
+    await act(async () => {
+      root.render(<TxDialog kind="withdraw" ctx={{ session, account: makeAccount() }}
+        confirmed={new Set()} onSubmitted={() => {}} onClose={() => {}} onNext={() => {}} />)
+    })
+    await act(async () => vi.advanceTimersByTimeAsync(0))
+    expect(primaryBtn(container).nextElementSibling?.textContent ?? '').toBe(builtIn ? 'Devnet wallet signs without a prompt.' : '')
+    await act(async () => primaryBtn(container).click())
+    expect(container.textContent).toContain(builtIn ? 'Signing with Devnet wallet' : 'Confirm in Lace')
+    expect(container.textContent?.includes('Nothing is sent until you approve.')).toBe(!builtIn)
+    expect(primaryBtn(container).textContent).toBe(builtIn ? 'Signing' : 'Waiting for Lace')
+    await act(async () => gate.resolve({ txHash: 'cc'.repeat(32) }))
+  })
+
+  it('keeps build and submit terminal instructions behind collapsed Details', async () => {
+    const buildTx = vi.fn(async (): Promise<BuiltTx> => ({ networkFeeLovelace: 280_000n }))
+      .mockRejectedValueOnce(new Error('On-chain blueprint is missing. Run `just build` first.'))
+    mockApi.impl.current = makeFakeApi({
+      buildTx,
+      open: vi.fn().mockRejectedValue(new Error(DEVNET_UNREACHABLE_MESSAGE)),
+    })
+    await act(async () => {
+      root.render(<TxDialog kind="open" ctx={{ session: SESSION, account: null, group: GROUP, startPool: POOL }}
+        confirmed={new Set()} onSubmitted={() => {}} onClose={() => {}} onNext={() => {}} />)
+    })
+    await act(async () => vi.advanceTimersByTimeAsync(0))
+    const notice = () => container.querySelector('.notice')!
+    const buildRetry = notice().querySelector<HTMLButtonElement>('button')!
+    expect(buildRetry.textContent).toBe('Try again')
+    expect(notice().textContent).toContain('On-chain blueprint is missing.')
+    expect(notice().textContent).not.toContain('just build')
+    const buildDetails = notice().nextElementSibling as HTMLDetailsElement
+    expect(buildDetails.classList.contains('tx-details')).toBe(true)
+    expect(buildDetails.open).toBe(false)
+    expect(buildDetails.textContent).toContain('Run `just build` first.')
+    await act(async () => buildRetry.click())
+    await act(async () => vi.advanceTimersByTimeAsync(0))
+    expect(primaryBtn(container).disabled).toBe(false)
+    await act(async () => primaryBtn(container).click())
+    expect(notice().textContent).toContain('The devnet is not answering. Your ADA is not affected.')
+    expect(notice().textContent).not.toContain('just dev')
+    const submitDetails = notice().nextElementSibling as HTMLDetailsElement
+    expect(submitDetails.classList.contains('tx-details')).toBe(true)
+    expect(submitDetails.open).toBe(false)
+    expect(submitDetails.textContent).toContain('Start it with `just dev`, then try again.')
+    await act(async () => vi.advanceTimersByTimeAsync(0))
+    expect(primaryBtn(container).disabled).toBe(false)
+  })
+
   it('disables confirm until build resolves, and disables again after wallet decline until rebuild completes', async () => {
     const b1 = deferred<BuiltTx>()
     const b2 = deferred<BuiltTx>()
@@ -227,7 +361,7 @@ describe('TxDialog and AppShell DOM wiring (happy-dom)', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0)
     })
-    expect(container.textContent).toContain('You declined in your wallet')
+    expect(container.textContent).toContain('Declined in your wallet')
     expect(buildTx).toHaveBeenCalledTimes(2)
     expect(primaryBtn(container).disabled).toBe(true)
 
@@ -352,7 +486,7 @@ describe('TxDialog and AppShell DOM wiring (happy-dom)', () => {
     expect(primaryBtn(container).disabled).toBe(false)
   })
 
-  it('sends "all" for both buildTx and reclaim when the user chooses Everything', async () => {
+  it('sends "all" for both buildTx and reclaim when the user chooses Max', async () => {
     const buildTx = vi.fn(async (_k: TxKind, _o?: bigint | BuildTxOptions): Promise<BuiltTx> => ({
       networkFeeLovelace: 166_865n,
     }))
@@ -374,8 +508,8 @@ describe('TxDialog and AppShell DOM wiring (happy-dom)', () => {
       )
     })
 
-    // Mutation 5: clicking "Everything" must pass 'all' to both buildTx and reclaim (never 10_000_000n).
-    const chip = [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Everything')!
+    // Mutation 5: clicking "Max" must pass 'all' to both buildTx and reclaim (never 10_000_000n).
+    const chip = [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Max')!
     await act(async () => {
       chip.click()
     })
@@ -383,6 +517,8 @@ describe('TxDialog and AppShell DOM wiring (happy-dom)', () => {
       await vi.advanceTimersByTimeAsync(350)
     })
     expect(buildTx).toHaveBeenCalledWith('reclaim', { lovelace: 'all' })
+    expect(container.querySelector('.receipt')?.textContent).toContain('Network fee, from this withdrawal')
+    expect(container.querySelector('.tx-details-content')?.textContent).toBe('Account stays open. Rewards remain.')
     expect(primaryBtn(container).disabled).toBe(false)
 
     await act(async () => {
@@ -434,6 +570,53 @@ describe('TxDialog and AppShell DOM wiring (happy-dom)', () => {
     expect(open).toHaveBeenCalledTimes(1)
   })
 
+  it('confirms the net change of a partial principal withdrawal without an extra disclosure', async () => {
+    const txHash = 'dd'.repeat(32)
+    const reclaim = vi.fn(async () => ({ txHash }))
+    const onSubmitted = vi.fn()
+    const account = makeAccount()
+    mockApi.impl.current = makeFakeApi({ reclaim })
+    const render = (confirmed: ReadonlySet<string>) => root.render(
+      <TxDialog kind="reclaim" ctx={{ session: SESSION, account }}
+        confirmed={confirmed} onSubmitted={onSubmitted} onClose={() => {}} onNext={() => {}} />,
+    )
+    await act(async () => render(new Set()))
+    await act(async () => setInputValue(container.querySelector<HTMLInputElement>('#amount')!, '4'))
+    await act(async () => vi.advanceTimersByTimeAsync(350))
+    expect(container.querySelector('.receipt')?.textContent).toContain('Network fee, from your wallet')
+    expect(container.querySelector('.receipt-total dd')?.textContent).toBe('3.720000 ADA')
+    expect(container.querySelector('details.tx-details')).toBeNull()
+    await act(async () => primaryBtn(container).click())
+    expect(reclaim).toHaveBeenCalledExactlyOnceWith(4_000_000n)
+    expect(onSubmitted).toHaveBeenCalledWith({ kind: 'reclaim', txHash, lovelace: 3_720_000n })
+    await act(async () => render(new Set([txHash])))
+    expect(container.querySelector('.txstate')?.textContent).toContain('Net to your wallet: 3.720000 ADA.')
+  })
+
+  it('explains that the wallet signs alone for a closed account withdrawal', async () => {
+    mockApi.impl.current = makeFakeApi()
+    const account = makeAccount({ status: 'closed' })
+    await act(async () => {
+      root.render(<TxDialog kind="reclaim" ctx={{ session: SESSION, account }}
+        confirmed={new Set()} onSubmitted={() => {}} onClose={() => {}} onNext={() => {}} />)
+    })
+    expect(container.querySelector('.tx-details-content')?.textContent).toBe('Your wallet signs alone.')
+  })
+
+  it.each([0n, 10_000_000n])('shows the close consequence beside the receipt only with %s lovelace left', async (lovelace) => {
+    mockApi.impl.current = makeFakeApi()
+    const account = makeAccount({ lovelace })
+    await act(async () => {
+      root.render(<TxDialog kind="close" ctx={{ session: SESSION, account }}
+        confirmed={new Set()} onSubmitted={() => {}} onClose={() => {}} onNext={() => {}} />)
+    })
+    const receipt = container.querySelector('.receipt')!
+    expect(receipt.querySelector('.receipt-after dt')?.textContent).toBe('Stays at your account address')
+    if (lovelace > 0n) expect(receipt.nextElementSibling?.textContent).toBe('This ADA stops earning. Withdraw it next.')
+    else expect(container.textContent).not.toContain('This ADA stops earning. Withdraw it next.')
+    expect(container.querySelector('.tx-details-content')?.textContent).toBe('Vigil stops managing your stake.')
+  })
+
   it('calls onRefreshAccount and keeps confirm disabled until refresh and rebuild complete after review-expired', async () => {
     const b1 = deferred<BuiltTx>()
     const b2 = deferred<BuiltTx>()
@@ -477,7 +660,8 @@ describe('TxDialog and AppShell DOM wiring (happy-dom)', () => {
       await Promise.resolve()
     })
     expect(onRefreshAccount).toHaveBeenCalledTimes(1)
-    expect(container.textContent).toContain(REVIEW_EXPIRED_MESSAGE)
+    expect(container.textContent).toContain('The figures were out of date. Nothing was sent.')
+    expect(container.textContent).toContain('Check the new amounts.')
     expect(primaryBtn(container).disabled).toBe(true)
     expect(buildTx).toHaveBeenCalledTimes(1) // must not rebuild before refresh finishes
 
@@ -626,7 +810,8 @@ describe('TxDialog and AppShell DOM wiring (happy-dom)', () => {
       await vi.advanceTimersByTimeAsync(0)
     })
     expect(accountCalls).toBe(2)
-    expect(container.textContent).toContain('Submitted. Waiting for the network.')
+    expect(container.textContent).toContain('Waiting for the network')
+    expect(container.textContent).toContain('You can close this. The transaction carries on.')
     expect(container.textContent).not.toContain('Rewards withdrawn')
 
     await act(async () => {
@@ -678,7 +863,8 @@ describe('TxDialog and AppShell DOM wiring (happy-dom)', () => {
     })
 
     // Still waiting for refresh before 15s (kills skipping getSession await).
-    expect(container.textContent).toContain('Submitted. Waiting for the network.')
+    expect(container.textContent).toContain('Waiting for the network')
+    expect(container.textContent).toContain('You can close this. The transaction carries on.')
     expect(container.textContent).not.toContain('Rewards withdrawn')
 
     // At 15s deadline, marks Confirmed with what is known rather than hanging forever.
@@ -808,6 +994,7 @@ describe('TxDialog and AppShell DOM wiring (happy-dom)', () => {
       await vi.advanceTimersByTimeAsync(350)
     })
     expect(container.textContent).toContain('Transaction not seen on chain')
+    expect(container.textContent).toContain('It may still arrive. Check the explorer before signing again.')
     expect(container.textContent).toContain('may still arrive')
     expect(container.textContent).not.toMatch(/nothing was sent/i)
     expect(container.textContent).not.toContain('Your ADA is not affected')
@@ -1234,7 +1421,7 @@ describe('TxDialog and AppShell DOM wiring (happy-dom)', () => {
     // Close the dialog while waiting so the closed-dialog lookup runs on timeout.
     await act(async () => {
       ;[...container.querySelectorAll('button')]
-        .find((b) => b.textContent?.trim() === 'Close and keep waiting')!
+        .find((b) => b.textContent?.trim() === 'Close')!
         .click()
     })
     expect(container.textContent).toContain('Deposit submitted')
@@ -1282,7 +1469,7 @@ describe('ProviderDialog Demeter choice, validation, save, and masking (happy-do
     vi.restoreAllMocks()
   })
 
-  it('lists Demeter first with help text, rejects invalid keys, saves valid trimmed key, and masks it when reopened', async () => {
+  it('lists Demeter first with a short privacy line, rejects invalid keys, saves valid trimmed key, and masks it when reopened', async () => {
     const onSaved = vi.fn()
     await act(async () => {
       root.render(<ProviderDialog network="preprod" onClose={() => {}} onSaved={onSaved} />)
@@ -1292,8 +1479,7 @@ describe('ProviderDialog Demeter choice, validation, save, and masking (happy-do
     const tabs = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
     expect(tabs.map((t) => t.textContent?.trim())).toEqual(['Demeter', 'Blockfrost', 'Koios'])
     expect(tabs[0]!.getAttribute('aria-selected')).toBe('true')
-    expect(container.textContent).toMatch(/Cardano preprod Blockfrost port in a Demeter project/)
-    expect(container.textContent).toMatch(/Flexible/)
+    expect(container.textContent).toContain('Keys stay in this browser and go only to your provider.')
 
     const saveBtn = () =>
       [...container.querySelectorAll<HTMLButtonElement>('button')].find(
@@ -1325,7 +1511,7 @@ describe('ProviderDialog Demeter choice, validation, save, and masking (happy-do
       await act(async () => {
         saveBtn().click()
       })
-      expect(container.textContent).toContain('Enter a valid Demeter API key')
+      expect(container.textContent).toContain('Paste the API key from your Demeter port.')
       expect(onSaved).not.toHaveBeenCalled()
       expect(loadStoredProvider(window.localStorage)).toBeNull()
     }
@@ -1355,7 +1541,7 @@ describe('ProviderDialog Demeter choice, validation, save, and masking (happy-do
     expect(reopenedInput.type).toBe('password')
     expect(reopenedInput.value).toBe('')
     expect(reopenedInput.placeholder).toContain('••••')
-    expect(container.textContent).toContain('Saved (masked)')
+    expect(container.textContent).toContain('Saved')
     expect(container.textContent).not.toContain(validKey)
     expect(container.innerHTML).not.toContain(validKey)
 
@@ -1386,6 +1572,30 @@ describe('ConnectDialog devnet wallet guard (happy-dom)', () => {
     vi.restoreAllMocks()
   })
 
+  it('names test ADA funding and puts the devnet command behind Details without hiding retry', async () => {
+    vi.useFakeTimers()
+    try {
+      const gate = deferred<WalletSession>()
+      const connect = vi.fn(() => gate.promise)
+      mockApi.impl.current = makeFakeApi({ detectWallets: async () => [{ id: 'vigil-devnet', name: 'Devnet wallet' }], connect })
+      await act(async () => root.render(<ConnectDialog isDevnet onClose={() => {}} onConnected={() => {}} />))
+      await act(async () => container.querySelector<HTMLButtonElement>('button.wallet-row')!.click())
+      expect(container.querySelector('.wallet-sub')?.textContent).toBe('Adding test ADA')
+      await act(async () => vi.advanceTimersByTimeAsync(8000))
+      expect(container.querySelector('.wallet-sub')?.textContent).toBe('Still adding test ADA')
+      await act(async () => gate.reject(new Error(DEVNET_UNREACHABLE_MESSAGE)))
+      const notice = container.querySelector('.notice')!
+      expect(notice.textContent).toContain('The devnet is not answering.')
+      expect(notice.textContent).not.toContain('just dev')
+      expect(notice.querySelector('button')?.textContent).toBe('Try again')
+      const details = container.querySelector<HTMLDetailsElement>('details.tx-details')
+      expect(details?.open).toBe(false)
+      expect(details?.textContent).toContain('Start it with `just dev`, then try again.')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('never renders the built-in devnet wallet off devnet, and shows it on devnet', async () => {
     mockApi.impl.current = makeFakeApi({
       detectWallets: vi.fn(async () => [
@@ -1409,7 +1619,11 @@ describe('ConnectDialog devnet wallet guard (happy-dom)', () => {
     await act(async () => {
       await Promise.resolve()
     })
-    expect(container.textContent).toContain('Devnet wallet (test keys, this machine only)')
-    expect(container.textContent).toContain('Built-in')
+    // The row shows the short name; the full label stays the accessible name the e2e locator matches.
+    const row = container.querySelector('button.wallet-row')!
+    expect(row.getAttribute('aria-label')).toBe('Devnet wallet (test keys, this machine only)')
+    expect(row.querySelector('.wallet-name')!.textContent).toBe('Devnet wallet')
+    expect(row.textContent).toContain('Built-in')
+    expect(container.querySelector('.dialog-note')).toBeNull()
   })
 })

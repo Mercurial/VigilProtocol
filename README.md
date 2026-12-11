@@ -429,7 +429,7 @@ allows the origin, or its own proxy.
 
 - Pool lists that users define on chain.
 - Control of Settings moving from a team key to a multisig and then a DAO.
-- A liquidity layer on top of managed stake.
+- An opt-in vault mode: the payment part of the address is a script too, so staked ADA can also be supplied to lending or liquidity, on top of staking rewards.
 
 ## Team
 

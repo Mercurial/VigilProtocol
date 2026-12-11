@@ -1,14 +1,15 @@
 // @vitest-environment happy-dom
 import { act } from 'react'
-import { createRoot } from 'react-dom/client'
+import { createRoot, type Root } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_MIN_STAKE_LOVELACE } from 'vigil-off-chain'
 import type { Account, Pool, PoolGroup, SetupStatus, WalletSession } from './api/types'
-import { AppScreen } from './AppShell'
+import AppShell, { AppScreen } from './AppShell'
+import { api } from './api'
 import { How } from './how'
 import { Landing } from './landing'
-import { AccountPage, ActivityPage, MissingProvider, NoAccount, NotDeployed, OverviewPage, PoolsPage, PoolsTable, startPool, type Actions } from './screens'
+import { AccountPage, ActivityPage, MissingProvider, NoAccount, NotDeployed, OverviewPage, PoolsPage, PoolsTable, RewardsPage, startPool, type Actions } from './screens'
 import {
   canOpenTxDialog,
   dialogReqKey,
@@ -143,7 +144,14 @@ describe('UI screens and guards', () => {
 
   it('shows annualised return in PoolsTable matching Overview and CLI', () => {
     const html = renderToStaticMarkup(<PoolsTable pools={[POOL_GRADA]} currentId={POOL_GRADA.id} />)
-    expect(html).toContain('Annualised return')
+    const el = document.createElement('div')
+    el.innerHTML = html
+    const blocks = el.querySelector('th[title="Blocks made last epoch"]')
+    const yearly = el.querySelector('th[title="Yearly return to delegators, mean of the last 5 epochs"]')
+    expect(blocks?.querySelector('.th-sub')?.textContent).toBe('last epoch')
+    expect(yearly?.querySelector('.th-sub')?.textContent).toBe('est. yearly')
+    expect(el.querySelector('td.col-blocks')?.getAttribute('data-label')).toBe('Blocks last epoch')
+    expect(el.querySelector('td.col-return')?.getAttribute('data-label')).toBe('Est. yearly return')
     expect(html).toContain('5.63%')
     expect(html).not.toContain('0.39%')
   })
@@ -154,7 +162,10 @@ describe('UI screens and guards', () => {
     )
     expect(html).not.toContain("Only the transactions Vigil&#x27;s operator signed")
     expect(html).not.toContain("Only the transactions Vigil's operator signed")
-    expect(html).toContain('84445')
+    expect(html).toContain('Published moves for this account: the pool left, the pool chosen and the reason.')
+    expect(html).toContain('Account address on the explorer')
+    expect(html).toContain('No published moves yet.')
+    expect(html).toContain('For 3 to 4 epochs, rewards may still come from the previous pool.')
   })
 
   it('shows real pool id and "Not in this group" with no fabricated metrics for an outside-group pool', () => {
@@ -179,14 +190,14 @@ describe('UI screens and guards', () => {
     const emptyOverview = renderToStaticMarkup(
       <OverviewPage session={SESSION_PREPROD} account={emptyAcc} activity={[]} actions={NOOP_ACTIONS} />,
     )
-    expect(emptyOverview).toContain('No ADA staked yet')
-    expect(emptyOverview).toContain('Deposit ADA to start earning. Vigil manages accounts with at least 100 ADA.')
-    expect(emptyOverview).not.toContain('It still earns with its current pool.')
+    expect(emptyOverview).toContain('Nothing staked yet')
+    expect(emptyOverview).toContain('Deposit 100 ADA or more and Vigil manages it.')
+    expect(emptyOverview).not.toContain('It still earns. Vigil moves stake from 100 ADA.')
 
     const emptyAccount = renderToStaticMarkup(
       <AccountPage session={SESSION_PREPROD} account={emptyAcc} actions={NOOP_ACTIONS} />,
     )
-    expect(emptyAccount).toContain('Deposit ADA to start earning. Vigil manages accounts with at least 100 ADA.')
+    expect(emptyAccount).toContain('Deposit 100 ADA or more and Vigil manages it.')
 
     const below = makeAccount({
       lovelace: DEFAULT_MIN_STAKE_LOVELACE - 1_000_000n,
@@ -197,14 +208,14 @@ describe('UI screens and guards', () => {
     )
     expect(belowHtml).toContain('Below 100 ADA')
     expect(belowHtml).toContain(
-      'Vigil does not move this account until it reaches 100 ADA. It still earns with its current pool.',
+      'It still earns. Vigil moves stake from 100 ADA.',
     )
 
     const belowAccountHtml = renderToStaticMarkup(
       <AccountPage session={SESSION_PREPROD} account={below} actions={NOOP_ACTIONS} />,
     )
     expect(belowAccountHtml).toContain(
-      'Vigil does not move this account until it reaches 100 ADA. It still earns with its current pool.',
+      'It still earns. Vigil moves stake from 100 ADA.',
     )
 
     const above = makeAccount({
@@ -214,8 +225,8 @@ describe('UI screens and guards', () => {
     const aboveHtml = renderToStaticMarkup(
       <OverviewPage session={SESSION_PREPROD} account={above} activity={[]} actions={NOOP_ACTIONS} />,
     )
-    expect(aboveHtml).not.toContain('No ADA staked yet')
-    expect(aboveHtml).not.toContain('Vigil does not move this account')
+    expect(aboveHtml).not.toContain('Nothing staked yet')
+    expect(aboveHtml).not.toContain('Below 100 ADA')
   })
 
   it('disables the TxDialog confirm button on decline, submit error, review-expired, or epoch-change until rebuild completes', () => {
@@ -361,7 +372,7 @@ describe('UI screens and guards', () => {
     expect(mainnetHtml).not.toContain('preprod.cardanoscan.io')
   })
 
-  it('omits Demo links everywhere and points unconfigured setup screens at just dev', () => {
+  it('omits Demo links everywhere and keeps setup screens actionable', () => {
     const landingHtml = renderToStaticMarkup(<Landing />)
     expect(landingHtml).toContain('class="particles"')
     expect(landingHtml).toContain('01 / 04')
@@ -373,52 +384,157 @@ describe('UI screens and guards', () => {
     expect(howHtml).not.toMatch(/demo/i)
 
     const missingHtml = renderToStaticMarkup(<MissingProvider network="preprod" onConfigure={() => {}} />)
-    expect(missingHtml).toContain('just dev')
-    expect(missingHtml).toContain('Configure provider')
+    expect(missingHtml).toContain('Vigil reads preprod through Demeter, Blockfrost or Koios.')
+    expect(missingHtml).toContain('Choose provider')
     expect(missingHtml).not.toMatch(/demo/i)
 
     const notDeployedHtml = renderToStaticMarkup(<NotDeployed network="preprod" />)
-    expect(notDeployedHtml).toContain('just dev')
+    expect(notDeployedHtml).toContain('See the README to run it locally.')
     expect(notDeployedHtml).not.toMatch(/demo/i)
   })
 
-  it('shows devnet simulation controls and notices only when isDevnet is true', () => {
+  it('labels simulated metrics at their figures on devnet only', () => {
     const producingPool: Pool = { ...POOL_GRADA, ticker: 'NORTH', producing: true, simState: 'healthy' }
-    const group: PoolGroup = { ...GROUP, pools: [producingPool] }
+    const idlePool: Pool = { ...POOL_GRADA, id: 'pool-idle', ticker: 'KELP', producing: false }
+    const group: PoolGroup = { ...GROUP, pools: [producingPool, idlePool] }
     const acc = makeAccount({ group, pool: producingPool })
 
-    const preprodOverview = renderToStaticMarkup(
+    const devnetOverview = renderToStaticMarkup(
+      <OverviewPage session={SESSION_PREPROD} account={acc} activity={[]} actions={NOOP_ACTIONS} isDevnet />,
+    )
+    expect(devnetOverview).not.toContain('Make something happen to your pool')
+    expect(devnetOverview).not.toContain('Stop producing blocks')
+    expect(devnetOverview).toContain('Rewards per epoch')
+    expect(devnetOverview).toContain('Account address')
+    const overview = document.createElement('div')
+    overview.innerHTML = devnetOverview
+    expect(overview.querySelectorAll('.simtag')).toHaveLength(3)
+    expect(overview.querySelector('.stat-foot .satcell .simtag')?.textContent).toBe('Simulated')
+    expect(overview.querySelector('.facts dt .simtag')?.parentElement?.textContent).toBe('Saturation Simulated')
+    expect(overview.querySelector('.why h3 .simtag')?.textContent).toBe('Simulated')
+    const liveOverview = renderToStaticMarkup(
       <OverviewPage session={SESSION_PREPROD} account={acc} activity={[]} actions={NOOP_ACTIONS} />,
     )
-    expect(preprodOverview).not.toContain('Make something happen to your pool')
-    expect(preprodOverview).not.toContain('Stop producing blocks')
-
-    const devnetOverview = renderToStaticMarkup(
-      <OverviewPage
-        session={SESSION_PREPROD}
-        account={acc}
-        activity={[]}
-        actions={NOOP_ACTIONS}
-        isDevnet
-        onSetPoolState={() => {}}
-      />,
-    )
-    expect(devnetOverview).toContain('Make something happen to your pool')
-    expect(devnetOverview).toContain('Stop producing blocks')
-    expect(devnetOverview).toContain('Announce retirement')
-    expect(devnetOverview).toContain('Push over 90% saturation')
+    expect(liveOverview).not.toContain('simtag')
 
     const preprodPools = renderToStaticMarkup(<PoolsPage groups={[group]} currentId={producingPool.id} />)
-    expect(preprodPools).not.toContain('Devnet: pool numbers are simulated')
-    expect(preprodPools).not.toContain('Pays rewards on this devnet')
-    expect(preprodPools).not.toContain('Simulate')
+    expect(preprodPools).not.toContain('simtag')
+    const lead = (markup: string) => {
+      const page = document.createElement('div')
+      page.innerHTML = markup
+      return page.querySelector('.pagehead-text')?.textContent
+    }
+    const copy = 'Vigil moves your stake when your pool becomes ineligible. For a better return it needs over 5% more'
+    expect(lead(preprodPools)).toBe(`${copy} and waits 3 epochs between moves.`)
+    expect(lead(renderToStaticMarkup(<PoolsPage groups={null} cooldownEpochs={0} />))).toBe(`${copy}.`)
 
-    const devnetPools = renderToStaticMarkup(
-      <PoolsPage groups={[group]} currentId={producingPool.id} isDevnet onSetPoolState={() => {}} />,
+    const devnetPools = renderToStaticMarkup(<PoolsPage groups={[group]} currentId={producingPool.id} isDevnet />)
+    expect(devnetPools).not.toContain('Pays rewards on this devnet')
+    expect(lead(devnetPools)).toBe(`${copy} and waits 1 epoch between moves.`)
+    const el = document.createElement('div')
+    el.innerHTML = devnetPools
+    expect(el.querySelectorAll('.simtag')).toHaveLength(1)
+    const subtitle = el.querySelector('.tablenote')
+    expect(subtitle?.textContent).toBe('Simulated Saturation and return.')
+    expect(subtitle?.nextElementSibling?.classList.contains('tablewrap')).toBe(true)
+    expect(el.querySelectorAll('.pools tbody tr[data-producing="true"]')).toHaveLength(1)
+    const idle = el.querySelector('.pools tbody tr[data-producing="false"].is-idle')
+    expect(idle?.querySelector('.col-return')?.textContent).toBe('–')
+  })
+
+  it('skips idle pools in the order and keeps their ineligibility reason accessible', () => {
+    const reason = '2 of last 2 epochs without blocks'
+    const current: Pool = { ...POOL_GRADA, producing: true }
+    const idle: Pool = { ...current, id: 'idle', producing: false, health: 'ineligible', ineligibleReason: reason }
+    const stopped: Pool = { ...current, id: 'stopped', producing: undefined, health: 'ineligible', ineligibleReason: reason }
+    const pools = [idle, { ...current, id: 'first' }, { ...idle, id: 'also-idle' }, stopped, current, { ...current, id: 'third' }]
+    const el = document.createElement('div')
+    el.innerHTML = renderToStaticMarkup(<PoolsTable pools={pools} currentId={current.id} />)
+
+    expect(el.querySelector('.is-current .col-order .current-dot')).not.toBeNull()
+    const alternates = [...el.querySelectorAll('.pools tbody tr:not(.is-current)')]
+    expect(alternates.map((row) => row.querySelector('.col-order')?.textContent)).toEqual(['–', '1', '–', '2', '3'])
+    expect(el.querySelector('.is-idle .col-order .order-n')).toBeNull()
+
+    const idleStatus = alternates[0]?.querySelector('.col-status')
+    expect(idleStatus?.querySelector('.sr-only')?.textContent).toBe(reason)
+    expect(idleStatus?.getAttribute('title')).toBe(reason)
+    expect(idleStatus?.querySelector('.chip')?.textContent).toBe('No blocks')
+    expect(alternates[1]?.querySelector('.col-status .chip')?.textContent).not.toBe('No blocks')
+    expect(idleStatus?.querySelector('.cell-sub')).toBeNull()
+    const stoppedStatus = alternates[3]?.querySelector('.col-status')
+    expect(stoppedStatus?.querySelector('.cell-sub')?.textContent).toBe(reason)
+    expect(stoppedStatus?.querySelector('.chip')?.textContent).toBe('Ineligible')
+    expect(stoppedStatus?.querySelector('.sr-only')).toBeNull()
+  })
+
+  it.each([null, { ...OUTSIDE_POOL, id: '', ticker: 'None', name: 'Not delegated' }])('uses a single neutral status when not delegated (%s)', (pool) => {
+    const el = document.createElement('div')
+    el.innerHTML = renderToStaticMarkup(
+      <NoAccount session={SESSION_PREPROD} groups={[GROUP]} actions={NOOP_ACTIONS}
+        delegation={{ pool, checkedAt: new Date().toISOString(), currentEpoch: 275 }} />,
     )
-    expect(devnetPools).toContain('Devnet: pool numbers are simulated')
-    expect(devnetPools).toContain('Pays rewards on this devnet')
-    expect(devnetPools).toContain('Simulate')
+    expect(el.querySelector('.chip-neutral')?.textContent).toBe('Not delegated')
+    expect(el.textContent?.match(/Not delegated/g)).toHaveLength(1)
+    expect(el.querySelector('.verdict')).toBeNull()
+  })
+
+  it('shows simulated saturation in the no-account pool facts on devnet only', () => {
+    const el = document.createElement('div')
+    const delegation = { pool: POOL_GRADA, checkedAt: new Date().toISOString(), currentEpoch: 275 }
+    const render = (isDevnet: boolean) => renderToStaticMarkup(
+      <NoAccount session={SESSION_PREPROD} groups={[GROUP]} actions={NOOP_ACTIONS} delegation={delegation} isDevnet={isDevnet} />,
+    )
+    el.innerHTML = render(true)
+    expect(el.querySelector('.facts dt .simtag')?.parentElement?.textContent).toBe('Saturation Simulated')
+    expect(render(false)).not.toContain('simtag')
+  })
+
+  it('keeps the warning when the wallet delegates to a retiring pool', () => {
+    const el = document.createElement('div')
+    el.innerHTML = renderToStaticMarkup(
+      <NoAccount session={SESSION_PREPROD} groups={[GROUP]} actions={NOOP_ACTIONS}
+        delegation={{ pool: { ...POOL_GRADA, health: 'retiring', retiringEpoch: 280 },
+          checkedAt: new Date().toISOString(), currentEpoch: 275 }} />,
+    )
+    expect(el.querySelector('.verdict-retiring')?.textContent).toContain('Retires in epoch 280.')
+  })
+
+  it('describes the reward estimate and uses the account minimum fee', () => {
+    const withoutRewards = makeAccount()
+    const rewardsPage = (account: Account) => renderToStaticMarkup(<RewardsPage account={account} activity={[]} actions={NOOP_ACTIONS} />)
+    expect(rewardsPage(withoutRewards)).not.toContain('Withdrawal estimate')
+    expect(rewardsPage(withoutRewards)).toContain('First rewards in 3 to 4 epochs.')
+
+    const account = makeAccount({ rewardsLovelace: 8_000_000n, minFeeLovelace: 1_230_000n,
+      advice: { action: 'move', to: POOL_GRADA, reason: 'Fixture move.', epoch: 275 } })
+    const html = rewardsPage(account)
+    expect(html).toContain('Withdrawal estimate')
+    expect(html).toContain('Before network fee')
+    expect(html).toContain('After Vigil fee')
+    expect(html).toContain('5% of the rewards you withdraw, never below 1.230000 ADA.')
+    expect(html).toContain('after the minimum Vigil fee')
+    expect(rewardsPage({ ...account, rewardsLovelace: 50_000_000n })).toContain('after the 5% Vigil fee')
+    expect(renderToStaticMarkup(<AccountPage session={SESSION_PREPROD} account={account} actions={NOOP_ACTIONS} />))
+      .toContain('5% of withdrawn rewards, minimum 1.230000 ADA')
+    const overview = renderToStaticMarkup(<OverviewPage session={SESSION_PREPROD} account={account} activity={[]} actions={NOOP_ACTIONS} />)
+    expect(overview).toContain('No published moves yet.')
+    expect(overview).toContain('For 3 to 4 epochs, rewards may still come from the previous pool.')
+  })
+
+  it('distinguishes rewards and ADA withdrawals, including by accessible name', () => {
+    const account = makeAccount({ rewardsLovelace: 50_000_000n })
+    const overview = renderToStaticMarkup(
+      <OverviewPage session={SESSION_PREPROD} account={account} activity={[]} actions={NOOP_ACTIONS} />,
+    )
+    const rewards = renderToStaticMarkup(<RewardsPage account={account} activity={[]} actions={NOOP_ACTIONS} />)
+    const el = document.createElement('div')
+    el.innerHTML = overview
+    expect(el.querySelector('button[aria-label="Withdraw rewards"]')?.textContent).toBe('Withdraw')
+    expect(overview).toContain('>Withdraw ADA</button>')
+    el.innerHTML = rewards
+    expect(el.querySelector('button[aria-label="Withdraw rewards"]')?.textContent).toBe('Withdraw')
+    expect(rewards).toContain('Vigil fee (5%)')
   })
 
   it('blocks opening in stopped and empty groups, but lets another group open and the stopped group recover', async () => {
@@ -476,7 +592,7 @@ describe('UI screens and guards', () => {
     }
   })
 
-  it('picks the best eligible pool in startPool and hides devnet incident controls for non-producing pools', () => {
+  it('picks the best eligible start pool and leaves idle pools out of return and next-pool displays', () => {
     const nonProducingKelp: Pool = {
       id: 'pool1kelp00000000000000000000000000000000000000000000000',
       ticker: 'KELP',
@@ -533,17 +649,18 @@ describe('UI screens and guards', () => {
     expect(startPool({ ...coreGroup, pools: [stoppedTide] }, tide)).toBeUndefined()
     expect(startPool(greenGroup, null)?.ticker).toBe('REEF')
 
-    // PoolsTable offers incident controls only for producing pools and renders a dash (not 0.00%) for KELP.
-    const tableHtml = renderToStaticMarkup(
-      <PoolsTable pools={[north, nonProducingKelp]} currentId={north.id} isDevnet onSetPoolState={() => {}} />,
-    )
-    expect(tableHtml).toContain('Simulate state for NORTH')
+    // Idle return has no sparkline or synthetic 0.00%. Incident controls are covered in DevnetPanel.test.tsx.
+    const tableHtml = renderToStaticMarkup(<PoolsTable pools={[north, nonProducingKelp]} currentId={north.id} />)
+    const table = document.createElement('div')
+    table.innerHTML = tableHtml
+    const idle = table.querySelector('.is-idle .col-return')
     expect(tableHtml).not.toContain('Simulate state for KELP')
     expect(tableHtml).toContain('2 of last 2 epochs without blocks')
-    expect(tableHtml).toContain('<span>—</span>')
+    expect(idle?.querySelector('[aria-label="No recent return data"]')?.textContent).toBe('–')
+    expect(idle?.querySelector('svg')).toBeNull()
     expect(tableHtml).not.toContain('0.00%')
 
-    // OverviewPage hides the incident card when an account sits on a non-producing pool.
+    // No incident card when an account sits on a non-producing pool.
     const kelpAcc = makeAccount({ group: coreGroup, pool: nonProducingKelp })
     const kelpOverview = renderToStaticMarkup(
       <OverviewPage
@@ -552,7 +669,6 @@ describe('UI screens and guards', () => {
         activity={[]}
         actions={NOOP_ACTIONS}
         isDevnet
-        onSetPoolState={() => {}}
       />,
     )
     expect(kelpOverview).not.toContain('Make something happen to your pool')
@@ -568,4 +684,113 @@ describe('UI screens and guards', () => {
     expect(overviewNoNext).not.toContain('Next in line <b>KELP</b>')
     expect(tableHtml).not.toContain('Next in line')
   })
+})
+
+describe('shell chrome', () => {
+  let container: HTMLDivElement
+  let root: Root
+
+  beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    container = document.createElement('div')
+    document.body.append(container)
+    root = createRoot(container)
+  })
+
+  afterEach(() => {
+    act(() => root.unmount())
+    container.remove()
+    localStorage.clear()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  async function mount({ setup = SETUP_PREPROD, session = SESSION_PREPROD as WalletSession | null, account = null as Account | null | Promise<Account | null>, compact = false } = {}) {
+    const media = new EventTarget()
+    Object.assign(media, { matches: compact })
+    vi.stubGlobal('matchMedia', () => media)
+    vi.spyOn(api, 'getSetupStatus').mockReturnValue(setup)
+    vi.spyOn(api, 'ensureReady').mockResolvedValue(setup)
+    vi.spyOn(api, 'getSession').mockResolvedValue(session)
+    vi.spyOn(api, 'getPendingTx').mockResolvedValue(null)
+    vi.spyOn(api, 'getGroups').mockResolvedValue([GROUP])
+    vi.spyOn(api, 'getAccount').mockImplementation(async () => account)
+    vi.spyOn(api, 'getActivity').mockResolvedValue([])
+    vi.spyOn(api, 'getDelegation').mockResolvedValue({ pool: POOL_GRADA, currentEpoch: 275, checkedAt: new Date().toISOString() })
+    vi.spyOn(api, 'getEpochTiming').mockResolvedValue(null)
+    await act(async () => root.render(<AppShell />))
+    return media
+  }
+
+  it('shows separate balances sourced from account lovelace and wallet lovelace', async () => {
+    localStorage.setItem('vigil.topbar.v1', JSON.stringify({ address: SESSION_PREPROD.address, hasAccount: true, stakedText: '9,500', width: 463 }))
+    let resolveAccount!: (account: Account) => void
+    await mount({ account: new Promise<Account>((resolve) => { resolveAccount = resolve }) })
+    expect(api.getAccount).toHaveBeenCalled()
+    expect(container.querySelector<HTMLElement>('.walletbtn-skeleton.has-account')?.style.width).toBe('463px')
+    expect(container.querySelector('.walletbtn-bal')).toBeNull()
+    await act(async () => resolveAccount(makeAccount({ lovelace: 9_500_123_456n, stakedLovelace: 10_000_000_000n })))
+    expect(container.querySelector('.walletbtn-skeleton')).toBeNull()
+    expect(container.querySelector('button.walletbtn')?.getAttribute('title')).toBe('Wallet: 50.000000 ADA')
+    const staked = container.querySelector('.walletbtn-staked')!
+    const wallet = container.querySelector('.walletbtn-bal')!
+    expect(staked.querySelector('.walletbtn-label')?.textContent).toBe('Staked')
+    expect(staked.querySelector('.walletbtn-amount')?.textContent).toBe('9,500 ADA')
+    expect(staked.getAttribute('title')).toBe('9,500.123456 ADA')
+    expect(wallet.querySelector('.walletbtn-label')?.textContent).toBe('Wallet')
+    expect(wallet.querySelector('.walletbtn-amount')?.textContent).toBe('50.00 ADA')
+    expect(wallet.getAttribute('title')).toBe('50.000000 ADA')
+  })
+
+  it.each([null, makeAccount({ status: 'closed' })])('supplies a phone-only wallet label with no open account (%s)', async (account) => {
+    await mount({ account })
+    expect(container.querySelector('.walletbtn-staked')).toBeNull()
+    const wallet = container.querySelector('.walletbtn-bal')
+    expect(wallet?.querySelector('.walletbtn-label-phone')?.textContent).toBe('Wallet')
+    expect(wallet?.querySelector('.walletbtn-amount')?.textContent).toBe('50.00 ADA')
+    expect(wallet?.getAttribute('title')).toBe('50.000000 ADA')
+    expect(container.querySelector('.walletbtn-addr svg')).not.toBeNull()
+  })
+
+  it('moves a single badge between the brand and header without duplicating it', async () => {
+    const media = await mount({ session: SESSION_MAINNET })
+    expect(container.querySelectorAll('.netbadge')).toHaveLength(1)
+    expect(container.querySelector('.side-brand .netbadge.is-wrong')?.textContent).toBe('Preprod')
+    expect(container.querySelector('.banner')?.textContent).toContain('Wallet is on Mainnet. Switch it to Preprod.')
+    act(() => {
+      Object.assign(media, { matches: true })
+      media.dispatchEvent(new Event('change'))
+    })
+    expect(container.querySelectorAll('.netbadge')).toHaveLength(1)
+    expect(container.querySelector('.mainbar .mainbar-brand + .netbadge')?.textContent).toBe('Preprod')
+  })
+
+  it('labels a devnet deployment, even without a wallet', async () => {
+    await mount({ setup: { ...SETUP_PREPROD, isDevnet: true }, session: null, compact: true })
+    expect(container.querySelectorAll('.netbadge')).toHaveLength(1)
+    expect(container.querySelector('.mainbar .netbadge')?.textContent).toBe('Devnet')
+    expect(container.querySelector('.appfoot')?.textContent).toBe('About Vigil')
+  })
+
+  it('does not label a mainnet deployment', async () => {
+    await mount({ setup: { ...SETUP_PREPROD, network: 'mainnet' }, session: null })
+    expect(container.querySelector('.netbadge')).toBeNull()
+    expect(container.querySelector('.appfoot')).toBeNull()
+  })
+
+  it('opens the named wallet menu, shows full balances, and restores focus on Escape', async () => {
+    await mount({ account: makeAccount({ lovelace: 9_500_123_456n }) })
+    const button = container.querySelector<HTMLButtonElement>('.walletbtn')!
+    act(() => button.click())
+    const menu = container.querySelector('[role="menu"][aria-label="Wallet"]')!
+    expect(menu.querySelector('.menu-bal')?.textContent).toBe('Staked in Vigil9,500.123456 ADAIn wallet50.000000 ADA')
+    expect([...menu.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)).toEqual(['Copy address', 'View on explorer', 'Disconnect'])
+    expect(document.activeElement?.textContent).toBe('Copy address')
+    act(() => document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })))
+    expect(document.activeElement?.textContent).toBe('View on explorer')
+    act(() => document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+    expect(container.querySelector('[role="menu"]')).toBeNull()
+    expect(document.activeElement).toBe(button)
+  })
+
 })

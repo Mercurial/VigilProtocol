@@ -1,13 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import type { KeyboardEvent } from 'react'
 import { api } from './api'
 import { safeErrorMessage } from './api/provider'
 import type {
-  Account, ActivityItem, Delegation, EpochTiming, PendingTx, PoolGroup, SetupStatus, SimPoolState, TxKind, WalletSession,
+  Account, ActivityItem, Delegation, EpochTiming, Network, PendingTx, PoolGroup, SetupStatus, SimPoolState, TxKind, WalletSession,
 } from './api/types'
+import { DevnetPanel } from './DevnetPanel'
 import { ConnectDialog, ProviderDialog, TxDialog } from './dialogs'
 import type { TxCtx } from './dialogs'
 import { canOpenTxDialog, finalizeConfirmedTx } from './txDialogState'
-import { explorerAddressUrl, explorerTxUrl, formatAda, networkName, shortHash, truncateMiddle } from './lib/format'
+import { epochAt, epochClockFromTiming, explorerAddressUrl, explorerTxUrl, formatAda, formatAdaBar, networkEpochClock, networkName, shortHash, steadyEpochClock, truncateMiddle, type EpochClock } from './lib/format'
+import { EpochBar } from './EpochBar'
 import { Link, usePath } from './router'
 import {
   AccountPage, ActivityPage, Closed, ConnectPanel, LoadError, Loading, MissingProvider, NeedAccount,
@@ -15,7 +18,7 @@ import {
 } from './screens'
 import type { Actions } from './screens'
 import {
-  Ada, Button, ExtLink, IconAccount, IconActivity, IconChevron, IconInfo, IconOverview, IconPools,
+  Button, ExtLink, IconAccount, IconActivity, IconChevron, IconInfo, IconOverview, IconPools,
   IconRewards, Logo, Notice, Spinner, Toasts,
 } from './ui'
 import type { ToastItem } from './ui'
@@ -42,15 +45,63 @@ const PENDING_TEXT: Record<TxKind, string> = {
   open: 'Opening your account',
   deposit: 'Deposit',
   withdraw: 'Withdrawal',
-  reclaim: 'Move to your wallet',
+  reclaim: 'ADA withdrawal',
   close: 'Closing your account',
 }
 const DONE_TEXT: Record<TxKind, string> = {
-  open: 'Your Vigil account is open.',
+  open: 'Account opened.',
   deposit: 'Deposit confirmed.',
-  withdraw: 'Rewards withdrawn to your wallet.',
-  reclaim: 'ADA moved to your wallet.',
-  close: 'Your account is closed.',
+  withdraw: 'Rewards withdrawn.',
+  reclaim: 'ADA withdrawn.',
+  close: 'Account closed.',
+}
+
+const COMPACT_SHELL = '(max-width: 1080px)'
+function subscribeCompactShell(onChange: () => void) {
+  const query = window.matchMedia(COMPACT_SHELL)
+  query.addEventListener('change', onChange)
+  return () => query.removeEventListener('change', onChange)
+}
+const compactShell = () => window.matchMedia(COMPACT_SHELL).matches
+const wideShell = () => false
+
+const TOPBAR_HINT_KEY = 'vigil.topbar.v1'
+interface WalletHint { address: string; hasAccount: boolean; stakedText: string; width: number }
+function readWalletHint(): WalletHint | null {
+  try {
+    const h = JSON.parse(localStorage.getItem(TOPBAR_HINT_KEY) ?? 'null')
+    return typeof h?.address === 'string' && typeof h.hasAccount === 'boolean' && typeof h.stakedText === 'string' &&
+      Number.isFinite(h.width) && h.width > 0 && h.width < 600 ? h : null
+  } catch { return null }
+}
+function writeWalletHint(hint: WalletHint | null) {
+  try {
+    if (!hint) localStorage.removeItem(TOPBAR_HINT_KEY)
+    else localStorage.setItem(TOPBAR_HINT_KEY, JSON.stringify(hint))
+  } catch { /* Optional; the default skeleton still works. */ }
+}
+
+function WalletFigure({ kind, lovelace, labelled }: { kind: 'Staked' | 'Wallet'; lovelace: bigint; labelled: boolean }) {
+  return (
+    <span className={kind === 'Staked' ? 'walletbtn-staked' : 'walletbtn-bal'} title={`${formatAda(lovelace)} ADA`}>
+      <span className={`walletbtn-label${labelled ? '' : ' walletbtn-label-phone'}`}>{kind}</span>
+      <span className="walletbtn-amount">{formatAdaBar(lovelace)} ADA</span>
+    </span>
+  )
+}
+
+function WalletBalances({ session, staked }: { session: WalletSession; staked: bigint | null }) {
+  return (
+    <dl className="menu-bal">
+      {staked !== null && <div><dt>Staked in Vigil</dt><dd>{formatAda(staked)} ADA</dd></div>}
+      <div><dt>In wallet</dt><dd>{formatAda(session.lovelace)} ADA</dd></div>
+    </dl>
+  )
+}
+
+function NetworkBadge({ network, isDevnet, wrongNetwork }: { network: Network; isDevnet: boolean; wrongNetwork: boolean }) {
+  if (!isDevnet && network !== 'preprod') return null
+  return <span className={`netbadge${wrongNetwork ? ' is-wrong' : ''}`}>{isDevnet ? 'Devnet' : 'Preprod'}</span>
 }
 
 export interface AppScreenProps {
@@ -64,8 +115,6 @@ export interface AppScreenProps {
   onRetryGroups: () => void
   onRetryAccount: () => void
   onDisconnect: () => void
-  onSetPoolState?: (poolId: string, state: SimPoolState) => void
-  busyPoolId?: string | null
 }
 
 export function AppScreen({
@@ -79,8 +128,6 @@ export function AppScreen({
   onRetryGroups,
   onRetryAccount,
   onDisconnect,
-  onSetPoolState,
-  busyPoolId,
 }: AppScreenProps) {
   const targetNetwork = setup.network
   const isDevnet = Boolean(setup.isDevnet)
@@ -97,13 +144,13 @@ export function AppScreen({
       return account
         ? <PoolsPage groups={groups.map((g) => (g.id === account.group.id ? account.group : g))}
             currentId={account.status === 'closed' ? undefined : account.pool.id} myGroupId={account.status === 'closed' ? undefined : account.group.id}
-            isDevnet={isDevnet} cooldownEpochs={setup.cooldownEpochs} producingTickers={setup.producingTickers} onSetPoolState={onSetPoolState} busyPoolId={busyPoolId} />
-        : <PoolsPage groups={groups} currentId={delegation.pool?.id} walletPool isDevnet={isDevnet} cooldownEpochs={setup.cooldownEpochs} producingTickers={setup.producingTickers} onSetPoolState={onSetPoolState} busyPoolId={busyPoolId} />
+            isDevnet={isDevnet} cooldownEpochs={setup.cooldownEpochs} />
+        : <PoolsPage groups={groups} currentId={delegation.pool?.id} walletPool isDevnet={isDevnet} cooldownEpochs={setup.cooldownEpochs} />
     }
     if (groupsError) {
       return <LoadError title="Vigil could not load the pools" message={groupsError} onRetry={onRetryGroups} />
     }
-    return <PoolsPage groups={publicGroups} isDevnet={isDevnet} cooldownEpochs={setup.cooldownEpochs} producingTickers={setup.producingTickers} onSetPoolState={onSetPoolState} busyPoolId={busyPoolId} />
+    return <PoolsPage groups={publicGroups} isDevnet={isDevnet} cooldownEpochs={setup.cooldownEpochs} />
   }
   if (session === undefined) return <Loading />
   if (session === null) {
@@ -116,7 +163,7 @@ export function AppScreen({
   const { account, delegation, groups, activity } = load.data
   if (!account) {
     return pageId === 'overview'
-      ? <NoAccount session={session} delegation={delegation} groups={groups} actions={actions} epochLengthSec={setup.epochLengthSec} />
+      ? <NoAccount session={session} delegation={delegation} groups={groups} actions={actions} epochLengthSec={setup.epochLengthSec} isDevnet={isDevnet} />
       : <NeedAccount page={pageId} />
   }
   if (account.status === 'closed' && (pageId === 'overview' || pageId === 'account')) {
@@ -131,8 +178,6 @@ export function AppScreen({
         actions={actions}
         isDevnet={isDevnet}
         producingTickers={setup.producingTickers}
-        onSetPoolState={onSetPoolState}
-        busyPoolId={busyPoolId}
       />
     )
   }
@@ -155,11 +200,13 @@ export default function AppShell() {
   const [timedOut, setTimedOut] = useState<ReadonlySet<string>>(new Set())
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const [setup, setSetup] = useState<SetupStatus>(() => api.getSetupStatus())
-  const [epochTiming, setEpochTiming] = useState<EpochTiming | null>(null)
-  const [nowMs, setNowMs] = useState(() => Date.now())
-  const [busyPoolId, setBusyPoolId] = useState<string | null>(null)
-  const [toppingUp, setToppingUp] = useState(false)
+  const [devnetTime, setDevnetTime] = useState<{ clock: EpochClock | null; epoch?: number }>()
   const [menu, setMenu] = useState(false)
+  const compact = useSyncExternalStore(subscribeCompactShell, compactShell, wideShell)
+  const walletWrapRef = useRef<HTMLDivElement>(null)
+  const walletButtonRef = useRef<HTMLButtonElement>(null)
+  const walletMenuRef = useRef<HTMLDivElement>(null)
+  const walletMenuId = useId()
   const dialogOpen = useRef(false)
   const confirmedRef = useRef<Set<string>>(new Set())
   const counter = useRef(0)
@@ -185,6 +232,15 @@ export default function AppShell() {
     }
   }, [])
 
+  const syncDevnetClock = useCallback((timing: EpochTiming | null) => {
+    const next = timing && epochClockFromTiming(timing)
+    setDevnetTime((prev) => {
+      const clock = next ? steadyEpochClock(prev?.clock, next) : prev?.clock ?? null
+      const epoch = timing?.epoch ?? prev?.epoch
+      return prev?.clock === clock && prev.epoch === epoch ? prev : { clock, epoch }
+    })
+  }, [])
+
   const refresh = useCallback(async (s: WalletSession, quiet = false, force = false) => {
     if (force) api.invalidateCache?.()
     if (!quiet) setLoad({ state: 'loading' })
@@ -199,11 +255,11 @@ export default function AppShell() {
       ])
       setGroupsLoad({ state: 'ready', groups })
       setLoad({ state: 'ready', data: { delegation, groups, account, activity } })
-      if (delegation.epochTiming) setEpochTiming(delegation.epochTiming)
+      if (delegation.epochTiming) syncDevnetClock(delegation.epochTiming)
     } catch (e) {
       setLoad({ state: 'error', message: safeErrorMessage(e) })
     }
-  }, [])
+  }, [syncDevnetClock])
 
   const targetNetwork = setup.network
   const isDevnet = Boolean(setup.isDevnet)
@@ -257,7 +313,7 @@ export default function AppShell() {
         toast({
           tone: 'info',
           text: tx.uncertain
-            ? `${PENDING_TEXT[tx.kind]} was not seen on chain, but it may still arrive.`
+            ? `${tx.kind === 'reclaim' ? 'Move to your wallet' : PENDING_TEXT[tx.kind]} was not seen on chain, but it may still arrive.`
             : safeErrorMessage(e),
           href: isDevnet ? undefined : explorerTxUrl(tx.txHash, targetNetwork),
         })
@@ -277,7 +333,9 @@ export default function AppShell() {
         return
       }
       if (st.isDevnet && api.getEpochTiming) {
-        void api.getEpochTiming().then((et) => { if (live && et) setEpochTiming(et) }).catch(() => {})
+        void api.getEpochTiming().catch(() => null).then((et) => { if (live) syncDevnetClock(et) })
+      } else if (st.isDevnet) {
+        syncDevnetClock(null)
       }
       const groupsPromise = loadGroups()
       const [s, p] = await Promise.all([api.getSession(), api.getPendingTx()])
@@ -288,21 +346,17 @@ export default function AppShell() {
       await groupsPromise
     })()
     return () => { live = false }
-  }, [loadGroups, refresh, track, providerRev])
+  }, [loadGroups, refresh, track, providerRev, syncDevnetClock])
 
-  // On a local devnet, keep the epoch countdown ticking and quietly refresh state so
-  // automated operator moves and arriving rewards appear without manual reloads.
+  // Reconcile the local clock with the node; EpochBar owns the visual ticks.
   useEffect(() => {
     if (!isDevnet) return
-    const tick = setInterval(() => setNowMs(Date.now()), 1_000)
+    let live = true
     const syncClock = setInterval(() => {
-      void api.getEpochTiming?.().then((et) => { if (et) setEpochTiming(et) }).catch(() => {})
+      void api.getEpochTiming?.().catch(() => null).then((et) => { if (live) syncDevnetClock(et) })
     }, 5_000)
-    return () => {
-      clearInterval(tick)
-      clearInterval(syncClock)
-    }
-  }, [isDevnet])
+    return () => { live = false; clearInterval(syncClock) }
+  }, [isDevnet, syncDevnetClock])
 
   useEffect(() => {
     if (!isDevnet || !session || session.network !== targetNetwork) return
@@ -320,41 +374,24 @@ export default function AppShell() {
   }, [isDevnet, session, targetNetwork, pending, refresh])
 
   const handleSetPoolState = useCallback(async (poolId: string, state: SimPoolState) => {
-    if (!api.setDevnetPoolState) return
-    setBusyPoolId(poolId)
-    try {
-      await api.setDevnetPoolState(poolId, state)
-      if (session && session.network === targetNetwork) {
-        await refresh(session, true, true)
-      } else {
-        await loadGroups(true)
-      }
-      toast({ text: `Pool set to ${state}.` })
-    } catch (e) {
-      toast({ tone: 'info', text: safeErrorMessage(e) })
-    } finally {
-      setBusyPoolId(null)
+    if (!api.setDevnetPoolState) throw new Error('Pool state service unavailable')
+    await api.setDevnetPoolState(poolId, state)
+    if (session && session.network === targetNetwork) {
+      await refresh(session, true, true)
+    } else {
+      await loadGroups(true)
     }
-  }, [session, targetNetwork, refresh, loadGroups, toast])
+  }, [session, targetNetwork, refresh, loadGroups])
 
   const handleTopUp = useCallback(async () => {
-    if (!api.topUpDevnetWallet || toppingUp) return
-    setToppingUp(true)
-    setMenu(false)
-    try {
-      await api.topUpDevnetWallet(10_000)
-      const s = await api.getSession()
-      if (s) {
-        setSession(s)
-        await refresh(s, true, true)
-      }
-      toast({ text: 'Added 10,000 test ADA to your devnet wallet.' })
-    } catch (e) {
-      toast({ tone: 'info', text: safeErrorMessage(e) })
-    } finally {
-      setToppingUp(false)
+    if (!api.topUpDevnetWallet) throw new Error('Wallet top-up unavailable')
+    await api.topUpDevnetWallet(10_000)
+    const s = await api.getSession()
+    if (s) {
+      setSession(s)
+      await refresh(s, true, true)
     }
-  }, [toppingUp, refresh, toast])
+  }, [refresh])
 
   const ready = load.state === 'ready' ? load.data : null
 
@@ -376,6 +413,7 @@ export default function AppShell() {
 
   const disconnect = async () => {
     await api.disconnect()
+    writeWalletHint(null)
     setMenu(false)
     setSession(null)
     setLoad({ state: 'loading' })
@@ -394,8 +432,8 @@ export default function AppShell() {
       toast({
         tone: 'info',
         text: pending.uncertain
-          ? `${PENDING_TEXT[pending.kind]} may have been sent. Checking the network.`
-          : `${PENDING_TEXT[pending.kind]} submitted. Waiting for the network.`,
+          ? `${PENDING_TEXT[pending.kind]} may have been sent.`
+          : `${PENDING_TEXT[pending.kind]} submitted.`,
         href: isDevnet ? undefined : explorerTxUrl(pending.txHash, targetNetwork),
       })
     }
@@ -406,33 +444,81 @@ export default function AppShell() {
   const title = NAV.find((n) => n.id === pageId)!.label
   const wrongNetwork = session != null && session.network !== targetNetwork
 
-  let devnetBadgeText = 'Devnet'
-  if (isDevnet) {
-    const timing = epochTiming ?? ready?.delegation.epochTiming ?? null
-    const ep = timing?.epoch ?? ready?.delegation.currentEpoch
-    if (ep !== undefined) {
-      if (timing && timing.epochLengthSec > 0) {
-        const elapsedSec = Math.max(0, Math.floor((nowMs - timing.observedAtMs) / 1000))
-        const leftSec = Math.max(0, timing.epochLengthSec - ((timing.epochSlot + elapsedSec) % timing.epochLengthSec))
-        devnetBadgeText = `Devnet · epoch ${ep} · ${leftSec}s left`
-      } else {
-        devnetBadgeText = `Devnet · epoch ${ep}`
-      }
+  const networkBadge = <NetworkBadge network={targetNetwork} isDevnet={isDevnet} wrongNetwork={wrongNetwork} />
+  const currentEpoch = wrongNetwork ? undefined : ready?.delegation.currentEpoch
+  const checkedAt = ready?.delegation.checkedAt
+  const publicClock = useMemo(() => {
+    if (isDevnet || currentEpoch === undefined || checkedAt === undefined) return null
+    const clock = networkEpochClock(targetNetwork)
+    return Math.abs(epochAt(clock, Date.parse(checkedAt)).epoch - currentEpoch) <= 1 ? clock : null
+  }, [isDevnet, currentEpoch, checkedAt, targetNetwork])
+  const epochClock = isDevnet ? (liveBlocked ? null : devnetTime?.clock)
+    : session === undefined || (session && !wrongNetwork && load.state === 'loading') ? undefined : publicClock
+  const accountLovelace = !wrongNetwork && ready?.account && ready.account.status !== 'closed' ? ready.account.lovelace : null
+  const address = session?.address
+  const stakedText = accountLovelace !== null ? formatAdaBar(accountLovelace) : ''
+  const walletLoading = session === undefined || (session !== null && !wrongNetwork && load.state === 'loading')
+  const rememberedWallet = walletLoading ? readWalletHint() : null
+  const walletHint = address && rememberedWallet?.address !== address ? null : rememberedWallet
+
+  useEffect(() => {
+    const button = walletButtonRef.current
+    if (!button || !address || wrongNetwork || load.state !== 'ready') return
+    const save = () => {
+      const width = Math.ceil(button.getBoundingClientRect().width)
+      if (width > 0) writeWalletHint({ address, hasAccount: accountLovelace !== null, stakedText, width })
+    }
+    save()
+    const observer = new ResizeObserver(save)
+    observer.observe(button)
+    return () => observer.disconnect()
+  }, [address, accountLovelace, wrongNetwork, load.state, stakedText])
+
+  const closeWalletMenu = useCallback(() => {
+    setMenu(false)
+    walletButtonRef.current?.focus()
+  }, [])
+  const menuItems = () => Array.from(walletMenuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)') ?? [])
+  const menuKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    const items = menuItems()
+    const current = items.indexOf(document.activeElement as HTMLElement)
+    switch (event.key) {
+      case 'Escape': event.preventDefault(); closeWalletMenu(); return
+      case 'Tab': setTimeout(() => setMenu(false), 0); return
+      case 'Home': event.preventDefault(); items[0]?.focus(); return
+      case 'End': event.preventDefault(); items.at(-1)?.focus(); return
+      case 'ArrowDown': event.preventDefault(); items[(current + 1) % items.length]?.focus(); return
+      case 'ArrowUp': event.preventDefault(); items[(current + items.length - 1) % items.length]?.focus(); return
     }
   }
+  useEffect(() => {
+    if (!menu) return
+    walletMenuRef.current?.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')?.focus()
+    const dismissOutside = (event: Event) => {
+      if (event.target instanceof Node && !walletWrapRef.current?.contains(event.target)) setMenu(false)
+    }
+    document.addEventListener('pointerdown', dismissOutside)
+    document.addEventListener('focusin', dismissOutside)
+    return () => {
+      document.removeEventListener('pointerdown', dismissOutside)
+      document.removeEventListener('focusin', dismissOutside)
+    }
+  }, [menu])
 
+  const providerLabel = setup.providerLabel ? `Provider: ${setup.providerLabel}` : 'Choose provider'
   const providerControl = !isDevnet ? (
     <div className="proto">
-      <button type="button" className="proto-btn" onClick={() => setProviderOpen(true)}>
-        Provider: {setup.providerLabel ?? 'Configure'}
-      </button>
+      <button type="button" className="proto-btn" onClick={() => setProviderOpen(true)}>{providerLabel}</button>
     </div>
   ) : null
 
   return (
     <div className="shell">
       <aside className="side">
-        <Link className="brand" to="/app" aria-label="Vigil, overview"><Logo /><span>Vigil</span></Link>
+        <div className="side-brand">
+          <Link className="brand" to="/app" aria-label="Vigil, overview"><Logo /><span>Vigil</span></Link>
+          {!compact && networkBadge}
+        </div>
         <nav className="sidenav" aria-label="Sections">
           {NAV.map((n) => (
             <Link key={n.id} to={n.to} className={`navitem${n.id === pageId ? ' is-active' : ''}`} aria-current={n.id === pageId ? 'page' : undefined} title={n.label}>
@@ -449,55 +535,60 @@ export default function AppShell() {
       <div className="main">
         {wrongNetwork && (
           <div className="banner" role="alert">
-            Your wallet is on {session.network}. This Vigil deployment runs on {targetNetwork} only. Switch network in your wallet.
+            Wallet is on {networkName(session.network)}. Switch it to {isDevnet ? 'Devnet' : networkName(targetNetwork)}.
           </div>
         )}
         <header className="mainbar">
           <Link className="brand mainbar-brand" to="/app" aria-label="Vigil, overview"><Logo /></Link>
+          {compact && networkBadge}
           <h1 className="mainbar-title">{title}</h1>
           <div className="mainbar-right">
-            <span className={`netbadge${wrongNetwork ? ' is-wrong' : ''}`}>
-              <span className="chip-dot" />
-              {isDevnet && !wrongNetwork
-                ? devnetBadgeText
-                : (session ? networkName(session.network) : networkName(targetNetwork))}
-            </span>
+            <EpochBar clock={epochClock} epoch={isDevnet ? devnetTime?.epoch ?? currentEpoch : currentEpoch} />
             {!isDevnet && (
               <span className="mainbar-provider">
-                <Button size="sm" variant="ghost" onClick={() => setProviderOpen(true)}>
-                  {setup.providerLabel ?? 'Provider'}
-                </Button>
+                <Button size="sm" variant="ghost" onClick={() => setProviderOpen(true)}>{providerLabel}</Button>
               </span>
             )}
-            {!isDevnet && session && ready && !wrongNetwork && <span className="epoch">Epoch {ready.delegation.currentEpoch}</span>}
-            {session ? (
-              <div className="walletwrap">
-                <button type="button" className="walletbtn" aria-expanded={menu} aria-haspopup="menu" onClick={() => setMenu((m) => !m)}>
-                  <span className="walletbtn-bal"><Ada lovelace={session.lovelace} /></span>
+            {walletLoading ? (
+              <span className={`walletbtn walletbtn-skeleton${walletHint?.hasAccount ? ' has-account' : ''}`} aria-hidden="true"
+                style={walletHint ? { width: walletHint.width } : undefined}><span /><span /></span>
+            ) : session ? (
+              <div className="walletwrap" ref={walletWrapRef}>
+                <button type="button" className={`walletbtn${accountLovelace !== null ? ' has-account' : ''}`} ref={walletButtonRef}
+                  title={accountLovelace !== null ? `Wallet: ${formatAda(session.lovelace)} ADA` : undefined}
+                  aria-expanded={menu} aria-haspopup="menu" aria-controls={menu ? walletMenuId : undefined}
+                  onClick={() => setMenu((m) => !m)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'ArrowDown') { event.preventDefault(); if (menu) menuItems()[0]?.focus(); else setMenu(true) }
+                    if (event.key === 'Escape' && menu) { event.preventDefault(); closeWalletMenu() }
+                  }}>
+                  {accountLovelace !== null && <WalletFigure kind="Staked" lovelace={accountLovelace} labelled />}
+                  <WalletFigure kind="Wallet" lovelace={session.lovelace} labelled={accountLovelace !== null} />
                   <span className="walletbtn-addr"><span className="mono">{truncateMiddle(session.address, 9, 4)}</span><IconChevron size={14} /></span>
                 </button>
                 {menu && (
-                  <div className="menu" role="menu">
+                  <div className="menu" id={walletMenuId} ref={walletMenuRef} role="menu" aria-label="Wallet" onKeyDown={menuKey}>
                     <div className="menu-head">
-                      <span>{session.walletName}</span>
-                      <span className="mono">{truncateMiddle(session.address, 14, 8)}</span>
-                      <span className="menu-bal"><Ada lovelace={session.lovelace} /> in this wallet</span>
+                      <span>{session.walletId === 'vigil-devnet' ? 'Devnet wallet' : session.walletName}</span>
+                      <span className="mono" title={session.address}>{truncateMiddle(session.address, 14, 8)}</span>
+                      <WalletBalances session={session} staked={accountLovelace} />
                     </div>
-                    {isDevnet && session.walletId === 'vigil-devnet' && (
-                      <button type="button" role="menuitem" disabled={toppingUp} onClick={() => void handleTopUp()}>
-                        {toppingUp ? 'Topping up…' : 'Top up 10,000 test ADA'}
-                      </button>
-                    )}
-                    <button type="button" role="menuitem" onClick={() => { void navigator.clipboard?.writeText(session.address); setMenu(false) }}>Copy address</button>
+                    <button type="button" role="menuitem" tabIndex={-1} onClick={() => {
+                      closeWalletMenu()
+                      void navigator.clipboard?.writeText(session.address).then(
+                        () => toast({ text: 'Address copied.' }),
+                        () => toast({ tone: 'info', text: 'Could not copy address.' }),
+                      )
+                    }}>Copy address</button>
                     {!isDevnet && (
-                      <a role="menuitem" href={explorerAddressUrl(session.address, targetNetwork)} target="_blank" rel="noreferrer">View on explorer</a>
+                      <a role="menuitem" tabIndex={-1} href={explorerAddressUrl(session.address, targetNetwork)} target="_blank" rel="noreferrer" onClick={closeWalletMenu}>View on explorer</a>
                     )}
-                    <button type="button" role="menuitem" onClick={() => void disconnect()}>Disconnect</button>
+                    <button type="button" role="menuitem" tabIndex={-1} onClick={() => void disconnect()}>Disconnect</button>
                   </div>
                 )}
               </div>
             ) : (
-              !liveBlocked && session === null && <Button variant={pageId === 'pools' ? 'primary' : 'secondary'} onClick={() => setConnecting(true)}>Connect wallet</Button>
+              !liveBlocked && <Button variant={pageId === 'pools' ? 'primary' : 'secondary'} onClick={() => setConnecting(true)}>Connect wallet</Button>
             )}
           </div>
         </header>
@@ -516,8 +607,8 @@ export default function AppShell() {
               }>
               {pending.lovelace !== undefined ? `${formatAda(pending.lovelace)} ADA. ` : ''}
               {pending.uncertain
-                ? 'Checking the network for this transaction. The figures update if it confirms.'
-                : 'Waiting for the network to confirm. The figures update when it does.'}
+                ? 'Checking for confirmation.'
+                : 'Waiting for confirmation.'}
             </Notice>
           )}
           <AppScreen
@@ -531,20 +622,15 @@ export default function AppShell() {
             onRetryGroups={() => void loadGroups(true)}
             onRetryAccount={() => { if (session) void refresh(session, false, true) }}
             onDisconnect={() => void disconnect()}
-            onSetPoolState={isDevnet && setup.devnetServiceAvailable ? (id, st) => void handleSetPoolState(id, st) : undefined}
-            busyPoolId={busyPoolId}
           />
         </main>
 
-        <footer className="appfoot">
-          <span>
-            {isDevnet
-              ? 'Vigil on Cardano devnet. Test ADA only.'
-              : `Vigil on Cardano ${targetNetwork}.${targetNetwork !== 'mainnet' ? ' Test ADA only.' : ''}`}
-          </span>
-          <Link className="appfoot-about" to="/">About Vigil</Link>
-          {providerControl}
-        </footer>
+        {compact && (
+          <footer className="appfoot">
+            <Link className="appfoot-about" to="/">About Vigil</Link>
+            {providerControl}
+          </footer>
+        )}
       </div>
 
       <nav className="tabbar" aria-label="Sections">
@@ -591,6 +677,16 @@ export default function AppShell() {
         />
       )}
       <Toasts items={toasts} onDismiss={(id) => setToasts((all) => all.filter((t) => t.id !== id))} />
+      {isDevnet && (
+        <DevnetPanel
+          groups={groupsLoad.state === 'ready' ? groupsLoad.groups : []}
+          currentPool={ready?.account?.pool}
+          producingTickers={setup.producingTickers}
+          onSetPoolState={setup.devnetServiceAvailable && api.setDevnetPoolState ? handleSetPoolState : undefined}
+          onTopUp={session?.walletId === 'vigil-devnet' && api.topUpDevnetWallet ? handleTopUp : undefined}
+          dialogOpen={Boolean(dialog || providerOpen || (connecting && session == null))}
+        />
+      )}
     </div>
   )
 }

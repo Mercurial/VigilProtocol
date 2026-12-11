@@ -108,7 +108,7 @@ export function validateDemeterKey(raw: string): string | null {
   const key = raw.trim()
   if (!key) return 'Enter a Demeter API key.'
   if (!isValidDemeterApiKey(key)) {
-    return 'Enter a valid Demeter API key (1 to 63 letters, digits, underscores, or hyphens, not starting or ending with a hyphen).'
+    return 'Paste the API key from your Demeter port.'
   }
   return null
 }
@@ -201,7 +201,7 @@ export const PROVIDER_TROUBLE_MESSAGE =
   'The provider answered with stale or broken data. Nothing was sent. Try again in a few seconds.'
 
 export const DEVNET_UNREACHABLE_MESSAGE =
-  'The local devnet is not answering. If `just dev` is running, try again in a few seconds; if not, start it with `just dev`, or clear INDEXER_URL in the root .env to use preprod.'
+  'The devnet is not answering. Start it with `just dev`, then try again.'
 
 export const RATE_LIMIT_MESSAGE =
   'The provider is limiting requests. Try again in a moment.'
@@ -213,10 +213,10 @@ export const FUNDS_CHANGED_MESSAGE =
   "This transaction was not accepted because its inputs were already spent. Check your wallet's recent activity before trying again."
 
 export const EPOCH_REWARD_CHANGED_MESSAGE =
-  'Your rewards balance changed while you were reviewing. Nothing was sent.'
+  'Your rewards changed. Nothing was sent.'
 
 export const REVIEW_EXPIRED_MESSAGE =
-  'The transaction figures were out of date. Nothing was sent.'
+  'The figures were out of date. Nothing was sent.'
 
 export function demeterAuthErrorMessage(network: Network): string {
   return `Demeter did not accept this key for ${network}.`

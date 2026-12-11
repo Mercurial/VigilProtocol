@@ -2304,11 +2304,11 @@ describe('Demeter provider, redaction, 401/403 auth, and HTTP 429 rate-limit han
       `https://${key}.cardano-preprod.blockfrost-m1.demeter.run/api/v0`,
     )
     expect(validateDemeterKey('')).toMatch(/Enter a Demeter API key/)
-    expect(validateDemeterKey('https://example.demeter.run')).toMatch(/valid Demeter API key/)
-    expect(validateDemeterKey('bad.key')).toMatch(/valid Demeter API key/)
-    expect(validateDemeterKey('-leading')).toMatch(/valid Demeter API key/)
-    expect(validateDemeterKey('trailing-')).toMatch(/valid Demeter API key/)
-    expect(validateDemeterKey('a'.repeat(64))).toMatch(/valid Demeter API key/)
+    expect(validateDemeterKey('https://example.demeter.run')).toMatch(/Paste the API key from your Demeter port/)
+    expect(validateDemeterKey('bad.key')).toMatch(/Paste the API key from your Demeter port/)
+    expect(validateDemeterKey('-leading')).toMatch(/Paste the API key from your Demeter port/)
+    expect(validateDemeterKey('trailing-')).toMatch(/Paste the API key from your Demeter port/)
+    expect(validateDemeterKey('a'.repeat(64))).toMatch(/Paste the API key from your Demeter port/)
     expect(validateDemeterKey(`  ${key}  `)).toBeNull()
 
     const storage = makeMemoryStorage()
@@ -2979,7 +2979,7 @@ describe('Demeter provider, redaction, 401/403 auth, and HTTP 429 rate-limit han
       ).message,
     ).toBe(DEVNET_UNREACHABLE_MESSAGE)
     expect(DEVNET_UNREACHABLE_MESSAGE).toContain('just dev')
-    expect(DEVNET_UNREACHABLE_MESSAGE).toContain('try again in a few seconds')
+    expect(DEVNET_UNREACHABLE_MESSAGE).toContain('then try again')
 
     const env = await setupFakeChain({})
     const walletStore = makeMemoryStorage()

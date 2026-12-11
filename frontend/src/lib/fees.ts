@@ -43,9 +43,19 @@ export interface Quote {
 
 const nonNegative = (x: bigint) => (x > 0n ? x : 0n)
 const NETWORK = 'Network fee'
+const NET_TO_WALLET = 'Net to your wallet'
+
+function lineTotal(lines: QuoteLine[]): bigint | null {
+  let total = 0n
+  for (const { lovelace, sign } of lines) {
+    if (lovelace === null) return null
+    total += sign === '−' ? -lovelace : lovelace
+  }
+  return total
+}
 
 export const feeLabel = (feeBps: number = FEE_BPS, floor = false) =>
-  floor ? 'Vigil fee (ledger minimum)' : `Vigil fee (${feeBps / 100}%)`
+  floor ? 'Vigil fee, ledger minimum' : `Vigil fee (${feeBps / 100}%)`
 
 /** Exact withdrawal fee via `vigil-off-chain`: 0 on zero rewards, else `max(ceil(rewards * bps / 10000), minFee)`. */
 export function vigilFee(
@@ -68,25 +78,23 @@ export function feeIsFloor(
 
 /** nf: the built transaction's network fee, null while it is being built. */
 export function openQuote(nf: bigint | null): Quote {
-  return {
-    lines: [
-      { label: 'Refundable deposit', lovelace: DEPOSIT_LOVELACE },
-      { label: NETWORK, lovelace: nf },
-    ],
-    totalLabel: 'Leaves your wallet',
-    totalLovelace: nf === null ? null : DEPOSIT_LOVELACE + nf,
-  }
+  const lines: QuoteLine[] = [
+    { label: 'Refundable deposit', lovelace: DEPOSIT_LOVELACE },
+    { label: NETWORK, lovelace: nf },
+  ]
+  return { lines, totalLabel: 'Leaves your wallet', totalLovelace: lineTotal(lines) }
 }
 
 export function depositQuote(account: Account, amount: bigint | null, nf: bigint | null): Quote {
+  const lines: QuoteLine[] = [
+    { label: 'Into your account', lovelace: amount },
+    { label: NETWORK, lovelace: nf },
+  ]
   return {
-    lines: [
-      { label: 'Into your account', lovelace: amount },
-      { label: NETWORK, lovelace: nf },
-    ],
+    lines,
     totalLabel: 'Leaves your wallet',
-    totalLovelace: amount === null || nf === null ? null : amount + nf,
-    after: { label: 'In your account after', lovelace: amount === null ? null : account.lovelace + amount },
+    totalLovelace: lineTotal(lines),
+    after: { label: 'In your account', lovelace: amount === null ? null : account.lovelace + amount },
   }
 }
 
@@ -100,14 +108,15 @@ export function withdrawQuote(
   const minFee = account.minFeeLovelace
   const fee = builtFee ?? vigilFee(r, account.feeBps, minFee)
   const floor = fee > 0n && calculateFee(r, account.feeBps) < fee
+  const lines: QuoteLine[] = [
+    { label: 'Rewards withdrawn', lovelace: r, sign: '+' },
+    { label: feeLabel(account.feeBps, floor), lovelace: fee, sign: '−' },
+    { label: NETWORK, lovelace: nf, sign: '−' },
+  ]
   return {
-    lines: [
-      { label: 'Rewards withdrawn', lovelace: r, sign: '+' },
-      { label: feeLabel(account.feeBps, floor), lovelace: fee, sign: '−' },
-      { label: NETWORK, lovelace: nf, sign: '−' },
-    ],
-    totalLabel: 'Arrives in your wallet',
-    totalLovelace: nf === null ? null : nonNegative(r - fee - nf),
+    lines,
+    totalLabel: NET_TO_WALLET,
+    totalLovelace: lineTotal(lines),
     feeLovelace: fee,
   }
 }
@@ -118,14 +127,14 @@ export function withdrawQuote(
  */
 export function reclaimQuote(account: Account, amount: bigint | null, nf: bigint | null): Quote {
   const everything = amount !== null && amount === account.lovelace
+  const lines: QuoteLine[] = [
+    { label: 'From your account', lovelace: amount, sign: '+' },
+    { label: everything ? 'Network fee, from this withdrawal' : 'Network fee, from your wallet', lovelace: nf, sign: '−' },
+  ]
   return {
-    lines: [
-      { label: 'Out of your account', lovelace: amount, sign: '+' },
-      { label: everything ? NETWORK : `${NETWORK} (paid from wallet)`, lovelace: nf, sign: '−' },
-    ],
-    totalLabel: 'Arrives in your wallet',
-    totalLovelace:
-      amount === null || nf === null ? null : everything ? nonNegative(amount - nf) : amount,
+    lines,
+    totalLabel: NET_TO_WALLET,
+    totalLovelace: lineTotal(lines),
     after: { label: 'Left in your account', lovelace: amount === null ? null : nonNegative(account.lovelace - amount) },
   }
 }
@@ -150,8 +159,8 @@ export function closeQuote(
   lines.push({ label: NETWORK, lovelace: nf, sign: '−' })
   return {
     lines,
-    totalLabel: 'Arrives in your wallet',
-    totalLovelace: nf === null ? null : nonNegative(r - fee + account.depositLovelace - nf),
+    totalLabel: NET_TO_WALLET,
+    totalLovelace: lineTotal(lines),
     after: { label: 'Stays at your account address', lovelace: account.lovelace },
     feeLovelace: fee,
   }

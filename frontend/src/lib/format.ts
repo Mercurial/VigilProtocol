@@ -1,4 +1,4 @@
-import type { Network, Pool } from '../api/types'
+import type { EpochTiming, Network, Pool } from '../api/types'
 import { LOVELACE_PER_ADA } from './constants'
 
 export function splitAda(lovelace: bigint) {
@@ -198,3 +198,70 @@ export function annualisedReturn(pool: Pool, n = 5, epochsPerYear = EPOCHS_PER_Y
   return Number.isFinite(ann) ? ann : null
 }
 export const lastEpochBlocks = (pool: Pool) => pool.history[pool.history.length - 1]?.blocks ?? 0
+
+/** Compact, truncated ADA for the top bar. The full figure belongs in the title. */
+export function formatAdaBar(lovelace: bigint): string {
+  if (lovelace <= 0n) return '0'
+  const fixed = (hundredths: bigint) => `${hundredths / 100n}.${(hundredths % 100n).toString().padStart(2, '0')}`
+  const ada = lovelace / LOVELACE_PER_ADA
+  if (ada >= 1_000_000_000n) return `${fixed(lovelace / 10_000_000_000_000n)}B`
+  if (ada >= 1_000_000n) return `${fixed(lovelace / 10_000_000_000n)}M`
+  if (ada >= 100n) return ada.toLocaleString('en-US')
+  return fixed(lovelace / 10_000n)
+}
+
+export interface EpochClock { epoch: number; startMs: number; lengthMs: number }
+
+export function epochClockFromTiming(t: EpochTiming): EpochClock | null {
+  const lengthMs = t.epochLengthSec * 1000
+  return Number.isFinite(lengthMs) && lengthMs > 0
+    ? { epoch: t.epoch, startMs: t.observedAtMs - t.epochSlot * 1000, lengthMs }
+    : null
+}
+
+export function networkEpochClock(network: Network): EpochClock {
+  const genesis = { mainnet: 1506203091, preprod: 1654041600, preview: 1666656000 }[network]
+  return { epoch: 0, startMs: genesis * 1000, lengthMs: (network === 'preview' ? 86_400 : DEFAULT_EPOCH_LENGTH_SEC) * 1000 }
+}
+
+export function epochAt(clock: EpochClock, nowMs: number) {
+  const elapsed = Math.max(0, nowMs - clock.startMs)
+  const offset = elapsed % clock.lengthMs
+  return {
+    epoch: clock.epoch + Math.floor(elapsed / clock.lengthMs),
+    fraction: offset / clock.lengthMs,
+    leftMs: clock.lengthMs - offset,
+  }
+}
+
+/** Health reads can disagree by a slot. Compare the origins even across an epoch boundary. */
+export function steadyEpochClock(prev: EpochClock | null | undefined, next: EpochClock, tol = 1500): EpochClock {
+  if (!prev || prev.lengthMs !== next.lengthMs) return next
+  const origin = prev.startMs + (next.epoch - prev.epoch) * prev.lengthMs
+  return Math.abs(origin - next.startMs) <= tol && origin <= next.startMs ? prev : next
+}
+
+function epochLeftParts(leftMs: number, lengthMs: number): [number, 'day' | 'hour' | 'minute' | 'second'][] {
+  const s = Math.max(0, Math.ceil(leftMs / 1000))
+  const m = Math.floor(s / 60)
+  const h = Math.floor(m / 60)
+  const units: ReturnType<typeof epochLeftParts> = h >= 24 ? [[Math.floor(h / 24), 'day'], [h % 24, 'hour']]
+    : h >= 1 ? [[h, 'hour'], [m % 60, 'minute']]
+    : lengthMs <= 3_600_000 ? [[m, 'minute'], [s % 60, 'second']]
+    : m >= 1 ? [[m, 'minute']] : [[s, 'second']]
+  const nonZero = units.filter(([n]) => n > 0)
+  return nonZero.length ? nonZero : [[0, 'second']]
+}
+
+export function formatEpochLeft(leftMs: number, lengthMs: number): string {
+  return epochLeftParts(leftMs, lengthMs).map(([n, unit]) => `${n}${unit[0]}`).join(' ')
+}
+
+export function epochLeftWords(leftMs: number, lengthMs: number): string {
+  return epochLeftParts(leftMs, lengthMs).map(([n, unit]) => `${n} ${unit}${n === 1 ? '' : 's'}`).join(' ')
+}
+
+export function epochTickDelay(leftMs: number, lengthMs: number): number {
+  const step = lengthMs <= 3_600_000 || leftMs < 60_000 ? 1000 : 60_000
+  return Math.max(16, (leftMs % step || step) + 2)
+}
