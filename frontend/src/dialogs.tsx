@@ -6,6 +6,7 @@ import { api } from './api'
 import {
   clearStoredProvider,
   EPOCH_REWARD_CHANGED_MESSAGE,
+  FUNDS_CHANGED_MESSAGE,
   KOIOS_PUBLIC_URLS,
   loadStoredProvider,
   type ProviderConfig,
@@ -751,7 +752,12 @@ export function TxDialog({
             </Notice>
           )}
           {state.notice !== 'uncertain' && state.notice !== 'uncertainNotFound' && state.error && (
-            <Notice tone="bad" title="The transaction could not be sent">{state.error} Your ADA is not affected.</Notice>
+            <Notice
+              tone="bad"
+              title={state.error === FUNDS_CHANGED_MESSAGE ? 'Transaction not accepted' : 'The transaction could not be sent'}
+            >
+              {state.error === FUNDS_CHANGED_MESSAGE ? state.error : `${state.error} Your ADA is not affected.`}
+            </Notice>
           )}
           {review}
         </>
