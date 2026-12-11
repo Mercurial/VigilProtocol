@@ -143,7 +143,7 @@ const PROVIDER_TROUBLE_PATTERNS: readonly RegExp[] = [
   /no utxos? (?:are given|found|available|to spend)/i,
   /gave no utxo/i,
   /\b(?:http\s*)?(?:502|503|504)\b/i,
-  /bad gateway|service unavailable|gateway timeout/i,
+  /bad gateway|service unavailable|gateway time-?out/i,
   /\bpgrst\d+/i,
 ]
 
@@ -152,8 +152,56 @@ const UNREACHABLE_PATTERNS: readonly RegExp[] = [
   /fetch failed/i,
   /network error/i,
   /xmlhttprequest is not defined/i,
-  /timed out|timeout|signal is aborted|aborted/i,
+  /timed out|time-?out|signal is aborted|aborted/i,
   /econnrefused|enotfound|econnreset|etimedout/i,
+]
+
+const TIMEOUT_PATTERNS: readonly RegExp[] = [
+  /timed out|time-?out|signal is aborted|aborted|etimedout|\b(?:http\s*)?504\b/i,
+]
+
+// Transient / broken backend failures that must never be mistaken for a ledger rejection.
+const TRANSIENT_BACKEND_PATTERNS: readonly RegExp[] = [
+  /network\.socket\.connect/i,
+  /txsubmitfail[\s\S]*does not exist/i,
+  /mempool(?: is)? full/i,
+  /\b(?:http\s*)?(?:429|500|502|503|504)\b/i,
+  /bad gateway|service unavailable|gateway time-?out|too many requests/i,
+  /failed to fetch|fetch failed|err_network|econnrefused|enotfound|econnreset|etimedout/i,
+  /timed out|time-?out|signal is aborted|aborted/i,
+]
+
+// Inputs-spent / already-included failures: a rejection on the first submit path,
+// but evidence of a possible prior send when returned by the second path after a failed first path.
+const INPUTS_SPENT_PATTERNS: readonly RegExp[] = [
+  /\bBadInputsUTxO\b/,
+  /all inputs are spent/i,
+  /already been included/i,
+]
+
+// Recognisable Cardano Conway-era ledger predicate failure families (case-sensitive constructor names;
+// deliberately never matches generic English words like "error", "failed", or "refused").
+const LEDGER_REJECTION_PATTERNS: readonly RegExp[] = [
+  // Top-level and era rule failure wrappers
+  /\bApplyTxError\b/,
+  /\bShelleyTxValidationError\b/,
+  /\b(?:Conway|Babbage|Alonzo|Shelley)(?:Utxow|Utxo|Utxos|Certs|Cert|Deleg|Delpl|Delegs|Pool|GovCert|Gov|Ledger|Mempool|TxCert)(?:Pred)?Failure\b/,
+  // Suffixed predicate failure families across UTXO, UTXOW, DELEG, POOL and CERTS
+  /\b[A-Z][A-Za-z]+UTxO\b/,
+  /\b[A-Z][A-Za-z]+UTXOW\b/,
+  /\b[A-Z][A-Za-z]+(?:DELEG|POOL|CERTS)\b/,
+  // Non-suffixed Conway GOV / GOVCERT / CERTS constructors
+  /\bConway(?:IncompleteWithdrawals|DRep[A-Za-z]+|Committee[A-Za-z]+|Treasury[A-Za-z]+|TxCert[A-Za-z]+)\b/,
+  /\b(?:GovActionsDoNotExist|MalformedProposal|ProposalProcedureNetworkIdMismatch|TreasuryWithdrawalsNetworkIdMismatch|ProposalDepositIncorrect|DisallowedVoters|VotersDoNotExist|VotingOnExpiredGovAction|InvalidPrevGovActionId|ConflictingCommitteeUpdate|ExpirationEpochTooSmall|ZeroTreasuryWithdrawals|ProposalCantFollow|DisallowedProposalDuringBootstrap|DisallowedVotesDuringBootstrap|ProposalReturnAccountDoesNotExist|TreasuryWithdrawalReturnAccountsDoNotExist)\b/,
+  // Non-suffixed UTXO / UTXOS / UTXOW / collateral / network / metadata / CBOR constructors
+  /\bWrongNetwork(?:Withdrawal|InTxBody)?\b/,
+  /\b(?:InsufficientCollateral|CollateralContainsNonADA|NoCollateralInputs|TooManyCollateralInputs|IncorrectTotalCollateralField)\b/,
+  /\b(?:PlutusFailure|ValidationTagMismatch|CollectErrors|ExtraRedeemers|MissingRedeemers|PPViewHashesDontMatch|ScriptIntegrityHashMismatch)\b/,
+  /\b(?:MissingRequiredSigners|MissingRequiredDatums|NotAllowedSupplementalDatums|UnspendableUTxONoDatumHash|MalformedScriptWitnesses|MalformedReferenceScripts|OutputBootAddrAttrsTooBig|OutsideForecast|BabbageNonDisjointRefInputs)\b/,
+  /\b(?:MissingTxBodyMetadataHash|MissingTxMetadata|ConflictingMetadataHash|InvalidMetadata|DeserialiseFailure|WithdrawalsNotInRewards)\b/,
+  // Node mempool inputs-spent phrasing (first path only; overridden on second path by isInputsSpentError)
+  /all inputs are spent/i,
+  /already been included/i,
 ]
 
 function browserOrigin(): string | undefined {
@@ -281,9 +329,10 @@ function collectErrorTexts(err: unknown): string[] {
       continue
     }
     if (typeof cur === 'object') {
-      const rec = cur as { message?: unknown; data?: { message?: unknown }; cause?: unknown }
+      const rec = cur as { message?: unknown; info?: unknown; data?: { message?: unknown }; cause?: unknown }
       if (typeof rec.data?.message === 'string') texts.push(rec.data.message)
       if (typeof rec.message === 'string') texts.push(rec.message)
+      if (typeof rec.info === 'string') texts.push(rec.info)
       if (texts.length === 0) {
         try {
           texts.push(JSON.stringify(cur))
@@ -303,6 +352,43 @@ function collectErrorTexts(err: unknown): string[] {
 /** True when a withdraw or close submit error came from the rewards balance changing after the tx was built. */
 export function isEpochRewardSubmitError(err: unknown): boolean {
   return collectErrorTexts(err).some((t) => EPOCH_REWARD_PATTERNS.some((re) => re.test(t)))
+}
+
+/** True when an error came from a request timeout or abort. */
+export function isTimeoutError(err: unknown): boolean {
+  return collectErrorTexts(err).some((t) => TIMEOUT_PATTERNS.some((re) => re.test(t)))
+}
+
+/** True when an error indicates inputs are already spent or the tx was already included. */
+export function isInputsSpentError(err: unknown): boolean {
+  return collectErrorTexts(err).some((t) => INPUTS_SPENT_PATTERNS.some((re) => re.test(t)))
+}
+
+/** True when a submit error is recognisably a Cardano ledger rejection (not a transient/broken backend). */
+export function isRecognisedLedgerRejection(err: unknown): boolean {
+  const texts = collectErrorTexts(err)
+  if (texts.some((t) => TRANSIENT_BACKEND_PATTERNS.some((re) => re.test(t)))) return false
+  if (texts.some((t) => EPOCH_REWARD_PATTERNS.some((re) => re.test(t)))) return true
+  return texts.some((t) => LEDGER_REJECTION_PATTERNS.some((re) => re.test(t)))
+}
+
+/** Extract the innermost human-readable detail message from a nested provider or wallet error. */
+export function extractErrorDetail(err: unknown): string {
+  let cur: unknown = err
+  const seen = new Set<unknown>()
+  while (cur instanceof Error && cur.cause !== undefined && !seen.has(cur.cause)) {
+    seen.add(cur)
+    cur = cur.cause
+  }
+  if (cur instanceof Error) return cur.message
+  if (typeof cur === 'string') return cur
+  if (cur && typeof cur === 'object') {
+    const rec = cur as { data?: { message?: unknown }; message?: unknown; info?: unknown }
+    if (typeof rec.data?.message === 'string') return rec.data.message
+    if (typeof rec.message === 'string') return rec.message
+    if (typeof rec.info === 'string') return rec.info
+  }
+  return String(cur)
 }
 
 /** Map stale/broken/unreachable provider errors to plain user messages (never exposing URLs or keys). */

@@ -3,6 +3,7 @@
 import {
   BrowserWallet,
   type BuiltTx as MeshBuiltTx,
+  cst,
   deserializeAddress,
   KoiosProvider,
   minCoin,
@@ -51,9 +52,14 @@ import {
   createBrowserPoolSource,
   createChainProvider,
   EPOCH_REWARD_CHANGED_MESSAGE,
+  extractErrorDetail,
   formatBrowserProviderError,
   isEpochRewardSubmitError,
+  isInputsSpentError,
+  isRecognisedLedgerRejection,
+  isTimeoutError,
   koiosBaseUrl,
+  PROVIDER_TROUBLE_MESSAGE,
   type ProviderConfig,
   providerLabel,
   resolveProvider,
@@ -65,6 +71,7 @@ import {
   type Advice,
   type BuiltTx,
   type BuildTxOptions,
+  createSubmitUncertainError,
   EPOCH_REWARD_CHANGED,
   type Network,
   type PendingTx,
@@ -141,6 +148,7 @@ export interface LiveApiDeps {
   networkInput?: NetworkInput
   confirmIntervalMs?: number
   confirmTimeoutMs?: number
+  submitTimeoutMs?: number
   cacheTtlMs?: number
   loadTimeoutMs?: number
   now?: () => number
@@ -410,6 +418,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
   const now = deps.now ?? Date.now
   const confirmIntervalMs = deps.confirmIntervalMs ?? CONFIRM_INTERVAL_MS
   const confirmTimeoutMs = deps.confirmTimeoutMs ?? CONFIRM_TIMEOUT_MS
+  const submitTimeoutMs = deps.submitTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS
   const cacheTtlMs = deps.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS
   const loadTimeoutMs = deps.loadTimeoutMs ?? DEFAULT_LOAD_TIMEOUT_MS
   const networkId = networkIdFor(deployment.network)
@@ -752,6 +761,25 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     }
   }
 
+  function parseHex64(returned: unknown): string | null {
+    if (typeof returned !== 'string') return null
+    const norm = returned.trim().replace(/^"|"$/g, '').toLowerCase()
+    return /^[0-9a-f]{64}$/.test(norm) ? norm : null
+  }
+
+  async function checkTxSeenOnChain(provider: VigilProvider, txHash: string): Promise<boolean> {
+    try {
+      const utxos = await withDeadline(
+        provider.fetchUTxOs(txHash),
+        Math.min(submitTimeoutMs, 10_000),
+        'Checking transaction',
+      )
+      return utxos.length > 0
+    } catch {
+      return false
+    }
+  }
+
   async function signAndSubmit(kind: TxKind, built: MeshBuiltTx, lovelace?: bigint): Promise<TxResult> {
     try {
       await built.sign()
@@ -764,55 +792,127 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       throw err instanceof Error ? err : new Error(String(err))
     }
 
-    try {
-      await built.submit()
-    } catch (err) {
+    const signedTx = built.signedTx
+    if (!signedTx) {
+      throw new Error('Signed transaction bytes are missing.')
+    }
+    const txHash = cst.Transaction.fromCbor(cst.HexBlob(signedTx)).getId().toLowerCase()
+    const { config, provider } = requireReady()
+    const wallet = activeWallet?.wallet
+
+    const mapSubmitRejection = (err: unknown): Error => {
       if ((kind === 'withdraw' || kind === 'close') && isEpochRewardSubmitError(err)) {
         clearAccountCache()
         const e = new Error(EPOCH_REWARD_CHANGED_MESSAGE, { cause: err })
         e.name = EPOCH_REWARD_CHANGED
-        throw e
+        return e
       }
-      const { config } = requireReady()
       const mapped = formatBrowserProviderError(err, config)
-      if (mapped !== err) throw mapped
-      let cur: unknown = err
-      const seen = new Set<unknown>()
-      while (cur instanceof Error && cur.cause !== undefined && !seen.has(cur.cause)) {
-        seen.add(cur)
-        cur = cur.cause
+      if (mapped.message === PROVIDER_TROUBLE_MESSAGE || mapped.message.startsWith('Could not reach ')) {
+        return mapped
       }
-      const detail =
-        cur instanceof Error
-          ? cur.message
-          : typeof cur === 'string'
-            ? cur
-            : cur && typeof cur === 'object' && typeof (cur as { data?: { message?: unknown } }).data?.message === 'string'
-              ? String((cur as { data: { message: string } }).data.message)
-              : cur && typeof cur === 'object' && typeof (cur as { message?: unknown }).message === 'string'
-                ? String((cur as { message: string }).message)
-                : String(cur)
+      const detail = extractErrorDetail(err)
       const mappedDetail = formatBrowserProviderError(detail, config)
-      if (mappedDetail.message !== detail) throw mappedDetail
-      throw new Error(`Transaction rejected: ${detail}`, { cause: err })
+      if (mappedDetail.message !== detail) return mappedDetail
+      return new Error(`Transaction rejected: ${detail}`, { cause: err })
+    }
+
+    const recordPending = (uncertain: boolean): void => {
+      spentByTx.set(
+        txHash,
+        new Set(built.inputs.map((i) => `${i.txHash}#${i.outputIndex}`)),
+      )
+      if (kind === 'open' || kind === 'close') lastMatched = null
+      const pending: PendingTx = { kind, txHash, lovelace, ...(uncertain ? { uncertain: true } : {}) }
+      storage?.setItem(
+        PENDING_STORAGE_KEY,
+        JSON.stringify({
+          kind: pending.kind,
+          txHash: pending.txHash,
+          lovelace: pending.lovelace !== undefined ? pending.lovelace.toString() : undefined,
+          uncertain: pending.uncertain,
+        }),
+      )
+    }
+
+    const finishUnknown = async (message: string, cause?: unknown): Promise<TxResult> => {
+      if (await checkTxSeenOnChain(provider, txHash)) {
+        recordPending(false)
+        return { txHash }
+      }
+      recordPending(true)
+      throw createSubmitUncertainError(txHash, message, cause)
+    }
+
+    // Once signed, there are strictly three outcomes:
+    // 1. Submitted (a path returned the matching 64-char hex hash of the signed tx).
+    // 2. Rejected by the ledger (a recognisable ledger rejection, never inputs-spent after a failed first path).
+    // 3. Unknown (everything else: network errors, timeouts, 5xx, hash mismatches, non-64-hex returns,
+    //    inputs-spent on the second path). Recorded as pending so the UI checks for it on chain.
+    try {
+      let walletTried = false
+      let walletTimedOut = false
+      let walletErr: unknown = null
+
+      if (wallet && typeof wallet.submitTx === 'function') {
+        walletTried = true
+        let walletReturned: unknown
+        let walletThrew = false
+        try {
+          walletReturned = await withDeadline(wallet.submitTx(signedTx), submitTimeoutMs, 'Wallet submit')
+        } catch (err) {
+          walletThrew = true
+          walletErr = err
+          if (isTimeoutError(err)) walletTimedOut = true
+          if (!walletTimedOut && isRecognisedLedgerRejection(err)) {
+            throw mapSubmitRejection(err)
+          }
+        }
+        if (!walletThrew) {
+          const got = parseHex64(walletReturned)
+          if (got === txHash) {
+            recordPending(false)
+            return { txHash }
+          }
+          const msg =
+            got !== null
+              ? `The wallet returned hash ${got}, which does not match the signed transaction ${txHash}. Checking the network for ${txHash}.`
+              : `The wallet did not return a verifiable transaction hash. Checking the network for ${txHash}.`
+          return await finishUnknown(msg)
+        }
+      }
+
+      let providerReturned: unknown
+      let providerThrew = false
+      let providerErr: unknown = null
+      try {
+        providerReturned = await withDeadline(provider.submitTx(signedTx), submitTimeoutMs, 'Provider submit')
+      } catch (err) {
+        providerThrew = true
+        providerErr = err
+      }
+      if (!providerThrew) {
+        const got = parseHex64(providerReturned)
+        if (got === txHash) {
+          recordPending(false)
+          return { txHash }
+        }
+        const msg =
+          got !== null
+            ? `The provider returned hash ${got}, which does not match the signed transaction ${txHash}. Checking the network for ${txHash}.`
+            : `The provider did not return a verifiable transaction hash. Checking the network for ${txHash}.`
+        return await finishUnknown(msg)
+      }
+      const anyTimedOut = walletTimedOut || isTimeoutError(providerErr)
+      const inputsSpentAfterWallet = walletTried && isInputsSpentError(providerErr)
+      if (!anyTimedOut && !inputsSpentAfterWallet && isRecognisedLedgerRejection(providerErr)) {
+        throw mapSubmitRejection(providerErr)
+      }
+      const msg = `The transaction may have been sent (hash ${txHash}). Checking the network for it before letting you try again.`
+      return await finishUnknown(msg, providerErr ?? walletErr)
     } finally {
       if (preparedTx?.built === built) preparedTx = null
     }
-
-    spentByTx.set(
-      built.txHash,
-      new Set(built.inputs.map((i) => `${i.txHash}#${i.outputIndex}`)),
-    )
-    const pending: PendingTx = { kind, txHash: built.txHash, lovelace }
-    storage?.setItem(
-      PENDING_STORAGE_KEY,
-      JSON.stringify({
-        kind: pending.kind,
-        txHash: pending.txHash,
-        lovelace: pending.lovelace !== undefined ? pending.lovelace.toString() : undefined,
-      }),
-    )
-    return { txHash: built.txHash }
   }
 
   async function safeMetadataEntries(config: ProviderConfig): Promise<RawMetadataEntry[]> {
@@ -885,7 +985,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       const raw = storage?.getItem(PENDING_STORAGE_KEY)
       if (!raw) return null
       try {
-        const parsed = JSON.parse(raw) as { kind: TxKind; txHash: string; lovelace?: string }
+        const parsed = JSON.parse(raw) as { kind: TxKind; txHash: string; lovelace?: string; uncertain?: boolean }
         if (!parsed.kind || !parsed.txHash) return null
         // Once confirmed, never flip a transaction back to pending on a lagging provider read.
         if (confirmedTxs.has(parsed.txHash)) {
@@ -896,6 +996,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
           kind: parsed.kind,
           txHash: parsed.txHash,
           lovelace: parsed.lovelace !== undefined ? BigInt(parsed.lovelace) : undefined,
+          ...(parsed.uncertain ? { uncertain: true } : {}),
         }
       } catch {
         return null
@@ -1211,7 +1312,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
           if (txUtxos.length > 0) {
             if (!walletAddr) {
               markConfirmed(txHash)
-              clearCache()
+              clearAccountCache()
               return
             }
             const addrUtxos = await provider.fetchAddressUTxOs(walletAddr)
@@ -1221,7 +1322,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
               !spent || !addrUtxos.some((u) => spent.has(`${u.input.txHash}#${u.input.outputIndex}`))
             if (hasNewOutput && spentCleared) {
               markConfirmed(txHash)
-              clearCache()
+              clearAccountCache()
               return
             }
           }
@@ -1230,7 +1331,27 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
         }
         await new Promise<void>((r) => setTimeout(r, confirmIntervalMs))
       }
+      const stored = storage?.getItem(PENDING_STORAGE_KEY)
+      if (stored) {
+        try {
+          const parsed = JSON.parse(stored) as { txHash?: string }
+          if (parsed.txHash === txHash) storage?.removeItem(PENDING_STORAGE_KEY)
+        } catch {
+          // ignore malformed storage
+        }
+      }
       throw new Error(`Timed out waiting for transaction ${txHash} to confirm.`)
+    },
+
+    async isTxConfirmed(txHash) {
+      if (confirmedTxs.has(txHash)) return true
+      const { provider } = requireReady()
+      const seen = await checkTxSeenOnChain(provider, txHash)
+      if (seen) {
+        markConfirmed(txHash)
+        clearAccountCache()
+      }
+      return seen
     },
   }
 }

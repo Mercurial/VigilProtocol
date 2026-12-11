@@ -45,6 +45,7 @@ import {
   createChainProvider,
   EPOCH_REWARD_CHANGED_MESSAGE,
   formatBrowserProviderError,
+  isRecognisedLedgerRejection,
   KOIOS_PUBLIC_URLS,
   koiosBaseUrl,
   loadEnvProvider,
@@ -58,8 +59,10 @@ import {
   EPOCH_REWARD_CHANGED,
   isEpochRewardChanged,
   isReviewExpired,
+  isSubmitUncertain,
   isTxRejected,
   REVIEW_EXPIRED,
+  SUBMIT_UNCERTAIN,
   TX_REJECTED,
 } from './types'
 import {
@@ -151,6 +154,10 @@ async function setupFakeChain(options: {
   walletNetworkId?: number
   declineSign?: boolean
   submitError?: Error | (() => Error | null)
+  walletSubmit?: (txHex: string) => Promise<string>
+  providerSubmit?: (txHex: string) => Promise<string>
+  omitWalletSubmit?: boolean
+  submitTimeoutMs?: number
   poolMetrics?: Record<string, PoolMetrics>
   metadataEntries?: Array<{ tx_hash: string; json_metadata: unknown }>
   onAccountGet?: (addr: string) => Promise<void>
@@ -161,6 +168,8 @@ async function setupFakeChain(options: {
 
   const accountInfos = new Map<string, AccountInfo>()
   const submittedTxs: string[] = []
+  const walletSubmitCalls: string[] = []
+  const providerSubmitCalls: string[] = []
   let accountStatusReads = 0
   let signCalls = 0
 
@@ -212,6 +221,8 @@ async function setupFakeChain(options: {
       return info
     },
     submitTx: async (txHex: string): Promise<string> => {
+      providerSubmitCalls.push(txHex)
+      if (options.providerSubmit) return options.providerSubmit(txHex)
       const err = typeof options.submitError === 'function' ? options.submitError() : options.submitError
       if (err) throw err
       submittedTxs.push(txHex)
@@ -244,7 +255,16 @@ async function setupFakeChain(options: {
       if (options.declineSign) throw { code: 2, info: 'User declined to sign' }
       return meshWallet.signTx(tx, partialSign)
     },
-    submitTx: async (tx: string) => provider.submitTx(tx),
+    submitTx: options.omitWalletSubmit
+      ? (undefined as unknown as (tx: string) => Promise<string>)
+      : async (tx: string) => {
+          walletSubmitCalls.push(tx)
+          if (options.walletSubmit) return options.walletSubmit(tx)
+          const err = typeof options.submitError === 'function' ? options.submitError() : options.submitError
+          if (err) throw err
+          submittedTxs.push(tx)
+          return cst.Transaction.fromCbor(cst.HexBlob(tx)).getId()
+        },
   }
 
   const walletBridge: WalletBridge = {
@@ -349,6 +369,7 @@ async function setupFakeChain(options: {
     storage,
     fetch: stubFetch,
     confirmIntervalMs: 1,
+    submitTimeoutMs: options.submitTimeoutMs,
   })
 
   return {
@@ -361,6 +382,8 @@ async function setupFakeChain(options: {
     accountInfos,
     storage,
     submittedTxs,
+    walletSubmitCalls,
+    providerSubmitCalls,
     counts: () => ({ poolFetches, blockFetches, settingsFetches, accountStatusReads, signCalls }),
   }
 }
@@ -959,6 +982,20 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
     await assertReviewExpired(() => env.api.deposit(20_000_000n))
     expect(env.counts().signCalls).toBe(0)
 
+    // Review reclaim amount vs 'all' (both directions) -> ReviewExpired.
+    await env.api.buildTx('reclaim', 5_000_000n)
+    await assertReviewExpired(() => env.api.reclaim('all'))
+    await env.api.buildTx('reclaim', { lovelace: 'all' })
+    await assertReviewExpired(() => env.api.reclaim(5_000_000n))
+    expect(env.counts().signCalls).toBe(0)
+
+    // Review withdraw vs close (both directions) -> ReviewExpired.
+    await env.api.buildTx('withdraw')
+    await assertReviewExpired(() => env.api.close())
+    await env.api.buildTx('close')
+    await assertReviewExpired(() => env.api.withdraw())
+    expect(env.counts().signCalls).toBe(0)
+
     // Review withdraw at 8 ADA -> invalidate cache and bump rewards to 50 ADA -> withdraw throws ReviewExpired.
     await env.api.buildTx('withdraw')
     env.api.invalidateCache?.()
@@ -1092,6 +1129,350 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
       .filter((o) => o.address === raceExpected.baseAddress)
       .reduce((sum, o) => sum + o.value.coins, 0n)
     expect(raceDepAmount).toBe(20_000_000n)
+  })
+
+  it('classifies Conway-era ledger rejections without over-matching transient errors', () => {
+    const rejections: unknown[] = [
+      new Error('ScriptsNotPaidUTxO'),
+      new Error('MaxTxSizeUTxO (17000 > 16384)'),
+      new Error('ExUnitsTooBigUTxO'),
+      new Error('WrongNetwork Mainnet'),
+      new Error('WrongNetworkWithdrawal'),
+      new Error('WrongNetworkInTxBody'),
+      new Error('DeserialiseFailure 0 "expected list"'),
+      new Error('FeeTooSmallUTxO (Coin 180000) (Coin 160000)'),
+      new Error('OutsideValidityIntervalUTxO'),
+      new Error('ValueNotConservedUTxO'),
+      new Error('ScriptWitnessNotValidatingUTXOW'),
+      new Error('MissingVKeyWitnessesUTXOW'),
+      new Error('StakeKeyNotRegisteredDELEG'),
+      new Error('StakePoolCostTooLowPOOL'),
+      new Error('WithdrawalsNotInRewardsCERTS'),
+      new Error('ConwayDRepNotRegistered'),
+      new Error('ConwayCommitteeIsUnknown'),
+      new Error('GovActionsDoNotExist'),
+      new Error('VotingOnExpiredGovAction'),
+      new Error('ConwayUtxowFailure (InvalidWitnessesUTXOW [])'),
+      new Error('ApplyTxError [ConwayUtxoFailure ...]'),
+      { code: 1, info: 'ScriptsNotPaidUTxO' },
+    ]
+    for (const r of rejections) {
+      expect(isRecognisedLedgerRejection(r), String(r)).toBe(true)
+    }
+
+    const transient: unknown[] = [
+      new Error('504 Gateway Time-out'),
+      new Error('<html><head><title>504 Gateway Time-out</title></head></html>'),
+      new Error('HTTP 503 Service Unavailable'),
+      new Error('502 Bad Gateway'),
+      new Error('429 Too Many Requests'),
+      new Error('Mempool is full'),
+      new Error('ConwayMempoolFailure "Mempool is full"'),
+      new Error('ERR_NETWORK'),
+      new TypeError('Failed to fetch'),
+      new Error('Network.Socket.connect: <socket: 11>: does not exist'),
+      new Error('Provider submit timed out after 15000ms'),
+      new Error('Transaction failed'),
+      new Error('Unknown error'),
+      { code: 1, info: 'Refused' },
+      { code: 2, info: 'Failure' },
+      { code: 2, info: 'Failed to fetch' },
+      {},
+    ]
+    for (const t of transient) {
+      expect(isRecognisedLedgerRejection(t), JSON.stringify(t)).toBe(false)
+    }
+  })
+
+  it('submits through the wallet first and enforces the three-outcome rule after signing', async () => {
+    const expectUnknown = async (fn: () => Promise<unknown>) => {
+      let caught: unknown
+      try {
+        await fn()
+      } catch (e) {
+        caught = e
+      }
+      expect(isSubmitUncertain(caught)).toBe(true)
+      const err = caught as Error & { txHash: string }
+      expect(err.name).toBe(SUBMIT_UNCERTAIN)
+      expect(err.txHash).toMatch(/^[0-9a-f]{64}$/)
+      expect(err.message).not.toMatch(/nothing was sent/i)
+      expect(err.message).not.toMatch(/not affected/i)
+      return err
+    }
+
+    // 1. Wallet submit succeeds -> provider.submitTx never called, single signature, pending record stored.
+    const walletOk = await setupFakeChain({})
+    await walletOk.api.connect('lace')
+    await walletOk.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
+    const res1 = await walletOk.api.open('core', POOL_A)
+    expect(res1.txHash).toHaveLength(64)
+    expect(walletOk.counts().signCalls).toBe(1)
+    expect(walletOk.walletSubmitCalls).toHaveLength(1)
+    expect(walletOk.providerSubmitCalls).toHaveLength(0)
+    expect(await walletOk.api.getPendingTx()).toMatchObject({ kind: 'open', txHash: res1.txHash })
+
+    // 2. Wallet submit fails with network error -> provider gets byte-identical CBOR with 1 total signature.
+    const fallbackEnv = await setupFakeChain({
+      walletSubmit: async () => {
+        throw new TypeError('Failed to fetch')
+      },
+    })
+    await fallbackEnv.api.connect('lace')
+    await fallbackEnv.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
+    const res2 = await fallbackEnv.api.open('core', POOL_A)
+    expect(res2.txHash).toHaveLength(64)
+    expect(fallbackEnv.counts().signCalls).toBe(1)
+    expect(fallbackEnv.walletSubmitCalls).toHaveLength(1)
+    expect(fallbackEnv.providerSubmitCalls).toHaveLength(1)
+    expect(fallbackEnv.providerSubmitCalls[0]).toBe(fallbackEnv.walletSubmitCalls[0])
+    expect(await fallbackEnv.api.getPendingTx()).toMatchObject({ kind: 'open', txHash: res2.txHash })
+
+    // 2b. Wallet without submitTx -> provider succeeds (Submitted); provider 503 -> Unknown + pending stored;
+    //     provider ledger rejection -> Rejected + no pending stored.
+    const noSubmitEnv = await setupFakeChain({ omitWalletSubmit: true })
+    await noSubmitEnv.api.connect('lace')
+    await noSubmitEnv.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
+    const res2b = await noSubmitEnv.api.open('core', POOL_A)
+    expect(res2b.txHash).toHaveLength(64)
+    expect(noSubmitEnv.counts().signCalls).toBe(1)
+    expect(noSubmitEnv.providerSubmitCalls).toHaveLength(1)
+
+    const noSubmit503 = await setupFakeChain({
+      omitWalletSubmit: true,
+      providerSubmit: async () => {
+        throw new Error('HTTP 503 Service Unavailable')
+      },
+    })
+    await noSubmit503.api.connect('lace')
+    await noSubmit503.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
+    const errNoSubmit503 = await expectUnknown(() => noSubmit503.api.open('core', POOL_A))
+    expect(await noSubmit503.api.getPendingTx()).toMatchObject({
+      kind: 'open',
+      txHash: errNoSubmit503.txHash,
+      uncertain: true,
+    })
+
+    const noSubmitRej = await setupFakeChain({
+      omitWalletSubmit: true,
+      providerSubmit: async () => {
+        throw new Error('ScriptsNotPaidUTxO')
+      },
+    })
+    await noSubmitRej.api.connect('lace')
+    await noSubmitRej.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
+    await expect(noSubmitRej.api.open('core', POOL_A)).rejects.toThrow('Transaction rejected: ScriptsNotPaidUTxO')
+    expect(await noSubmitRej.api.getPendingTx()).toBeNull()
+
+    // 3. Recognised ledger rejection from wallet is NOT retried through provider and stores no pending record.
+    for (const rejection of [
+      new Error('OutsideValidityIntervalUTxO (slot expired)'),
+      { code: 1, info: 'OutsideValidityIntervalUTxO (slot expired)' },
+      { code: 1, info: 'WrongNetwork' },
+    ]) {
+      const ledgerRejEnv = await setupFakeChain({
+        walletSubmit: async () => {
+          throw rejection
+        },
+      })
+      await ledgerRejEnv.api.connect('lace')
+      await ledgerRejEnv.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
+      let rejErr: unknown
+      try {
+        await ledgerRejEnv.api.open('core', POOL_A)
+      } catch (e) {
+        rejErr = e
+      }
+      expect((rejErr as Error).message).toMatch(/^Transaction rejected: /)
+      expect((rejErr as Error).message).not.toContain('{')
+      expect(ledgerRejEnv.counts().signCalls).toBe(1)
+      expect(ledgerRejEnv.walletSubmitCalls).toHaveLength(1)
+      expect(ledgerRejEnv.providerSubmitCalls).toHaveLength(0)
+      expect(await ledgerRejEnv.api.getPendingTx()).toBeNull()
+    }
+
+    // 4. Both wallet and provider fail (non-ledger) -> Unknown (never "Nothing was sent"), pending stored, 1 signature.
+    const bothFailEnv = await setupFakeChain({
+      walletSubmit: async () => {
+        throw new Error('Network.Socket.connect: <socket: 11>: does not exist')
+      },
+      providerSubmit: async () => {
+        throw new Error('HTTP 503 Service Unavailable')
+      },
+    })
+    await bothFailEnv.api.connect('lace')
+    await bothFailEnv.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
+    const errBoth = await expectUnknown(() => bothFailEnv.api.open('core', POOL_A))
+    expect(bothFailEnv.counts().signCalls).toBe(1)
+    expect(bothFailEnv.walletSubmitCalls).toHaveLength(1)
+    expect(bothFailEnv.providerSubmitCalls).toHaveLength(1)
+    expect(bothFailEnv.providerSubmitCalls[0]).toBe(bothFailEnv.walletSubmitCalls[0])
+    expect(await bothFailEnv.api.getPendingTx()).toMatchObject({
+      kind: 'open',
+      txHash: errBoth.txHash,
+      uncertain: true,
+    })
+
+    // 4a. Reviewer Case A: wallet throws { code: 2, info: 'Failed to fetch' } after possibly sending;
+    //     provider answers inputs-spent / already-included -> Unknown (never "Nothing was sent"), pending stored.
+    const caseA = await setupFakeChain({
+      walletSubmit: async () => {
+        throw { code: 2, info: 'Failed to fetch' }
+      },
+      providerSubmit: async () => {
+        throw new Error('All inputs are spent. Transaction has probably already been included in the ledger.')
+      },
+    })
+    await caseA.api.connect('lace')
+    await caseA.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
+    const errA = await expectUnknown(() => caseA.api.open('core', POOL_A))
+    expect(caseA.counts().signCalls).toBe(1)
+    expect(await caseA.api.getPendingTx()).toMatchObject({ kind: 'open', txHash: errA.txHash, uncertain: true })
+
+    // 4b. Reviewer Case B (wallet Failed to fetch + provider 504 Gateway Time-out) & Case B2 (wallet 504 + provider BadInputsUTxO).
+    for (const [wErr, pErr] of [
+      [new TypeError('Failed to fetch'), new Error('504 Gateway Time-out')],
+      [new Error('504 Gateway Time-out'), new Error('BadInputsUTxO')],
+    ] as const) {
+      const caseB = await setupFakeChain({
+        walletSubmit: async () => {
+          throw wErr
+        },
+        providerSubmit: async () => {
+          throw pErr
+        },
+      })
+      await caseB.api.connect('lace')
+      await caseB.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
+      const errB = await expectUnknown(() => caseB.api.open('core', POOL_A))
+      expect(caseB.counts().signCalls).toBe(1)
+      expect(await caseB.api.getPendingTx()).toMatchObject({ kind: 'open', txHash: errB.txHash, uncertain: true })
+    }
+
+    // 4c. Wallet non-timeout error followed by provider timeout -> Unknown, pending stored (kills S11).
+    const provTimeout = await setupFakeChain({
+      submitTimeoutMs: 40,
+      walletSubmit: async () => {
+        throw new Error('socket closed')
+      },
+      providerSubmit: () => new Promise<string>(() => {}),
+    })
+    await provTimeout.api.connect('lace')
+    await provTimeout.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
+    const errProvTimeout = await expectUnknown(() => provTimeout.api.open('core', POOL_A))
+    expect(provTimeout.counts().signCalls).toBe(1)
+    expect(await provTimeout.api.getPendingTx()).toMatchObject({
+      kind: 'open',
+      txHash: errProvTimeout.txHash,
+      uncertain: true,
+    })
+
+    // 4d. Wallet non-timeout error followed by a clear non-inputs-spent ledger rejection on provider -> Rejected.
+    const provRej = await setupFakeChain({
+      walletSubmit: async () => {
+        throw new TypeError('Failed to fetch')
+      },
+      providerSubmit: async () => {
+        throw new Error('FeeTooSmallUTxO (Coin 190000) (Coin 170000)')
+      },
+    })
+    await provRej.api.connect('lace')
+    await provRej.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
+    await expect(provRej.api.open('core', POOL_A)).rejects.toThrow(/Transaction rejected: FeeTooSmallUTxO/)
+    expect(await provRej.api.getPendingTx()).toBeNull()
+
+    // 5. Hash mismatch and non-64-hex returns -> Unknown waiting on the signed tx's hash (not trusted, not rejected as "nothing sent").
+    const mismatchWallet = await setupFakeChain({
+      walletSubmit: async () => '00'.repeat(32),
+    })
+    await mismatchWallet.api.connect('lace')
+    await mismatchWallet.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
+    const errMismatchW = await expectUnknown(() => mismatchWallet.api.open('core', POOL_A))
+    expect(errMismatchW.message).toMatch(/does not match the signed transaction/)
+    expect(errMismatchW.txHash).not.toBe('00'.repeat(32))
+    expect(mismatchWallet.providerSubmitCalls).toHaveLength(0)
+    expect(await mismatchWallet.api.getPendingTx()).toMatchObject({
+      kind: 'open',
+      txHash: errMismatchW.txHash,
+      uncertain: true,
+    })
+
+    const mismatchProvider = await setupFakeChain({
+      walletSubmit: async () => {
+        throw new TypeError('Failed to fetch')
+      },
+      providerSubmit: async () => 'ff'.repeat(32),
+    })
+    await mismatchProvider.api.connect('lace')
+    await mismatchProvider.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
+    const errMismatchP = await expectUnknown(() => mismatchProvider.api.open('core', POOL_A))
+    expect(errMismatchP.message).toMatch(/does not match the signed transaction/)
+    expect(errMismatchP.txHash).not.toBe('ff'.repeat(32))
+
+    // Non-64-hex wallet return (undefined, '', 'ok') -> do not trust or compare; wait on signed txHash as Unknown.
+    for (const weirdReturn of [undefined, '', 'ok', 123] as unknown[]) {
+      const weirdEnv = await setupFakeChain({
+        walletSubmit: async () => weirdReturn as string,
+      })
+      await weirdEnv.api.connect('lace')
+      await weirdEnv.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
+      const errWeird = await expectUnknown(() => weirdEnv.api.open('core', POOL_A))
+      expect(errWeird.message).not.toMatch(/does not match/)
+      expect(weirdEnv.providerSubmitCalls).toHaveLength(0)
+      expect(await weirdEnv.api.getPendingTx()).toMatchObject({
+        kind: 'open',
+        txHash: errWeird.txHash,
+        uncertain: true,
+      })
+    }
+
+    // 6. Timed-out-but-landed: wallet times out, provider fails, hash lookup finds tx on chain -> succeeds with txHash.
+    const landedEnv = await setupFakeChain({
+      submitTimeoutMs: 40,
+      walletSubmit: async (txHex) => {
+        const landedHash = cst.Transaction.fromCbor(cst.HexBlob(txHex)).getId()
+        landedEnv.fetcher.addUTxOs([
+          {
+            input: { txHash: landedHash, outputIndex: 0 },
+            output: { address: landedEnv.walletAddress, amount: [{ unit: 'lovelace', quantity: '35000000' }] },
+          },
+        ])
+        return new Promise<string>(() => {})
+      },
+      providerSubmit: async () => {
+        throw new Error('BadInputsUTxO (already spent)')
+      },
+    })
+    await landedEnv.api.connect('lace')
+    await landedEnv.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
+    const landedRes = await landedEnv.api.open('core', POOL_A)
+    expect(landedRes.txHash).toHaveLength(64)
+    expect(landedEnv.counts().signCalls).toBe(1)
+
+    // 7. Timed-out-and-not-seen: stores pending, isTxConfirmed returns false until landed, awaitConfirmation clears pending on timeout.
+    const uncertainEnv = await setupFakeChain({
+      submitTimeoutMs: 40,
+      walletSubmit: () => new Promise<string>(() => {}),
+      providerSubmit: () => new Promise<string>(() => {}),
+    })
+    await uncertainEnv.api.connect('lace')
+    await uncertainEnv.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
+    const errUncertain = await expectUnknown(() => uncertainEnv.api.open('core', POOL_A))
+    expect(await uncertainEnv.api.getPendingTx()).toMatchObject({
+      kind: 'open',
+      txHash: errUncertain.txHash,
+      uncertain: true,
+    })
+    expect(await uncertainEnv.api.isTxConfirmed?.(errUncertain.txHash)).toBe(false)
+    // Add the UTxO later -> isTxConfirmed finds it and marks it confirmed.
+    uncertainEnv.fetcher.addUTxOs([
+      {
+        input: { txHash: errUncertain.txHash, outputIndex: 0 },
+        output: { address: uncertainEnv.walletAddress, amount: [{ unit: 'lovelace', quantity: '35000000' }] },
+      },
+    ])
+    expect(await uncertainEnv.api.isTxConfirmed?.(errUncertain.txHash)).toBe(true)
+    expect(await uncertainEnv.api.getPendingTx()).toBeNull()
   })
 
   it('prevents an in-flight read from writing stale data into the cache after invalidation', async () => {
@@ -1242,7 +1623,8 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
         expect((caught as Error).name).toBe(EPOCH_REWARD_CHANGED)
         expect((caught as Error).message).toBe(EPOCH_REWARD_CHANGED_MESSAGE)
 
-        // Rewards updated; fresh buildTx picks up the new amount and succeeds.
+        // Rewards updated; EPOCH_REWARD_CHANGED must have cleared the account cache so getAccount sees the new balance (kills S16).
+        const readsAfterRejection = env.counts().accountStatusReads
         env.accountInfos.set(derived.rewardAddress, {
           active: true,
           poolId: POOL_A,
@@ -1250,6 +1632,10 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
           rewards: '25000000',
           withdrawals: '0',
         })
+        const refreshed = await env.api.getAccount(session)
+        expect(env.counts().accountStatusReads).toBeGreaterThan(readsAfterRejection)
+        expect(refreshed?.rewardsLovelace).toBe(25_000_000n)
+
         const rebuilt = await env.api.buildTx(action)
         expect(rebuilt.withdrawnLovelace).toBe(25_000_000n)
         expect(rebuilt.vigilFeeLovelace).toBe(calculateFee(25_000_000n, DEPLOYMENT.feeBps))
@@ -1430,12 +1816,14 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
     await staleSubmit.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
     await expect(staleSubmit.api.open('core', POOL_A)).rejects.toThrow(PROVIDER_TROUBLE_MESSAGE)
 
-    // After confirmation, cache is cleared so fresh state is fetched, and a stale storage read never flips back to pending.
+    // After confirmation, account cache is cleared so fresh account state is fetched without re-fetching all pool metrics,
+    // and a stale storage read never flips a confirmed tx back to pending.
     const env = await setupFakeChain({})
     const session = await env.api.connect('lace')
     await env.api.getGroups()
     await env.api.getAccount(session)
     expect(env.counts()).toMatchObject({ poolFetches: 1, blockFetches: 1, settingsFetches: 1 })
+    const readsAfterInitial = env.counts().accountStatusReads
 
     const txHash = 'fe'.repeat(32)
     env.fetcher.addUTxOs([
@@ -1446,14 +1834,17 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
     ])
     env.storage.setItem('vigil.pending.v1', JSON.stringify({ kind: 'deposit', txHash }))
     await env.api.awaitConfirmation(txHash)
-    // Cache must have been cleared on confirmation (connected-wallet branch).
+    // Account cache must have been cleared on confirmation (connected-wallet branch), while pool metrics stay cached.
     await env.api.getGroups()
-    expect(env.counts()).toMatchObject({ poolFetches: 2, blockFetches: 2, settingsFetches: 2 })
+    await env.api.getAccount(session)
+    expect(env.counts().accountStatusReads).toBeGreaterThan(readsAfterInitial)
+    expect(env.counts()).toMatchObject({ poolFetches: 1, blockFetches: 1, settingsFetches: 1 })
 
-    // Also verify cache is cleared on confirmation when no wallet is active (disconnected branch).
+    // Also verify account cache is cleared on confirmation when no wallet is active (disconnected branch).
+    const readsBeforeDisc = env.counts().accountStatusReads
+    await env.api.getAccount(session)
+    expect(env.counts().accountStatusReads).toBe(readsBeforeDisc) // cached before confirmation
     await env.api.disconnect()
-    await env.api.getGroups()
-    expect(env.counts()).toMatchObject({ poolFetches: 2, blockFetches: 2, settingsFetches: 2 })
     const txHash2 = 'fd'.repeat(32)
     env.fetcher.addUTxOs([
       {
@@ -1461,9 +1852,13 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
         output: { address: env.walletAddress, amount: [{ unit: 'lovelace', quantity: '5000000' }] },
       },
     ])
+    // Seed an acct:* read while disconnected (getDelegation) so we verify the disconnected branch clears acct:* cache.
+    await env.api.getAccount(session)
+    const readsBeforeConfirm2 = env.counts().accountStatusReads
     await env.api.awaitConfirmation(txHash2)
-    await env.api.getGroups()
-    expect(env.counts()).toMatchObject({ poolFetches: 3, blockFetches: 3, settingsFetches: 3 })
+    await env.api.getAccount(session)
+    expect(env.counts().accountStatusReads).toBeGreaterThan(readsBeforeConfirm2)
+    expect(env.counts()).toMatchObject({ poolFetches: 1, blockFetches: 1, settingsFetches: 1 })
 
     // Simulate a stale storage/re-read containing the already-confirmed tx hash.
     env.storage.setItem('vigil.pending.v1', JSON.stringify({ kind: 'deposit', txHash }))

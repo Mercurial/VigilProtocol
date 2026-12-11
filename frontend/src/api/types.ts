@@ -130,11 +130,13 @@ export interface SetupStatus {
   providerLabel: string | null
 }
 
-/** A submitted, unconfirmed transaction. lovelace is the amount the user sees for it. */
+/** A submitted (or possibly submitted), unconfirmed transaction. lovelace is the amount the user sees for it. */
 export interface PendingTx {
   kind: TxKind
   txHash: string
   lovelace?: bigint
+  /** True when submission did not cleanly confirm acceptance after signing; the app is checking for it on chain. */
+  uncertain?: boolean
 }
 
 export const TX_REJECTED = 'TxRejected'
@@ -156,6 +158,28 @@ export const REVIEW_EXPIRED = 'ReviewExpired'
 /** True when an action was called without a matching, up-to-date prepared transaction. */
 export function isReviewExpired(e: unknown): boolean {
   return e instanceof Error && e.name === REVIEW_EXPIRED
+}
+
+export const SUBMIT_UNCERTAIN = 'SubmitUncertain'
+
+export interface SubmitUncertainError extends Error {
+  txHash: string
+}
+
+export function createSubmitUncertainError(
+  txHash: string,
+  message: string,
+  cause?: unknown,
+): SubmitUncertainError {
+  const err = (cause !== undefined ? new Error(message, { cause }) : new Error(message)) as SubmitUncertainError
+  err.name = SUBMIT_UNCERTAIN
+  err.txHash = txHash
+  return err
+}
+
+/** True when the transaction was signed and may have reached the network, so its status is unknown. */
+export function isSubmitUncertain(e: unknown): e is SubmitUncertainError {
+  return e instanceof Error && e.name === SUBMIT_UNCERTAIN
 }
 
 export interface VigilApi {
@@ -181,6 +205,8 @@ export interface VigilApi {
   reclaim(lovelace: bigint | 'all'): Promise<TxResult>
   close(): Promise<TxResult>
   awaitConfirmation(txHash: string): Promise<void>
+  /** Single non-polling lookup for whether a transaction hash is already visible on chain. */
+  isTxConfirmed?(txHash: string): Promise<boolean>
   /** Drop cached reads so the next call fetches fresh chain state (e.g. on Retry or provider change). */
   invalidateCache?(): void
 }

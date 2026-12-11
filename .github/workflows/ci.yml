@@ -12,7 +12,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -37,4 +37,4 @@ jobs:
       - run: just test-frontend-e2e
       - name: Devnet log
         if: failure()
-        run: tail -n 200 devnet/.yaci-devnet.log frontend/.yaci-devnet.log 2>/dev/null || true
+        run: tail -n 200 devnet/.yaci-devnet.log 2>/dev/null || true
