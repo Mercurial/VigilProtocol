@@ -17,8 +17,9 @@ revisit, and it may be in no Vigil group at all.
 ## Decision
 
 New accounts opened in the web app are Automatic by default. Automatic means
-Vigil's default group, `core` (or the only group, if Settings has only one). The
-app gives no preference to the wallet's current pool and has no manual pool
+Vigil's default group, `core`. If Settings has no `core`, the app uses the only
+group, shown by its name rather than as Automatic, or, with several groups,
+requires the holder to choose one. The app gives no preference to the wallet's current pool and has no manual pool
 picker. The account starts on the eligible pool with the best estimated return
 in that group, using the operator's eligibility checks and ranking pools by
 estimated return. It does not draw on the union of all groups or on every

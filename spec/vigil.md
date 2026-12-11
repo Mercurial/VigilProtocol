@@ -131,9 +131,11 @@ delegates it to the starting pool, sets its vote delegation to always-abstain
 and attaches the `open` announcement. It takes the owner path, so the validator
 does not check the starting pool against the group.
 
-The web app opens new accounts automatically: group `core` (or the only group,
-if Settings has one), starting on the pool with the best estimated return among
-those that pass the operator's eligibility checks below. It gives no preference
+The web app opens new accounts automatically in group `core`. Without `core`,
+it uses the only group, shown by its name rather than as Automatic, or, with
+several groups, requires the owner to choose one. The account starts on the
+pool with the best estimated return among those that pass the operator's
+eligibility checks below. It gives no preference
 to the wallet's current pool. When Settings has more than one group, the owner
 may choose another named group before signing; it need not be a subset of
 `core`. If no pool in the group is eligible, the app does not open the account.

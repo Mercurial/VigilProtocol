@@ -13,12 +13,14 @@ Vigil is unaudited and runs on the Cardano preprod testnet.
 
 ![The Vigil web app on a local devnet in epoch 15: 5,000 test ADA staked with TIDE, 64.011280 ADA of rewards available (60.810716 ADA after the 5% Vigil fee), and the operator's move from NORTH to TIDE in epoch 11 under Recent activity](docs/img/overview.png)
 
-*A browser test run at commit `c3dddc5`. Automatic opened the account on NORTH
-with 5,000 test ADA. After a simulated no-block signal on NORTH, the operator
+*A local browser run. Automatic opened the account on NORTH with 5,000 test
+ADA. After a simulated no-block signal on NORTH, the operator
 moved it to TIDE on chain in epoch 11 (`68f6…d1f6`). By epoch 15, 64.011280 ADA
 of rewards are available; withdrawing them would cost a 3.200564 ADA Vigil fee
 and leave 60.810716 ADA before network fees. They were not withdrawn in this
 run.*
+
+For a short overview, see the [pitch deck](docs/pitch/vigil-pitch.pdf).
 
 ## Try it
 
@@ -106,9 +108,10 @@ Preprod Settings has only `core` (checked 11 December 2026), so the app there
 shows no picker; the local devnet has three groups. When Settings has more than
 one group, you can open **Choose a pool group** before signing and pick another
 named group, which need not be a subset of the default one; **Back to
-Automatic** returns to the default. If there are several
-groups and none is the default `core`, you must pick one. If no pool in the
-chosen group is eligible, the app won't open the account.
+Automatic** returns to the default. Without a `core` group there is no
+Automatic option: a single group is shown by its name, and with several you
+must choose one. If no pool in the chosen group is eligible, the app won't open
+the account.
 
 Changing group later means closing the account, withdrawing the ADA left at its
 address, then opening and funding a new one, each a transaction you review; the
