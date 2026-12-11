@@ -244,6 +244,103 @@ describe.runIf(hasBundledBlueprint())("discoverAccounts (offline)", () => {
     expect(lastMoves.get(derived1.scriptHash)).toBe(329);
     expect(lastMoves.has(derived2.scriptHash)).toBe(false);
   });
+
+  it("reports failed account status reads via onStatusError without skipping healthy accounts or closed ones", async () => {
+    const derived1 = deriveAccount(params1, 0);
+    const derived2 = deriveAccount(params2, 0);
+    const closedParams = { ...params1, ownerKeyHash: OWNER_UNREG };
+    const derivedClosed = deriveAccount(closedParams, 0);
+    const notFoundParams = { ...params1, ownerKeyHash: "55".repeat(28) };
+    const derivedNotFound = deriveAccount(notFoundParams, 0);
+
+    const statusErr = new Error("timeout of 15000ms exceeded");
+    const provider = {
+      get: async (path: string) => {
+        if (path === `accounts/${derived1.rewardAddress}`) throw statusErr;
+        if (path === `accounts/${derived2.rewardAddress}`) {
+          return {
+            active: true,
+            pool_id: null,
+            controlled_amount: "5000000000",
+            withdrawable_amount: "0",
+          };
+        }
+        if (path === `accounts/${derivedClosed.rewardAddress}`) {
+          return {
+            active: false,
+            active_epoch: 250,
+            pool_id: null,
+            controlled_amount: "0",
+            withdrawable_amount: "0",
+          };
+        }
+        if (path === `accounts/${derivedNotFound.rewardAddress}`) {
+          throw JSON.stringify({ status: 404, data: { message: "Not Found" } });
+        }
+        throw new Error(`unexpected path: ${path}`);
+      },
+    } as unknown as IFetcher;
+
+    const entries = [
+      {
+        txHash: "tx1",
+        metadata: toJson(
+          encodeOpenMetadata({
+            owner: { kind: "key", hash: OWNER_1 },
+            group: "core",
+            treasury: TREASURY,
+            feeBps: 500,
+          }),
+        ),
+      },
+      {
+        txHash: "tx2",
+        metadata: toJson(
+          encodeOpenMetadata({
+            owner: { kind: "script", hash: OWNER_2 },
+            group: "eco",
+            treasury: TREASURY,
+            feeBps: 250,
+          }),
+        ),
+      },
+      {
+        txHash: "tx3",
+        metadata: toJson(
+          encodeOpenMetadata({
+            owner: { kind: "key", hash: OWNER_UNREG },
+            group: "core",
+            treasury: TREASURY,
+            feeBps: 500,
+          }),
+        ),
+      },
+      {
+        txHash: "tx4",
+        metadata: toJson(
+          encodeOpenMetadata({
+            owner: { kind: "key", hash: "55".repeat(28) },
+            group: "core",
+            treasury: TREASURY,
+            feeBps: 500,
+          }),
+        ),
+      },
+    ];
+
+    const errors: Array<{ rewardAddress: string; err: unknown }> = [];
+    const accounts = await discoverAccounts({
+      provider,
+      source: { kind: "yaci", url: "http://localhost:8080/api/v1" },
+      settingsRef: SETTINGS_REF,
+      networkId: 0,
+      entries,
+      onStatusError: (rewardAddress, err) => errors.push({ rewardAddress, err }),
+    });
+
+    expect(accounts).toEqual([params2]);
+    expect(errors).toEqual([{ rewardAddress: derived1.rewardAddress, err: statusErr }]);
+  });
 });
 
 describe("fetchVigilMetadataEntries read limit", () => {

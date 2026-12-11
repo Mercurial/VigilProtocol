@@ -913,6 +913,10 @@ async function runOperator(args: string[], signal?: AbortSignal): Promise<void> 
                 settingsRef,
                 networkId: env.networkId,
                 entries,
+                onStatusError: (rewardAddress, err) => {
+                  const msg = formatProviderError(err, env.provider).message;
+                  console.error(`[operator] could not read ${rewardAddress.slice(0, 18)}…: ${msg}`);
+                },
               });
         const lastMoveEpochs = extractLastMoveEpochs(entries, latestBlock.epoch);
 

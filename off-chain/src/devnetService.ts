@@ -329,6 +329,10 @@ export async function startDevnetService(options: DevnetServiceOptions): Promise
         settingsRef,
         networkId: 0,
         entries,
+        onStatusError: (rewardAddress, err) => {
+          const msg = formatProviderError(err, options.env.provider).message;
+          console.warn(`[operator] could not read ${rewardAddress.slice(0, 18)}…: ${msg}`);
+        },
       });
       if (accounts.length === 0) return;
 
@@ -525,7 +529,7 @@ export async function startDevnetService(options: DevnetServiceOptions): Promise
               });
               if (topupRes.ok) return { ok: true };
               const text = await topupRes.text().catch(() => "");
-              // Retry once on a transient 5xx before any transaction was accepted.
+              // Retry once on a 5xx; if the faucet already sent the first top-up, a second test-ADA top-up is harmless.
               if (topupRes.status >= 500 && attempt === 0 && !stopped) {
                 await new Promise((r) => setTimeout(r, TOPUP_RETRY_DELAY_MS));
                 continue;
