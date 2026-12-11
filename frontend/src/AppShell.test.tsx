@@ -5,7 +5,7 @@ import type { Account, Pool, PoolGroup, SetupStatus, WalletSession } from './api
 import { AppScreen } from './AppShell'
 import { How } from './how'
 import { Landing } from './landing'
-import { AccountPage, ActivityPage, MissingProvider, NotDeployed, OverviewPage, PoolsPage, PoolsTable, type Actions } from './screens'
+import { AccountPage, ActivityPage, MissingProvider, NotDeployed, OverviewPage, PoolsPage, PoolsTable, startPool, type Actions } from './screens'
 import {
   canOpenTxDialog,
   dialogReqKey,
@@ -416,5 +416,95 @@ describe('UI screens and guards', () => {
     expect(devnetPools).toContain('Devnet: pool numbers are simulated')
     expect(devnetPools).toContain('Pays rewards on this devnet')
     expect(devnetPools).toContain('Simulate')
+  })
+
+  it('picks the best eligible pool in startPool and hides devnet incident controls for non-producing pools', () => {
+    const nonProducingKelp: Pool = {
+      id: 'pool1kelp00000000000000000000000000000000000000000000000',
+      ticker: 'KELP',
+      name: 'Kelp Staking',
+      health: 'ineligible',
+      ineligibleReason: '2 of last 2 epochs without blocks',
+      producing: false,
+      saturation: 0,
+      margin: 0.02,
+      fixedCost: 170_000_000n,
+      pledge: 100_000_000_000n,
+      annualisedReturn: Number.NaN,
+      history: [
+        { epoch: 8, blocks: 0, activeStake: 0n, returnRate: 0 },
+        { epoch: 9, blocks: 0, activeStake: 0n, returnRate: 0 },
+      ],
+    }
+    const north: Pool = {
+      ...POOL_GRADA,
+      id: 'pool1north0000000000000000000000000000000000000000000000',
+      ticker: 'NORTH',
+      name: 'North Star Pool',
+      producing: true,
+      simState: 'healthy',
+      annualisedReturn: 0.0342,
+    }
+    const tide: Pool = {
+      ...POOL_GRADA,
+      id: 'pool1tide00000000000000000000000000000000000000000000000',
+      ticker: 'TIDE',
+      name: 'Tide Pool',
+      producing: true,
+      simState: 'healthy',
+      annualisedReturn: 0.033,
+    }
+    const reef: Pool = {
+      ...POOL_GRADA,
+      id: 'pool1reef00000000000000000000000000000000000000000000000',
+      ticker: 'REEF',
+      name: 'Reef Pool',
+      producing: true,
+      simState: 'healthy',
+      annualisedReturn: 0.0315,
+    }
+
+    // Even when KELP appears first and pools are unsorted, startPool chooses NORTH (core/solo) and REEF (green).
+    const coreGroup: PoolGroup = { ...GROUP, id: 'core', pools: [nonProducingKelp, tide, north] }
+    const greenGroup: PoolGroup = { ...GROUP, id: 'green', name: 'Green', pools: [nonProducingKelp, reef] }
+    expect(startPool(coreGroup, null).ticker).toBe('NORTH')
+    expect(startPool(coreGroup, nonProducingKelp).ticker).toBe('NORTH')
+    expect(startPool(coreGroup, tide).ticker).toBe('TIDE')
+    expect(startPool(greenGroup, null).ticker).toBe('REEF')
+
+    // PoolsTable offers incident controls only for producing pools and renders a dash (not 0.00%) for KELP.
+    const tableHtml = renderToStaticMarkup(
+      <PoolsTable pools={[north, nonProducingKelp]} currentId={north.id} isDevnet onSetPoolState={() => {}} />,
+    )
+    expect(tableHtml).toContain('Simulate state for NORTH')
+    expect(tableHtml).not.toContain('Simulate state for KELP')
+    expect(tableHtml).toContain('2 of last 2 epochs without blocks')
+    expect(tableHtml).toContain('<span>—</span>')
+    expect(tableHtml).not.toContain('0.00%')
+
+    // OverviewPage hides the incident card when an account sits on a non-producing pool.
+    const kelpAcc = makeAccount({ group: coreGroup, pool: nonProducingKelp })
+    const kelpOverview = renderToStaticMarkup(
+      <OverviewPage
+        session={SESSION_PREPROD}
+        account={kelpAcc}
+        activity={[]}
+        actions={NOOP_ACTIONS}
+        isDevnet
+        onSetPoolState={() => {}}
+      />,
+    )
+    expect(kelpOverview).not.toContain('Make something happen to your pool')
+    expect(kelpOverview).not.toContain('Stop producing blocks')
+
+    // "Next in line" on Overview and PoolsTable never picks a non-producing (ineligible) pool.
+    const onlyNorthHealthyGroup: PoolGroup = { ...GROUP, id: 'core', pools: [north, nonProducingKelp] }
+    const northAcc = makeAccount({ group: onlyNorthHealthyGroup, pool: north })
+    const overviewNoNext = renderToStaticMarkup(
+      <OverviewPage session={SESSION_PREPROD} account={northAcc} activity={[]} actions={NOOP_ACTIONS} isDevnet />,
+    )
+    expect(overviewNoNext).toContain('No other healthy pool')
+    expect(overviewNoNext).not.toContain('Next in line <b>KELP</b>')
+    expect(tableHtml).not.toContain('Next in line')
   })
 })

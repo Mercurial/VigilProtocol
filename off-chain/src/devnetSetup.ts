@@ -37,7 +37,7 @@ import {
   SIMULATED_POOL_TICKERS,
 } from "./simulator.js";
 
-// Devnet setup (`vigil devnet-setup`): registers 28 simulated pools on top of the
+// Devnet setup (`vigil devnet-setup`): registers 28 non-producing pools on top of the
 // 4 real producing pools, launches Settings with 3 groups (core=16, solo=8, green=8),
 // measures operator rebalance execution units against the largest group (core), and
 // writes public config + private run keys under `devnet/.run/`.
@@ -247,7 +247,7 @@ export async function runDevnetSetup(options: DevnetSetupOptions): Promise<{
   const adminRewardAddr = serializeRewardAddress(admin.stakeHash, false, 0);
 
   console.log(
-    `[devnet-setup] Registering ${SIMULATED_POOL_TICKERS.length} simulated stake pools ` +
+    `[devnet-setup] Registering ${SIMULATED_POOL_TICKERS.length} additional stake pools ` +
       `(${Math.ceil(SIMULATED_POOL_TICKERS.length / POOL_BATCH_SIZE)} batched transactions)...`,
   );
 
@@ -343,9 +343,9 @@ export async function runDevnetSetup(options: DevnetSetupOptions): Promise<{
   // Open a throwaway probe account, build the rebalance to read exact evaluated ExUnits, then close it
   // immediately so it is deregistered and never picked up by account discovery.
   let rebalanceExUnits: DevnetRebalanceExUnits | undefined;
-  const kelp = byTicker.get("KELP");
   const north = byTicker.get("NORTH");
-  if (kelp && north) {
+  const tide = byTicker.get("TIDE");
+  if (north && tide) {
     const probeAccount = new Account({
       params: {
         ownerKeyHash: admin.pkh,
@@ -359,10 +359,10 @@ export async function runDevnetSetup(options: DevnetSetupOptions): Promise<{
       network,
       wallet: admin.wallet,
     });
-    const probeOpenTx = await signAndSubmit(await probeAccount.open(kelp.id, admin.wallet));
+    const probeOpenTx = await signAndSubmit(await probeAccount.open(north.id, admin.wallet));
     await waitForTx(provider, probeOpenTx, admin.address, 60_000, { intervalMs: 1_500 });
 
-    const rebalBuilt = await probeAccount.rebalance(north.id, operator.wallet);
+    const rebalBuilt = await probeAccount.rebalance(tide.id, operator.wallet);
     const maxTxExMem = Number(protoParams.maxTxExMem ?? 14_000_000);
     const maxTxExSteps = Number(protoParams.maxTxExSteps ?? 10_000_000_000);
     const mem = Number(rebalBuilt.exUnits.mem);
@@ -412,7 +412,7 @@ export async function runDevnetSetup(options: DevnetSetupOptions): Promise<{
 
   console.log(
     `[devnet-setup] Ready: ${allPools.length} pools (${producingPools.length} producing, ` +
-      `${simulatedPools.length} simulated), Settings ${settingsRef.policyId}, wrote ${configPath}`,
+      `${simulatedPools.length} non-producing), Settings ${settingsRef.policyId}, wrote ${configPath}`,
   );
   return { config, configPath, keysPath };
 }

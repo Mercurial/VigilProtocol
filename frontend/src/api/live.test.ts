@@ -41,7 +41,7 @@ import { defaultDeployment, isDeploymentConfigured, type VigilDeployment } from 
 import { getLightNetworkInfo } from './devnetEnv'
 import { formatIgnoredIndexerWarning, resolveViteDevnetConfig } from './devnetProxyConfig'
 import { createDevnetWallet, DEVNET_WALLET_ID, DEVNET_WALLET_LABEL } from './devnetWallet'
-import { type ConnectedWallet, createLiveApi, groupRuleText, mapPoolMetrics, type WalletBridge } from './live'
+import { type ConnectedWallet, createLiveApi, groupRuleText, mapPoolMetrics, rankPools, type WalletBridge } from './live'
 import {
   clearStoredProvider,
   createBrowserMetadataSource,
@@ -2954,5 +2954,77 @@ describe('Demeter provider, redaction, 401/403 auth, and HTTP 429 rate-limit han
     }
     expect(account!.advice.reason).toContain('Move to BETA:')
     expect(account!.advice.reason).not.toContain(POOL_B)
+  })
+
+  it('omits return figure for pools with zero blocks in the last two epochs and ranks producing pools first', () => {
+    const deadPool = makePool({
+      id: POOL_A,
+      ticker: 'KELP',
+      name: 'Kelp Staking',
+      saturation: 0,
+      recent: [
+        { epoch: 9, blocks: 0, delegatorReturn: 0 },
+        { epoch: 8, blocks: 0, delegatorReturn: 0 },
+        { epoch: 7, blocks: 0, delegatorReturn: 0 },
+      ],
+    })
+    const stoppedProducer = makePool({
+      id: POOL_B,
+      ticker: 'NORTH',
+      name: 'North Star Pool',
+      saturation: 0.4,
+      recent: [
+        { epoch: 9, blocks: 0, delegatorReturn: 0 },
+        { epoch: 8, blocks: 0, delegatorReturn: 0 },
+        { epoch: 7, blocks: 4, delegatorReturn: 0.0342 },
+      ],
+    })
+    const healthyProducer = makePool({
+      id: POOL_C,
+      ticker: 'TIDE',
+      name: 'Tide Pool',
+      saturation: 0.35,
+      recent: [
+        { epoch: 9, blocks: 5, delegatorReturn: 0.033 },
+        { epoch: 8, blocks: 4, delegatorReturn: 0.033 },
+        { epoch: 7, blocks: 5, delegatorReturn: 0.033 },
+      ],
+    })
+
+    const mappedDead = mapPoolMetrics(deadPool, 'preprod')
+    expect(mappedDead.health).toBe('ineligible')
+    expect(mappedDead.ineligibleReason).toBe('2 of last 2 epochs without blocks')
+    expect(mappedDead.saturation).toBe(0)
+    expect(annualisedReturn(mappedDead)).toBeNull()
+
+    const mappedStopped = mapPoolMetrics(stoppedProducer, 'preprod')
+    expect(mappedStopped.health).toBe('ineligible')
+    expect(mappedStopped.ineligibleReason).toBe('2 of last 2 epochs without blocks')
+    expect(annualisedReturn(mappedStopped)).toBeNull()
+
+    const mappedHealthy = mapPoolMetrics(healthyProducer, 'preprod')
+    expect(mappedHealthy.health).toBe('healthy')
+    expect(annualisedReturn(mappedHealthy)).toBeCloseTo(0.033, 6)
+
+    // Producing pools stay ahead of non-producing pools even when one is flagged by an incident.
+    const ranked = rankPools(
+      [deadPool, stoppedProducer, healthyProducer],
+      'preprod',
+      new Set([POOL_B, POOL_C]),
+    )
+    expect(ranked.map((p) => p.ticker)).toEqual(['TIDE', 'NORTH', 'KELP'])
+
+    // Without producingIds (e.g. preprod), a no-block pool sorts below an ineligible pool that has a real 0.00% return.
+    const saturatedZeroReturn = makePool({
+      id: POOL_B,
+      ticker: 'SATZ',
+      saturation: 0.96,
+      recent: [
+        { epoch: 9, blocks: 2, delegatorReturn: 0 },
+        { epoch: 8, blocks: 1, delegatorReturn: 0 },
+      ],
+    })
+    const rankedWithoutProducing = rankPools([deadPool, saturatedZeroReturn], 'preprod')
+    expect(rankedWithoutProducing.map((p) => p.ticker)).toEqual(['SATZ', 'KELP'])
   })
 })

@@ -168,6 +168,18 @@ export function checkPoolEligibility(
   return null;
 }
 
+/** True when a pool made zero blocks in every epoch of the `liveEpochs` window (or has no history). */
+export function hasNoRecentBlocks(
+  pool: Pick<PoolMetrics, "recent">,
+  thresholds: Pick<OptimizerThresholds, "liveEpochs"> = DEFAULT_OPTIMIZER_THRESHOLDS,
+): boolean {
+  if (thresholds.liveEpochs <= 0) return false;
+  return (
+    pool.recent.length === 0 ||
+    pool.recent.slice(0, thresholds.liveEpochs).every((e) => e.blocks < 1)
+  );
+}
+
 /**
  * Mean annualised delegator return across a pool's recent completed epochs.
  * Pool margin and fixed cost are already reflected in `delegatorReturn`.

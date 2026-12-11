@@ -1,7 +1,8 @@
 import { canonicalPoolId, type PoolEpochMetrics, type PoolMetrics } from "./optimizer.js";
 
-// Seeded deterministic pool simulator for a local Yaci devnet.
-// No Node-only imports; safe in both Node and browser bundles.
+// Local Yaci devnet pool metrics: real on-chain block counts for all 32 pools,
+// with simulated saturation, return estimates, and incidents only on the four
+// block-producing pools. No Node-only imports; safe in Node and browser bundles.
 
 export const DEFAULT_DEVNET_SEED = "vigil-devnet-2026";
 /** Shorter cool-down on the local devnet so return-driven moves fit a short session. */
@@ -92,10 +93,10 @@ export const DEVNET_POOL_NAMES: Record<string, string> = {
 
 /**
  * Group layout across the 32 devnet pools:
- * - core (16): KELP first, then all 4 producing pools (NORTH, TIDE, REEF, GULL), then 11 simulated.
- * - solo (8):  HELM first, then NORTH and TIDE, then 5 simulated.
- * - green (8): KEEL first, then REEF and GULL, then 5 simulated.
- * Remaining 4 (PORT, QUAY, SAIL, WHARF) are registered on chain and served by the simulator.
+ * - core (16): all 4 producing pools (NORTH, TIDE, REEF, GULL) plus 12 non-producing pools.
+ * - solo (8):  NORTH and TIDE plus 6 non-producing pools.
+ * - green (8): REEF and GULL plus 6 non-producing pools.
+ * Remaining 4 (PORT, QUAY, SAIL, WHARF) are registered on chain without a group.
  */
 export const DEVNET_GROUP_TICKERS: Record<string, readonly string[]> = {
   core: [
@@ -119,8 +120,6 @@ export const DEVNET_GROUP_TICKERS: Record<string, readonly string[]> = {
   solo: ["HELM", "NORTH", "TIDE", "CORAL", "DELTA", "EBB", "FOAM", "GALE"],
   green: ["KEEL", "REEF", "GULL", "ISLE", "JETTY", "KNOT", "MIST", "OAR"],
 };
-
-const LEAD_SIMULATED_TICKERS = new Set(["KELP", "HELM", "KEEL"]);
 
 /** Base annualised delegator return for each producing pool (strictly margin-ordered). */
 const PRODUCING_BASE_RETURN: Record<string, number> = {
@@ -235,19 +234,12 @@ function roundTo(v: number, decimals: number): number {
   return Math.round(v * f) / f;
 }
 
-/** Deterministic base registration parameters for a simulated pool ticker and seed. */
+/** Deterministic registration parameters for a non-producing devnet pool ticker and seed. */
 export function seededSimulatedPoolParams(
   ticker: string,
   seed = DEFAULT_DEVNET_SEED,
 ): { margin: number; fixedCost: bigint; pledge: bigint } {
   const rand = mulberry32(hashSeed(`${seed}:reg:${ticker}`));
-  if (LEAD_SIMULATED_TICKERS.has(ticker)) {
-    return {
-      margin: 0.015,
-      fixedCost: 170_000_000n,
-      pledge: 250_000_000_000n,
-    };
-  }
   const marginBps = 100 + Math.floor(rand() * 35) * 10; // 1.0% .. 4.4%
   const fixedAda = rand() < 0.5 ? 170n : 340n;
   const pledgeK = BigInt(50 + Math.floor(rand() * 45) * 10); // 50K .. 490K ADA
@@ -261,34 +253,15 @@ export function seededSimulatedPoolParams(
 type PoolBaseStats = {
   baseSaturation: number;
   baseReturn: number;
-  baseBlocks: number;
   returnDriftCap: number;
 };
 
 function baseStatsFor(pool: DevnetPoolRecord, seed: string): PoolBaseStats {
   const rand = mulberry32(hashSeed(`${seed}:base:${pool.ticker}`));
-  if (LEAD_SIMULATED_TICKERS.has(pool.ticker)) {
-    return {
-      baseSaturation: roundTo(0.32 + rand() * 0.24, 4), // 32% .. 56%
-      baseReturn: 0.0352,
-      baseBlocks: 24 + Math.floor(rand() * 14),
-      returnDriftCap: 0.00025,
-    };
-  }
-  if (pool.producing) {
-    return {
-      baseSaturation: roundTo(0.22 + rand() * 0.36, 4), // 22% .. 58%
-      baseReturn: PRODUCING_BASE_RETURN[pool.ticker] ?? 0.03,
-      baseBlocks: 6 + Math.floor(rand() * 4),
-      returnDriftCap: 0.0002,
-    };
-  }
-  // Remaining 25 simulated pools: always strictly below GULL (0.0290 - 0.0002 = 0.0288).
   return {
-    baseSaturation: roundTo(0.08 + rand() * 0.72, 4), // 8% .. 80%
-    baseReturn: roundTo(0.0215 + rand() * 0.006, 5), // 2.15% .. 2.75%
-    baseBlocks: 10 + Math.floor(rand() * 34),
-    returnDriftCap: 0.0003,
+    baseSaturation: roundTo(0.22 + rand() * 0.36, 4), // 22% .. 58%
+    baseReturn: PRODUCING_BASE_RETURN[pool.ticker] ?? 0.03,
+    returnDriftCap: 0.0002,
   };
 }
 
@@ -305,7 +278,7 @@ export class PoolSimulator {
   private readonly byTicker = new Map<string, DevnetPoolRecord>();
   private readonly baseById = new Map<string, PoolBaseStats>();
   private readonly states = new Map<string, SimPoolState>();
-  // Real block counts from Yaci Store for producing pools: poolHash -> (epoch -> blocks).
+  // Real block counts from Yaci Store for all registered pools: poolHash -> (epoch -> blocks).
   private readonly realBlocks = new Map<string, Map<number, number>>();
   // Recorded block per height so re-scans never double-count and rollbacks replace
   // the previous pool/epoch entry when the block hash at a height changes.
@@ -325,8 +298,10 @@ export class PoolSimulator {
       this.byId.set(p.id, p);
       this.byHash.set(p.hash, p);
       this.byTicker.set(p.ticker.toUpperCase(), p);
-      this.baseById.set(p.id, baseStatsFor(p, seed));
-      this.states.set(p.id, "healthy");
+      if (p.producing) {
+        this.baseById.set(p.id, baseStatsFor(p, seed));
+        this.states.set(p.id, "healthy");
+      }
     }
   }
 
@@ -359,6 +334,11 @@ export class PoolSimulator {
     }
     const pool = this.findPool(ref);
     if (!pool) throw new Error(`Unknown devnet pool: ${ref}`);
+    if (!pool.producing) {
+      throw new Error(
+        `Cannot simulate an incident on ${pool.ticker}: this pool does not run a block-producing node.`,
+      );
+    }
     this.states.set(pool.id, state);
     return pool;
   }
@@ -393,7 +373,7 @@ export class PoolSimulator {
     if (!Number.isInteger(epoch) || epoch < 0) return;
     const leader = slotLeaderHash.trim().toLowerCase();
     const pool = this.byHash.get(leader);
-    const nextPoolHash = pool && pool.producing ? leader : null;
+    const nextPoolHash = pool ? leader : null;
 
     if (height !== undefined) {
       if (!Number.isInteger(height) || height < 0) return;
@@ -437,38 +417,27 @@ export class PoolSimulator {
 
   /** Produce `PoolMetrics` for one pool at `currentEpoch` (for the last `recentEpochs` completed epochs). */
   metricsFor(pool: DevnetPoolRecord, currentEpoch: number, recentEpochs = 5): SerializedSimPool {
-    const base = this.baseById.get(pool.id)!;
-    const state = this.states.get(pool.id) ?? "healthy";
-
-    const satDrift = epochNoise(this.seed, pool.ticker, currentEpoch, "sat") * 0.02;
-    const saturation =
-      state === "saturated"
+    const base = pool.producing ? this.baseById.get(pool.id)! : undefined;
+    const state = pool.producing ? (this.states.get(pool.id) ?? "healthy") : "healthy";
+    const satDrift = base ? epochNoise(this.seed, pool.ticker, currentEpoch, "sat") * 0.02 : 0;
+    const saturation = !base
+      ? 0
+      : state === "saturated"
         ? 0.96
         : roundTo(clamp(base.baseSaturation + satDrift, 0.05, 0.85), 4);
-
-    const retiringEpoch = state === "retiring" ? currentEpoch + 2 : null;
-
-    const realMap = pool.producing ? this.realBlocks.get(pool.hash) : undefined;
+    const retiringEpoch = base && state === "retiring" ? currentEpoch + 2 : null;
+    const realMap = this.realBlocks.get(pool.hash);
 
     const recent: PoolEpochMetrics[] = [];
     for (let i = 0; i < recentEpochs; i++) {
       const ep = currentEpoch - 1 - i;
       if (ep < 0) break;
-
-      const retDrift = epochNoise(this.seed, pool.ticker, ep, "ret") * base.returnDriftCap;
-      const delegatorReturn = roundTo(Math.max(0.001, base.baseReturn + retDrift), 6);
-
-      let blocks: number;
-      if (state === "stopped" && i < 2) {
-        blocks = 0;
-      } else if (pool.producing) {
-        // Real block count observed on chain from Yaci Store (0 until forged).
-        blocks = realMap?.get(ep) ?? 0;
-      } else {
-        const blkJitter = Math.round(epochNoise(this.seed, pool.ticker, ep, "blk") * 3);
-        blocks = Math.max(1, base.baseBlocks + blkJitter);
-      }
-
+      const stoppedEpoch = base !== undefined && state === "stopped" && i < 2;
+      // Real block counts from Yaci Store for all pools (0 unless forged; overridden to 0 during a stopped incident).
+      const blocks = stoppedEpoch ? 0 : (realMap?.get(ep) ?? 0);
+      const retDrift = base ? epochNoise(this.seed, pool.ticker, ep, "ret") * base.returnDriftCap : 0;
+      const delegatorReturn =
+        !base || stoppedEpoch ? 0 : roundTo(Math.max(0.001, base.baseReturn + retDrift), 6);
       recent.push({ epoch: ep, blocks, delegatorReturn });
     }
 

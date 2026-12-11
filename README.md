@@ -50,8 +50,10 @@ starts:
   8%, and `GULL` 20% margin) wired into the devnet alongside Yaci's genesis node.
 - 28 additional registered pools and a ContractsLibrary Settings UTxO with three
   curated groups (`core` 16, `solo` 8, `green` 8).
-- The local devnet service (`vigil devnet-service`), which serves simulated pool
-  metrics and runs the real Vigil operator pass every 15 seconds.
+- The local devnet service (`vigil devnet-service`), which tracks real block
+  counts for all 32 pools, serves simulated saturation and return estimates for
+  the four producing pools, and runs the real Vigil operator pass every 15
+  seconds.
 - The Vigil web app at `http://localhost:5173`.
 
 Once an account is open, the terminal prints a line for each account the
@@ -65,41 +67,42 @@ Walk-through (about 10 minutes):
    only)**. It creates a local browser key and funds itself with 10,000 test ADA
    from the devnet faucet (use the wallet menu to top up another 10,000 test ADA
    at any time).
-3. Click **Open account** on the `core` group (it starts on `KELP`). Review the
-   2 ADA refundable deposit and network fee, then confirm.
-4. Click **Deposit ADA** and deposit `5000` ADA. Larger deposits make the 5%
-   withdrawal fee clear the ~1.15 ADA ledger minimum output cleanly.
-5. Open **Pools** to inspect the 16 pools in `core` (the four real block
-   producers are marked **Pays rewards on this devnet**) and return to
-   **Overview**.
-6. Under **Make something happen to your pool**, click **Stop producing blocks**
-   on `KELP`. Within about 15 seconds the operator submits a real on-chain
-   re-delegation to `NORTH` and writes the reason under metadata label `84445`.
-   Overview updates automatically and **Activity** lists the move.
-7. Wait about three to four minutes (3 to 4 epochs; watch the epoch countdown in
+3. Click **Open account** on the `core` group. Vigil only places stake on pools
+   that produce blocks, so the account starts on `NORTH`. Review the 2 ADA
+   refundable deposit and network fee, then confirm.
+4. Click **Deposit ADA** and deposit `5000` ADA (so the 5% withdrawal fee clears
+   the ~1.15 ADA ledger minimum output).
+5. Open **Pools** to inspect the 16 pools in `core`: the four real block
+   producers (`NORTH`, `TIDE`, `REEF`, `GULL`) come first, and pools without a
+   node (such as `KELP`) show zero blocks, no return figure, and **Ineligible**.
+   Return to **Overview**.
+6. Wait about three to four minutes (3 to 4 epochs; watch the epoch countdown in
    the top bar) for real staking rewards from `NORTH` to arrive. Click
    **Withdraw**, compare the exact 5% treasury fee and network fee in the
    dialog, and confirm.
-8. Optionally, trigger **Announce retirement** on `NORTH` to watch the operator
-   move your stake to `TIDE` and earn rewards there as well.
-9. Open **Account**, click **Close account** (returns the 2 ADA deposit and
+7. Under **Make something happen to your pool**, click **Stop producing blocks**
+   on `NORTH`. Within about 15 seconds the operator submits a real on-chain
+   re-delegation to `TIDE`, writes the reason under metadata label `84445`, and
+   **Overview** and **Activity** update automatically; real rewards then arrive
+   from `TIDE`.
+8. Open **Account**, click **Close account** (returns the 2 ADA deposit and
    deregisters the account's staking script), then click **Move ADA to your
    wallet** to send the 5,000 ADA back.
-10. Press `Ctrl-C` in the terminal to stop the web app, devnet service, extra
-    block producers, and devnet, and clear the temporary devnet files.
+9. Press `Ctrl-C` in the terminal to stop the stack and clear the temporary
+   devnet files.
 
 **What is real and what is simulated:** The five `cardano-node` processes,
-Plutus V3 `account` validator, ContractsLibrary Settings UTxO, every transaction
-and fee, label `84445` metadata, operator re-delegations, and staking rewards
-from `NORTH`, `TIDE`, `REEF`, and `GULL` are real Cardano ledger state, and the
-block counts shown for those four pools come directly from the devnet indexer
-(zero until a pool starts forging). Because Yaci Store exposes no pool-metrics
-endpoints, pool saturation, return rates, 5-epoch histories, and the incident
-toggles (`healthy`, `saturated`, `retiring`, `stopped`) are served by the local
-pool simulator, and the other 28 registered pools do not run nodes behind them.
-The devnet operator also shortens the return-driven cool-down from 3 epochs to
-1 epoch (`cooldownEpochs: 1`) so return-driven moves fit a short local session;
-incident moves never wait for cool-down on any network.
+Plutus V3 `account` validator, ContractsLibrary Settings UTxO, all 32 registered
+pools, every transaction and fee, label `84445` metadata, operator
+re-delegations, staking rewards from `NORTH`, `TIDE`, `REEF`, and `GULL`, and
+block counts for every pool come directly from the devnet chain and indexer. The
+other 28 pools do not run nodes, so their real block counts are zero and Vigil's
+normal `no_blocks` rule keeps stake off them. Because Yaci Store exposes no
+pool-metrics endpoints, only saturation, return estimates, and user-triggered
+incidents (`healthy`, `saturated`, `retiring`, `stopped`) on the four producing
+pools are simulated. The devnet operator shortens the return-driven cool-down
+from 3 epochs to 1 epoch (`cooldownEpochs: 1`); incident moves never wait for
+cool-down on any network.
 
 ## Preprod deployment
 
@@ -224,8 +227,8 @@ Working today:
   tests covering account derivation, reclaim, fee arithmetic, Settings encoding,
   pool sources, pool simulator, metadata, discovery, rebalance decisions, and
   operator passes.
-- One-command local devnet (`just dev`) with four real block-producing pools,
-  28 simulated pools, the operator service, and the web app.
+- One-command local devnet (`just dev`) with 32 registered pools (four real
+  block-producing pools), the operator service, and the web app.
 - End-to-end tests: Yaci DevKit lifecycle integration test (`just test`),
   headless web app API devnet test (`just test-frontend-e2e`), and real Chromium
   Playwright browser E2E test (`just test-e2e`) covering the full flow including
@@ -270,7 +273,7 @@ Tools:
 Commands from the repository root:
 
 ```bash
-just dev                                   # run the full local devnet stack (4 producing + 28 simulated pools, operator, web app)
+just dev                                   # run the full local devnet stack (32 pools, 4 block-producing, operator, web app)
 just build                                 # build on-chain blueprint, off-chain library, and frontend
 just test                                  # build the validators, then run on-chain, off-chain, frontend unit, and devnet tests
 CARDANO_INIT_REQUIRE_DEVNET=1 just test    # fail instead of skipping if yaci-devkit is absent

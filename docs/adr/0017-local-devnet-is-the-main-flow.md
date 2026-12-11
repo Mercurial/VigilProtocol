@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted (2026-12-11)
+Accepted (2026-12-11; amended 2026-12-11)
 
 ## Context
 
@@ -41,16 +41,22 @@ to run Vigil end to end locally:
   with real block counts (zero before a pool starts forging, never simulated).
 - **Devnet service:** `vigil devnet-service` (`off-chain/src/devnetService.ts`)
   binds to `127.0.0.1` with no CORS headers (reached by the app only through the
-  Vite `/devnet-api` proxy), serves deterministic seeded pool metrics
-  (`off-chain/src/simulator.ts`), combines them with deduplicated per-height
-  real block counts from Yaci Store for the four producing pools, logs a warning
-  if `node-1`'s tip falls more than three blocks behind any producer, exposes
-  `POST /pools/:id/state` (`healthy`, `saturated`, `retiring`, `stopped`) and
-  serialized `POST /topup`, and runs the real operator pass every 15 seconds. It
-  shortens the return-driven cool-down from 3 epochs to 1 epoch
-  (`cooldownEpochs: 1`, exposed via `GET /config` and shown in the UI) so
-  return-driven moves fit a short local session; incident moves never wait for
-  cool-down on any network.
+  Vite `/devnet-api` proxy), tracks deduplicated per-height real block counts
+  from Yaci Store for all 32 registered pools (zero for the 28 pools without
+  nodes, which therefore fail the normal `no_blocks` rule with zero saturation
+  and no return figure), serves deterministic saturation, return estimates, and
+  incident toggles (`POST /pools/:id/state` for `healthy`, `saturated`,
+  `retiring`, `stopped`, refused with HTTP 400 for pools without a node) only
+  for the four producing pools (`off-chain/src/simulator.ts`), logs a warning if
+  `node-1`'s tip falls more than three blocks behind any producer, exposes
+  serialized `POST /topup`, and runs the real operator pass every 15 seconds.
+  New accounts open on the highest-return eligible pool (`NORTH` in `core` and
+  `solo`, `REEF` in `green`); if every producing pool in a group is flagged, the
+  operator stays (`no_eligible_pool`) rather than placing stake on a
+  non-producing pool. The devnet operator shortens the return-driven cool-down
+  from 3 epochs to 1 epoch (`cooldownEpochs: 1`, exposed via `GET /config` and
+  shown in the UI) so return-driven moves fit a short local session; incident
+  moves never wait for cool-down on any network.
 - **Built-in devnet wallet and removal of sample-data mode:** `mock.ts`,
   `mode.ts`, the scenario switcher, and `?dialog=` forced states are removed. On
   a local loopback Yaci devnet only (`localhost`, `127.0.0.1`, `[::1]`, or the
@@ -74,11 +80,21 @@ to run Vigil end to end locally:
   an in-repo Playwright browser E2E test (`just test-e2e`).
 - **Costs:** Needs Yaci DevKit, about four minutes of startup warmup
   until all four producers have forged across two completed active epochs, and
-  about 1.4 GB RAM for five `cardano-node` processes plus Yaci Store. Pool
-  saturation, return rates, and 5-epoch histories are simulated because Yaci
-  Store exposes no pool-metrics endpoints.
+  about 1.4 GB RAM for five `cardano-node` processes plus Yaci Store. Saturation,
+  return estimates, and incident toggles for the four producing pools are
+  simulated because Yaci Store exposes no pool-metrics endpoints; block counts
+  for all 32 pools come from the chain.
 - **Rules out:** Browsing the app without either running `just dev` locally or
   configuring a preprod provider.
+
+## Amendment (2026-12-11)
+
+Originally the simulator invented block counts, saturation, and return figures
+for the 28 pools without nodes and ranked `KELP` first in `core`, so new
+accounts opened on a pool that could never pay rewards. That special case
+(`LEAD_SIMULATED_TICKERS`) and all fabricated production metrics for
+non-producing pools were removed: a pool that pays nothing must never be chosen,
+and block production figures are real for every pool on the devnet.
 
 ## Alternatives considered
 

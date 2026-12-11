@@ -34,6 +34,7 @@ import {
   findSettingsUtxo,
   formatDecision,
   formatIneligibility,
+  hasNoRecentBlocks,
   hasBundledBlueprint,
   type MetadataLabelSource,
   type PoolMetrics,
@@ -269,6 +270,8 @@ export function mapPoolMetrics(metrics: PoolMetrics, network: Network): Pool {
     ineligibleReason = formatIneligibility(ineligible)
   }
 
+  const noRecentBlocks = hasNoRecentBlocks(metrics, thresholds)
+
   return {
     id: canonicalPoolId(metrics.id),
     ticker: metrics.ticker ?? shortPoolId(metrics.id),
@@ -280,7 +283,7 @@ export function mapPoolMetrics(metrics: PoolMetrics, network: Network): Pool {
     pledge: metrics.pledge,
     retiringEpoch: metrics.retiringEpoch ?? undefined,
     ineligibleReason,
-    annualisedReturn: scorePool(metrics),
+    annualisedReturn: noRecentBlocks ? Number.NaN : scorePool(metrics),
     history: [...metrics.recent].reverse().map((e) => ({
       epoch: e.epoch,
       blocks: e.blocks,
@@ -306,15 +309,24 @@ function outsideGroupPool(poolId: string | null): Pool {
   }
 }
 
-export function rankPools(metricsList: readonly PoolMetrics[], network: Network): Pool[] {
+export function rankPools(
+  metricsList: readonly PoolMetrics[],
+  network: Network,
+  producingIds?: ReadonlySet<string>,
+): Pool[] {
   const thresholds = DEFAULT_OPTIMIZER_THRESHOLDS
-  const scored = metricsList.map((m) => ({
-    metrics: m,
-    eligible: checkPoolEligibility(m, thresholds) === null,
-    score: scorePool(m),
-  }))
+  const scored = metricsList.map((m) => {
+    const id = canonicalPoolId(m.id)
+    return {
+      metrics: m,
+      eligible: checkPoolEligibility(m, thresholds) === null,
+      producing: producingIds?.has(id) ?? false,
+      score: hasNoRecentBlocks(m, thresholds) ? Number.NaN : scorePool(m),
+    }
+  })
   scored.sort((a, b) => {
     if (a.eligible !== b.eligible) return a.eligible ? -1 : 1
+    if (a.producing !== b.producing) return a.producing ? -1 : 1
     const sa = Number.isFinite(a.score) ? a.score : -Infinity
     const sb = Number.isFinite(b.score) ? b.score : -Infinity
     return sb - sa
@@ -812,12 +824,21 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
         for (const m of fetched) byId.set(canonicalPoolId(m.id), m)
       }
 
+      const producingIds = new Set<string>()
+      for (const [id, row] of simById.entries()) {
+        if (row.producing) producingIds.add(id)
+      }
+      for (const [id, meta] of devnetPoolMeta.entries()) {
+        if (meta.producing) producingIds.add(id)
+      }
+      const producingFilter = producingIds.size > 0 ? producingIds : undefined
+
       for (const [groupId, poolIds] of entries) {
         const metrics = poolIds
           .map((id) => byId.get(canonicalPoolId(id)))
           .filter((m): m is PoolMetrics => m !== undefined)
         metricsByGroup.set(groupId, metrics)
-        const ranked = rankPools(metrics, dep.network).map((p) => {
+        const ranked = rankPools(metrics, dep.network, producingFilter).map((p) => {
           const sim = simById.get(p.id)
           const meta = devnetPoolMeta.get(p.id)
           if (!sim && !meta) return p

@@ -93,7 +93,10 @@ export function PoolsTable({
                 <td className="num col-blocks" data-label="Blocks, last epoch">{lastEpochBlocks(p)}</td>
                 <td className="num col-return" data-label="Annualised return">
                   <span className="returncell">
-                    <Sparkline values={p.history.map((h) => h.returnRate)} label={`Return per epoch over ${p.history.length} epochs`} />
+                    <Sparkline
+                      values={ann === null ? [] : p.history.map((h) => h.returnRate)}
+                      label={ann === null ? 'No recent return data' : `Return per epoch over ${p.history.length} epochs`}
+                    />
                     <span>{ann === null ? '—' : rateText(ann)}</span>
                   </span>
                 </td>
@@ -104,21 +107,25 @@ export function PoolsTable({
                 </td>
                 {showSim && (
                   <td className="col-sim" data-label="Simulate">
-                    <div className="tabs sim-tabs" role="tablist" aria-label={`Simulate state for ${p.ticker}`}>
-                      {SIM_STATE_BUTTONS.map((b) => (
-                        <button
-                          key={b.state}
-                          type="button"
-                          role="tab"
-                          aria-selected={curState === b.state}
-                          className={curState === b.state ? 'is-active' : ''}
-                          disabled={rowBusy}
-                          onClick={() => onSetPoolState?.(p.id, b.state)}
-                        >
-                          {b.label}
-                        </button>
-                      ))}
-                    </div>
+                    {p.producing ? (
+                      <div className="tabs sim-tabs" role="tablist" aria-label={`Simulate state for ${p.ticker}`}>
+                        {SIM_STATE_BUTTONS.map((b) => (
+                          <button
+                            key={b.state}
+                            type="button"
+                            role="tab"
+                            aria-selected={curState === b.state}
+                            className={curState === b.state ? 'is-active' : ''}
+                            disabled={rowBusy}
+                            onClick={() => onSetPoolState?.(p.id, b.state)}
+                          >
+                            {b.label}
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <span className="muted">—</span>
+                    )}
                   </td>
                 )}
               </tr>
@@ -430,7 +437,7 @@ export function OverviewPage({
           </Card>
         </div>
         <div className="col">
-          {isDevnet && onSetPoolState && account.status === 'open' && !pool.outsideGroup && (
+          {isDevnet && onSetPoolState && account.status === 'open' && !pool.outsideGroup && Boolean(pool.producing) && (
             <Card
               title="Make something happen to your pool"
               sub={`Simulate an incident on ${pool.ticker}. Vigil's operator checks every 15 seconds.`}
@@ -472,7 +479,7 @@ export function OverviewPage({
                 )}
               </div>
               <p className="card-note">
-                Devnet pool metrics are simulated.{' '}
+                Block counts come from the chain; only saturation, return estimates, and incidents on producing pools are simulated.{' '}
                 {producerListAnd
                   ? `${producerListAnd} run real block-producing nodes and pay real rewards.`
                   : 'Pools marked "Pays rewards on this devnet" run real block-producing nodes and pay real rewards.'}
@@ -572,10 +579,10 @@ export function PoolsPage({
 
       {isDevnet && (
         <Notice tone="info" title="Devnet: pool numbers are simulated">
-          Saturation, return, and history are simulated on this local devnet.{' '}
+          Block counts and registrations come from the chain for all pools; only saturation, return estimates, and incidents on the producing pools are simulated.{' '}
           {producerListAnd
-            ? `${producerListAnd} run real block-producing nodes and pay real rewards; their margin, cost, and pledge match their on-chain registrations, and their minted blocks come from the chain.`
-            : 'Pools marked "Pays rewards on this devnet" run real block-producing nodes and pay real rewards; their margin, cost, and pledge match their on-chain registrations, and their minted blocks come from the chain.'}
+            ? `${producerListAnd} run real block-producing nodes and pay real rewards.`
+            : 'Pools marked "Pays rewards on this devnet" run real block-producing nodes and pay real rewards.'}
         </Notice>
       )}
 
@@ -595,7 +602,7 @@ export function PoolsPage({
         {group && marked && walletPool && <p className="tablenote">"Your pool" marks the pool your wallet delegates to today.</p>}
       </Card>
 
-      <Card title="What the status means" sub={isDevnet ? 'From simulated metrics and on-chain registrations on this devnet' : 'From on-chain data for the current epoch'}>
+      <Card title="What the status means" sub={isDevnet ? 'From on-chain blocks and registrations, plus simulated saturation and incidents on producing pools' : 'From on-chain data for the current epoch'}>
         <dl className="statuskey">
           {STATUS_KEY.map((s) => (
             <div key={s.word}><dt><Chip tone={s.tone} dot>{s.word}</Chip></dt><dd>{s.text}</dd></div>
@@ -885,9 +892,22 @@ export function Closed({ session, account, actions, isDevnet }: { session: Walle
 
 /* ---------- connected, no account ---------- */
 
-/** The account starts in the wallet's own pool when that is a healthy member of the group; otherwise in the group's first pool. */
+/** The account starts in the wallet's own pool when that is an eligible member of the group; otherwise in the highest-return eligible pool. */
 export function startPool(group: PoolGroup, walletPool: Pool | null): Pool {
-  return group.pools.find((p) => p.id === walletPool?.id && p.health === 'healthy') ?? group.pools[0]
+  const own = walletPool ? group.pools.find((p) => p.id === walletPool.id && p.health === 'healthy') : undefined
+  if (own) return own
+  let best: Pool | undefined
+  let bestReturn = -Infinity
+  for (const p of group.pools) {
+    if (p.health !== 'healthy') continue
+    const r = annualisedReturn(p)
+    const score = r !== null && Number.isFinite(r) ? r : -Infinity
+    if (!best || score > bestReturn) {
+      best = p
+      bestReturn = score
+    }
+  }
+  return best ?? group.pools[0]
 }
 
 export function NoAccount({ session, delegation, groups, actions, epochLengthSec }: {
