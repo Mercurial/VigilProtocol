@@ -61,7 +61,7 @@ Provider selection and resilience live in `frontend/src/api/provider.ts`,
     answered HTTP 400 with the ledger's decoder error.
   - 40 concurrent requests all answered HTTP 200, in 357 ms.
   - The operator command made a dry pass in 4 s and found 2 accounts; the
-    preprod operator service has run on Demeter since.
+    preprod operator service was switched to Demeter that day.
   - A browser run made 88 requests to Demeter and none to Koios, with no 429
     and no 5xx, and the key never on screen or in the console. It made a 10 ADA
     deposit

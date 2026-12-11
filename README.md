@@ -54,9 +54,9 @@ starts:
   metrics and runs the real Vigil operator pass every 15 seconds.
 - The Vigil web app at `http://localhost:5173`.
 
-While it runs, the terminal prints a line for each account the operator checks
-and each move it submits, and warns when a pass does not come back or an
-account cannot be read.
+Once an account is open, the terminal prints a line for each account the
+operator checks and each move it submits, and warns when a pass does not come
+back or an account cannot be read.
 
 Walk-through (about 10 minutes):
 
