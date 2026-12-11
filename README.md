@@ -307,8 +307,7 @@ the box; a static deployment needs Demeter, Blockfrost, a Koios instance that
 allows the origin, or its own proxy.
 
 To explore the interface with sample data and a scenario switcher — without a
-wallet, provider key, or deployment — open `/app?demo` or follow the **Demo**
-link from the landing page.
+wallet, provider key, or deployment — open `/app?demo`.
 
 ## Built with
 

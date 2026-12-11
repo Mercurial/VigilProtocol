@@ -1,4 +1,4 @@
-import { DEMO_HREF } from './api/mode'
+import { Particles } from './particles'
 import { Link } from './router'
 import { Ada, AddressAnatomy, IconArrow, Logo, Permissions } from './ui'
 import {
@@ -37,13 +37,13 @@ export function How() {
   const smallFee = SMALL_EXAMPLE_FEE_LOVELACE
   return (
     <div className="home">
+      <Particles />
       <header className="hnav">
         <div className="hnav-in">
           <Link className="brand" to="/" aria-label="Vigil, home"><Logo /><span>Vigil</span></Link>
           <nav className="hnav-links" aria-label="On this page">
             {SECTIONS.map(([id, label]) => <a key={id} href={`#${id}`}>{label}</a>)}
           </nav>
-          <a className="lnav-link" href={DEMO_HREF}>Demo</a>
           <Launch />
         </div>
       </header>
@@ -187,7 +187,6 @@ export function How() {
       <footer className="hfoot">
         <div className="hfoot-in">
           <span className="hfoot-brand"><Logo /><span>Vigil MVP · Cardano preprod</span></span>
-          <a className="lnav-link" href={DEMO_HREF}>Try demo (sample data)</a>
         </div>
       </footer>
     </div>

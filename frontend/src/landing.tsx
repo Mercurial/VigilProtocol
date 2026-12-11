@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import type { ReactNode, RefObject } from 'react'
-import { DEMO_HREF } from './api/mode'
+import { Particles } from './particles'
 import { Link } from './router'
 import { IconArrow, Logo } from './ui'
 import { EXAMPLE_FEE_LOVELACE, EXAMPLE_REWARDS_LOVELACE } from './lib/constants'
@@ -239,8 +239,9 @@ function FeeArt({ counter }: { counter: RefObject<SVGTSpanElement | null> }) {
         <text className="lv-t lv-num" x="34" y="228" fontSize="25">{six(EXAMPLE_NET)}<tspan className="lv-m lv-unit" dx="6" fontSize="13.5">ADA</tspan></text>
       </g>
       <g className="lv-out lv-out-cut">
-        <text className="lv-m" x="436" y="211" textAnchor="end" fontSize="13.5">Vigil fee (5%)</text>
-        <text className="lv-t lv-num" x="436" y="234" textAnchor="end" fontSize="19">{six(EXAMPLE_FEE)}<tspan className="lv-m lv-unit" dx="5" fontSize="12.5">ADA</tspan></text>
+        <rect className="lv-cut-swatch" x="326" y="184" width="10" height="10" rx="2.5" />
+        <text className="lv-m" x="344" y="194" fontSize="13.5">Vigil fee (5%)</text>
+        <text className="lv-t lv-num" x="344" y="228" fontSize="19">{six(EXAMPLE_FEE)}<tspan className="lv-m lv-unit" dx="5" fontSize="12.5">ADA</tspan></text>
       </g>
       <g className="lv-zero">
         <line className="lv-rule" x1="10" y1="292" x2="470" y2="292" />
@@ -327,11 +328,11 @@ export function Landing() {
 
   return (
     <div className="land">
+      <Particles />
       <header className="lnav">
         <div className="lnav-in">
           <Link className="brand" to="/" aria-label="Vigil, home"><Logo /><span>Vigil</span></Link>
           <Link className="lnav-link" to="/how">How it works</Link>
-          <a className="lnav-link" href={DEMO_HREF}>Demo</a>
           <Launch />
         </div>
       </header>
@@ -356,7 +357,7 @@ export function Landing() {
 
         <Scene id="move" className="scene-move">
           <div className="scene-stage">
-            <Caption n="01" title="A pool fails. Your stake moves.">
+            <Caption n="01 / 04" title="A pool fails. Your stake moves.">
               <ol className="scene-steps">
                 <li>Your pool is healthy.</li>
                 <li>It announces retirement.</li>
@@ -369,7 +370,7 @@ export function Landing() {
 
         <Scene id="keys" className="scene-split">
           <div className="scene-stage">
-            <Caption n="02" title="One address, two parts.">
+            <Caption n="02 / 04" title="One address, two parts.">
               <p>Your key spends. The script only picks the pool.</p>
             </Caption>
             <div className="scene-vis"><SplitArt /></div>
@@ -378,7 +379,7 @@ export function Landing() {
 
         <Scene id="fee" className="scene-fee" on={count}>
           <div className="scene-stage">
-            <Caption n="03" title="5% of rewards, only when you withdraw.">
+            <Caption n="03 / 04" title="5% of rewards, only when you withdraw.">
               <p>Nothing is taken from the ADA you deposit.</p>
             </Caption>
             <div className="scene-vis"><FeeArt counter={counter} /></div>
@@ -387,7 +388,7 @@ export function Landing() {
 
         <Scene id="leave" className="scene-leave">
           <div className="scene-stage">
-            <Caption n="04" title="Leave in two transactions.">
+            <Caption n="04 / 04" title="Leave in two transactions.">
               <p>Both are signed by your wallet alone.</p>
             </Caption>
             <div className="scene-vis"><LeaveArt /></div>
@@ -410,7 +411,6 @@ export function Landing() {
       <footer className="hfoot">
         <div className="hfoot-in">
           <span className="hfoot-brand"><Logo /><span>Vigil MVP · Cardano preprod · test ADA only</span></span>
-          <a className="lnav-link" href={DEMO_HREF}>Try demo (sample data)</a>
         </div>
       </footer>
     </div>

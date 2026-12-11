@@ -3,7 +3,9 @@ import { describe, expect, it } from 'vitest'
 import { DEFAULT_MIN_STAKE_LOVELACE } from 'vigil-off-chain'
 import type { Account, Pool, PoolGroup, SetupStatus, WalletSession } from './api/types'
 import { AppScreen } from './AppShell'
-import { AccountPage, ActivityPage, OverviewPage, PoolsTable, type Actions } from './screens'
+import { How } from './how'
+import { Landing } from './landing'
+import { AccountPage, ActivityPage, MissingProvider, NotDeployed, OverviewPage, PoolsTable, type Actions } from './screens'
 import {
   canOpenTxDialog,
   dialogReqKey,
@@ -355,5 +357,26 @@ describe('UI screens and guards', () => {
     )
     expect(mainnetHtml).toContain(`https://cardanoscan.io/address/${SESSION_MAINNET.address}`)
     expect(mainnetHtml).not.toContain('preprod.cardanoscan.io')
+  })
+
+  it('omits Demo links from landing and /how navigation and footers while keeping them on unconfigured setup screens', () => {
+    const landingHtml = renderToStaticMarkup(<Landing />)
+    expect(landingHtml).toContain('class="particles"')
+    expect(landingHtml).toContain('01 / 04')
+    expect(landingHtml).toContain('04 / 04')
+    expect(landingHtml).not.toContain('/app?demo')
+    expect(landingHtml).not.toContain('Try demo')
+
+    const howHtml = renderToStaticMarkup(<How />)
+    expect(howHtml).toContain('class="particles"')
+    expect(howHtml).not.toContain('/app?demo')
+    expect(howHtml).not.toContain('Try demo')
+
+    const missingHtml = renderToStaticMarkup(<MissingProvider network="preprod" onConfigure={() => {}} />)
+    expect(missingHtml).toContain('/app?demo')
+
+    const notDeployedHtml = renderToStaticMarkup(<NotDeployed network="preprod" />)
+    expect(notDeployedHtml).toContain('/app?demo')
+    expect(notDeployedHtml).toContain('Open Demo (sample data)')
   })
 })
