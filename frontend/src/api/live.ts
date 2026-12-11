@@ -65,7 +65,6 @@ import {
   extractErrorDetail,
   formatBrowserProviderError,
   FUNDS_CHANGED_MESSAGE,
-  fetchVerifiedAccountUtxos,
   isEpochRewardSubmitError,
   isInputsSpentError,
   isLocalDevnetProvider,
@@ -77,6 +76,7 @@ import {
   providerLabel,
   type RateLimitRetryOptions,
   resolveProvider,
+  readAddressLovelace,
   RECLAIM_BALANCE_CHANGED_MESSAGE,
   REVIEW_EXPIRED_MESSAGE,
   safeErrorMessage,
@@ -868,14 +868,10 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
           network: netInput,
           wallet: activeWallet?.wallet,
         })
-        const [status, utxos] = await Promise.all([
+        const [status, baseLovelace] = await Promise.all([
           account.status(),
-          fetchVerifiedAccountUtxos(provider, account.baseAddress),
+          readAddressLovelace(provider, account.baseAddress),
         ])
-        const baseLovelace = utxos.reduce((sum, u) => {
-          const coin = u.output.amount.find((a) => a.unit === 'lovelace')?.quantity ?? '0'
-          return sum + BigInt(coin)
-        }, 0n)
 
         if (status.active) {
           return { account, params, groupId, status, baseLovelace, closed: false }
@@ -968,7 +964,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     if (active?.id !== target.walletId) throw reviewExpiredError('Your wallet changed. Close this review.')
     const [id, address] = await Promise.all([active.wallet.getNetworkId(), active.wallet.getChangeAddress()])
     if (activeWallet !== active || address !== target.address ||
-        walletNetwork(id) !== target.network) {
+        id !== activeNetworkId() || target.network !== activeDeployment().network) {
       throw reviewExpiredError('Your wallet changed. Close this review.')
     }
   }
@@ -1018,7 +1014,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       matchedFor(session) ?? (await findUserAccount(provider, config, await readSettings(provider, config), session))
     if (!matched) throw new Error('No Vigil account found for this wallet.')
     if (target && (matched.closed || matched.account.baseAddress !== target.accountAddress)) {
-      throw new Error('Could not verify the newly opened account. Close this review and try again.')
+      throw new Error('Could not verify the deposit account. Close this review and try again.')
     }
     const acc = new VigilAccount({
       params: matched.params,

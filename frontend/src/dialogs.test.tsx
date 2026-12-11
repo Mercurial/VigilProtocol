@@ -89,7 +89,7 @@ const mockApi = vi.hoisted(() => {
     getSetupStatus: () => impl.current.getSetupStatus(),
     detectWallets: () => impl.current.detectWallets(),
     connect: (id) => impl.current.connect(id),
-    getSession: () => impl.current.getSession(),
+    getSession: (opts) => impl.current.getSession(opts),
     getPendingTx: () => impl.current.getPendingTx(),
     disconnect: () => impl.current.disconnect(),
     getDelegation: (s) => impl.current.getDelegation(s),
@@ -98,7 +98,7 @@ const mockApi = vi.hoisted(() => {
     getActivity: (s) => impl.current.getActivity(s),
     buildTx: (k, o) => impl.current.buildTx(k, o),
     open: (g, p) => impl.current.open(g, p),
-    deposit: (l) => impl.current.deposit(l),
+    deposit: (l, target) => impl.current.deposit(l, target),
     withdraw: () => impl.current.withdraw(),
     reclaim: (l, reviewed) => reviewed ? impl.current.reclaim(l, reviewed) : impl.current.reclaim(l),
     close: () => impl.current.close(),
@@ -832,6 +832,33 @@ describe('TxDialog and AppShell DOM wiring (happy-dom)', () => {
     })
     expect(primaryBtn(container).disabled).toBe(false)
     expect(mockApi.impl.current.deposit).not.toHaveBeenCalled()
+  })
+
+  it('keeps an ordinary Deposit bound to its displayed wallet and account after a wallet mismatch', async () => {
+    const api = makeFakeApi()
+    mockApi.impl.current = api
+    const target = { walletId: SESSION.walletId, network: SESSION.network, address: SESSION.address, accountAddress: makeAccount().address }
+    const mismatch = Object.assign(new Error('Your wallet changed. Close this review.'), { name: REVIEW_EXPIRED })
+    vi.mocked(api.deposit).mockRejectedValueOnce(mismatch)
+    await act(async () => root.render(<AppShell />))
+    const start = async () => {
+      const deposit = [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Deposit')!
+      await act(async () => deposit.click())
+      await act(async () => setInputValue(container.querySelector<HTMLInputElement>('#amount')!, '10'))
+      await act(async () => vi.advanceTimersByTimeAsync(350))
+      expect(api.buildTx).toHaveBeenLastCalledWith('deposit', { lovelace: 10_000_000n, depositTarget: target })
+    }
+    await start()
+    await act(async () => primaryBtn(container).click())
+    expect(api.deposit).toHaveBeenCalledExactlyOnceWith(10_000_000n, target)
+    expect(primaryBtn(container).textContent).toBe('Close review')
+    await act(async () => primaryBtn(container).click())
+    vi.mocked(api.buildTx).mockRejectedValueOnce(mismatch)
+    await start()
+    expect(api.buildTx).toHaveBeenCalledTimes(2)
+    expect(primaryBtn(container).disabled).toBe(true)
+    expect(api.deposit).toHaveBeenCalledTimes(1)
+    expect(api.connect).not.toHaveBeenCalled()
   })
 
   it('awaits session and account refresh before Confirmed and falls through after the 15s deadline (kills B5)', async () => {

@@ -529,10 +529,12 @@ export default function AppShell() {
     // negative result or in-flight read from the previous attempt.
     if (depositFollowup) api.invalidateCache?.()
     void (async () => {
+      let failure = 'Could not check your new account.'
       try {
         const account = await api.getAccount(expected)
         if (!current()) return
         // Recheck CIP-30 after the chain read, including changes made outside Vigil.
+        failure = 'Could not check your wallet balance.'
         const s = await api.getSession({ restore: false })
         if (!current()) return
         updateSession(s)
@@ -546,11 +548,11 @@ export default function AppShell() {
         }
         showDialog({
           kind: 'deposit', key: ++counter.current, context,
-          ctx: { session: s, account, feeBps: from.ctx.feeBps, bindDepositToAccount: true },
+          ctx: { session: s, account, feeBps: from.ctx.feeBps },
         })
         if (ready?.account?.address !== account.address) void refresh(s, true)
       } catch (e) {
-        fail(providerRecoveryMessage(safeErrorMessage(e)) ?? 'Could not check your new account.')
+        fail(providerRecoveryMessage(safeErrorMessage(e)) ?? failure)
       }
     })()
   }
@@ -817,7 +819,7 @@ export default function AppShell() {
           key={dialog.key}
           kind={dialog.kind}
           ctx={dialog.ctx}
-          liveAccount={dialog.ctx.bindDepositToAccount ? undefined : ready?.account}
+          liveAccount={dialog.kind === 'deposit' ? undefined : ready?.account}
           isDevnet={isDevnet}
           epochLengthSec={setup.epochLengthSec}
           confirmed={confirmed}

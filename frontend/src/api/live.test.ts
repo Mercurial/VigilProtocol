@@ -70,6 +70,7 @@ import {
   providerLabel,
   RATE_LIMIT_BUILD_MESSAGE,
   RATE_LIMIT_MESSAGE,
+  readAddressLovelace,
   RECLAIM_BALANCE_CHANGED_MESSAGE,
   redactSecrets,
   REVIEW_EXPIRED_MESSAGE,
@@ -843,9 +844,16 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
     expect(fresh).toMatchObject({ address: account.baseAddress, status: 'open', lovelace: 0n })
   })
 
-  it('checks a continued deposit’s exact account and refuses to sign after a network change', async () => {
+  it.each(['address', 'network', 'unexpected network ID'])('blocks both deposit attempts after a %s change under the same wallet ID', async (change) => {
     const options = { walletNetworkId: 0 }
     const env = await setupFakeChain(options)
+    let enableCalls = 0
+    let currentAddress = env.walletAddress
+    const enable = env.walletBridge.enable.bind(env.walletBridge)
+    env.walletBridge.enable = async (id) => {
+      ++enableCalls
+      return { ...(await enable(id)), getChangeAddress: async () => currentAddress }
+    }
     const session = await env.api.connect('lace')
     const account = deriveAccount({
       ownerKeyHash: env.ownerPkh, settingsPolicy: env.settingsRef.policyId,
@@ -856,11 +864,15 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
     })
     const lovelace = 10_000_000n
     const depositTarget = { ...session, accountAddress: account.baseAddress }
+    await env.api.getAccount(session) // Populate the previously matched account.
     await expect(env.api.buildTx('deposit', { lovelace, depositTarget: { ...depositTarget, accountAddress: session.address } }))
-      .rejects.toThrow(/verify the newly opened account/)
+      .rejects.toThrow(/verify the deposit account/)
     await env.api.buildTx('deposit', { lovelace, depositTarget })
-    options.walletNetworkId = 1
+    if (change === 'address') currentAddress = TREASURY
+    else options.walletNetworkId = change === 'network' ? 1 : 2
     await expect(env.api.deposit(lovelace, depositTarget)).rejects.toThrow(/wallet changed/)
+    await expect(env.api.buildTx('deposit', { lovelace, depositTarget })).rejects.toThrow(/wallet changed/)
+    expect(enableCalls).toBe(1)
     expect(env.counts().signCalls).toBe(0)
     expect(env.submittedTxs).toHaveLength(0)
   })
@@ -2590,6 +2602,58 @@ describe('Demeter provider, redaction, 401/403 auth, and HTTP 429 rate-limit han
     await expect(fetchVerifiedAccountUtxos(provider, address)).rejects.toThrow('TimeoutError')
     axios.get = async () => ({ status: 200, data: [] })
     await expect(fetchVerifiedAccountUtxos(provider, address)).resolves.toEqual([])
+  })
+
+  it('rejects nonempty address responses Mesh cannot decode, and outputs missing lovelace', async () => {
+    const address = 'addr_test1qqexample'
+    const yaci = createChainProvider({ kind: 'yaci', url: 'https://yaci.example.invalid/api/v1' }, 'preprod')
+    const koios = createChainProvider({ kind: 'koios' }, 'preprod')
+    const bf = createChainProvider({ kind: 'blockfrost-url', url: 'https://bf.example.invalid' }, 'preprod')
+    const http = (p: VigilProvider) => (p as unknown as { _axiosInstance: {
+      get: (url: string) => Promise<unknown>; post: () => Promise<unknown>
+    } })._axiosInstance
+    http(yaci).get = async (url) => ({ status: 200, data: url.endsWith('?page=1') ? [{ amount: null }] : [] })
+    http(koios).post = async () => ({ status: 200, data: [{ utxo_set: [{ value: '10', asset_list: null }] }] })
+    http(bf).get = async (url) => {
+      if (url.startsWith('scripts/')) throw new Error('Script lookup failed')
+      const row = { reference_script_hash: 'aa'.repeat(28), amount: [{ unit: 'lovelace', quantity: '10' }] }
+      return { status: 200, data: url.endsWith('?page=1') ? [row] : [] }
+    }
+    for (const provider of [yaci, koios, bf]) {
+      await expect(readAddressLovelace(provider, address)).rejects.toThrow()
+    }
+    http(yaci).get = async (url) => ({ status: 200, data: url.endsWith('?page=1') ? [{ amount: [] }] : [] })
+    await expect(readAddressLovelace(yaci, address)).rejects.toThrow(PROVIDER_TROUBLE_MESSAGE)
+    http(koios).post = async () => ({ status: 200, data: [{ utxo_set: [] }] })
+    await expect(readAddressLovelace(koios, address)).resolves.toBe(0n)
+  })
+
+  it('does not show zero or request faucet funds on a failed devnet wallet balance read', async () => {
+    const config = { kind: 'yaci' as const, url: 'http://127.0.0.1/api/v1' }
+    const provider = createChainProvider(config, 'preprod')
+    const axios = (provider as unknown as { _axiosInstance: { get: (url: string) => Promise<unknown> } })._axiosInstance
+    let topUps = 0
+    const options = {
+      config, provider, devnetServiceUrl: '/devnet-api',
+      fetch: async () => { ++topUps; return new Response('', { status: 500 }) },
+    }
+    const timeout = async () => { throw new Error('TimeoutError') }
+    axios.get = timeout
+    await expect(createDevnetWallet(options)).rejects.toThrow('TimeoutError')
+    const funded = async (url: string) => ({
+      status: 200, data: url.endsWith('?page=1') ? [{ amount: [{ unit: 'lovelace', quantity: 50_000_000 }] }] : [],
+    })
+    axios.get = funded
+    const { wallet } = await createDevnetWallet(options)
+    axios.get = timeout
+    await expect(wallet.getLovelace()).rejects.toThrow('TimeoutError')
+    axios.get = async () => ({ status: 200, data: [] })
+    await expect(wallet.getLovelace()).resolves.toBe('0')
+    const pages: string[] = []
+    axios.get = async (url) => { pages.push(url); return funded(url) }
+    await expect(wallet.getLovelace()).resolves.toBe('50000000')
+    expect(pages).toHaveLength(2) // The funded page and its terminal empty page, once each.
+    expect(topUps).toBe(0)
   })
 
   it('maps Demeter 401 and 403 to the Demeter key message without leaking the key (including fetchAddressUTxOs)', async () => {

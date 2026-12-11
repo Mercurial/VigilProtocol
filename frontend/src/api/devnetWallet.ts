@@ -7,6 +7,7 @@ import type { ConnectedWallet } from './live'
 import {
   DEVNET_UNREACHABLE_MESSAGE,
   isLocalDevnetProvider,
+  readAddressLovelace,
   type ProviderConfig,
   type StorageLike,
 } from './provider'
@@ -57,14 +58,6 @@ function saveStoredMnemonic(storage: StorageLike | undefined, words: string[]): 
   }
 }
 
-async function readAddressLovelace(provider: VigilProvider, address: string): Promise<bigint> {
-  const utxos = await provider.fetchAddressUTxOs(address).catch(() => [])
-  return utxos.reduce((sum, u) => {
-    const coin = u.output.amount.find((a) => a.unit === 'lovelace')?.quantity ?? '0'
-    return sum + BigInt(coin)
-  }, 0n)
-}
-
 // Must outlast devnet-service's 30s faucet timeout plus its one retry on 5xx.
 const TOPUP_REQUEST_TIMEOUT_MS = 65_000
 
@@ -105,7 +98,9 @@ async function waitForBalanceAtLeast(
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    if ((await readAddressLovelace(provider, address)) >= target) return
+    // A transient failure after the faucet accepted a request only retries the read.
+    const current = await readAddressLovelace(provider, address).catch(() => null)
+    if (current !== null && current >= target) return
     await new Promise<void>((r) => setTimeout(r, 1_000))
   }
   throw new Error('Timed out waiting for devnet test ADA top-up to appear on chain.')
@@ -136,12 +131,14 @@ export async function createDevnetWallet(options: CreateDevnetWalletOptions): Pr
   await meshWallet.init()
   const address = await meshWallet.getChangeAddress()
 
-  const topUp = async (ada = DEFAULT_DEVNET_TOPUP_ADA): Promise<void> => {
-    const before = await readAddressLovelace(options.provider, address)
+  const fund = async (before: bigint, ada: number): Promise<void> => {
     const target = before + BigInt(Math.round(ada)) * 1_000_000n
     await requestTopUp(address, ada, options.devnetServiceUrl, fetchImpl)
     await waitForBalanceAtLeast(options.provider, address, target)
   }
+
+  const topUp = async (ada = DEFAULT_DEVNET_TOPUP_ADA) =>
+    fund(await readAddressLovelace(options.provider, address), ada)
 
   // Auto-fund a fresh or empty devnet wallet with 10,000 test ADA on first connect.
   // Persist a newly brewed mnemonic only after initial funding succeeds so a dead
@@ -150,7 +147,7 @@ export async function createDevnetWallet(options: CreateDevnetWalletOptions): Pr
   if (initialAda > 0) {
     const current = await readAddressLovelace(options.provider, address)
     if (current < 10_000_000n) {
-      await topUp(initialAda)
+      await fund(current, initialAda)
     }
   }
   if (!stored) {

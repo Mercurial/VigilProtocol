@@ -907,6 +907,21 @@ describe('shell chrome', () => {
     expectNoDeposit()
   })
 
+  it('keeps Try again available if the wallet balance fails after the confirmed account check', async () => {
+    const { confirmOpen, expectNoDeposit } = await setupOpening()
+    vi.mocked(api.getAccount).mockResolvedValue(makeAccount())
+    await confirmOpen()
+    const sessions = vi.mocked(api.getSession).mockClear().mockRejectedValueOnce(new Error('TimeoutError'))
+    await press('Deposit ADA')
+    expect(container.querySelector('.dialog')?.textContent).toContain('Could not check your wallet balance.')
+    expect(container.querySelector('.dialog #amount')).toBeNull()
+    await press('Try again')
+    expect(sessions.mock.calls).toEqual([[{ restore: false }], [{ restore: false }]])
+    expect(container.querySelector<HTMLInputElement>('.dialog #amount')?.value).toBe('')
+    expect(api.open).toHaveBeenCalledTimes(1)
+    expectNoDeposit()
+  })
+
   it('keeps a confirmed opening actionable after required reads fail or return the wrong account', async () => {
     const { confirmOpen, expectNoDeposit } = await setupOpening()
     vi.mocked(api.getAccount).mockResolvedValueOnce(null)

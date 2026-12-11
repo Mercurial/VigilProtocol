@@ -372,7 +372,6 @@ export interface TxCtx {
   group?: PoolGroup
   startPool?: Pool
   feeBps?: number
-  bindDepositToAccount?: boolean
 }
 
 const TITLES: Record<TxKind, string> = {
@@ -483,7 +482,7 @@ export function TxDialog({
   }
   const amount = needsAmount && parsed !== null && !amountError ? parsed : null
   const reclaimAll = kind === 'reclaim' && amount !== null && (maxSelected || amount === most)
-  const depositAccountAddress = ctx.bindDepositToAccount ? ctx.account?.address : undefined
+  const depositAccountAddress = kind === 'deposit' ? ctx.account?.address : undefined
   const { address, network, walletId } = session
   const depositTarget = useMemo(() => depositAccountAddress ? { accountAddress: depositAccountAddress, walletId, network, address } : undefined,
     [depositAccountAddress, walletId, network, address])

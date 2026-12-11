@@ -567,8 +567,8 @@ function installProviderHttpGuards(
   }
 }
 
-/** Mesh's browser providers can turn failed address reads into []. Account discovery
- * needs to distinguish that from a verified empty address. Scope the guard to this read. */
+/** Mesh can turn failed address reads into []. Both account and local wallet
+ * balances must distinguish that from a verified empty address. */
 export async function fetchVerifiedAccountUtxos(provider: VigilProvider, address: string) {
   const proto: VigilProvider | null = provider instanceof BlockfrostProvider ? BlockfrostProvider.prototype
     : provider instanceof YaciProvider ? YaciProvider.prototype
@@ -585,15 +585,24 @@ export async function fetchVerifiedAccountUtxos(provider: VigilProvider, address
   }
   const scopedAxios = Object.create(axios) as AxiosLike
   let failure: { reason: unknown } | undefined
+  let expectedUtxos = 0
   scopedAxios[method] = async (...args) => {
     const url = args[0]
     const queryingAddress = koios ? url === 'address_info' : typeof url === 'string' && url.startsWith(`addresses/${address}/utxos?`)
     try {
       const response = await request(...args) as { status?: number; data?: unknown }
-      if (queryingAddress && (!Array.isArray(response.data) ||
-          (response.status !== 200 && !(provider instanceof BlockfrostProvider && response.status === 202)) ||
-          (koios && !response.data.every((row) => Array.isArray(row?.utxo_set))))) {
-        throw new Error('Invalid provider response while checking the account balance.')
+      if (queryingAddress) {
+        if (!Array.isArray(response.data) ||
+            (response.status !== 200 && !(provider instanceof BlockfrostProvider && response.status === 202))) {
+          throw new Error(PROVIDER_TROUBLE_MESSAGE)
+        }
+        // One decoded output per row, including every page. Koios groups outputs by address.
+        if (koios) {
+          for (const row of response.data) {
+            if (!Array.isArray(row?.utxo_set)) throw new Error(PROVIDER_TROUBLE_MESSAGE)
+            expectedUtxos += row.utxo_set.length
+          }
+        } else expectedUtxos += response.data.length
       }
       return response
     } catch (e) {
@@ -609,7 +618,19 @@ export async function fetchVerifiedAccountUtxos(provider: VigilProvider, address
   ;(scopedProvider as unknown as { _axiosInstance: AxiosLike })._axiosInstance = scopedAxios
   const utxos = await proto.fetchAddressUTxOs.call(scopedProvider, address)
   if (failure) throw failure.reason
+  // Mesh also swallows decoding errors, e.g. a failed reference-script lookup.
+  if (utxos.length !== expectedUtxos) throw new Error(PROVIDER_TROUBLE_MESSAGE)
   return utxos
+}
+
+export async function readAddressLovelace(provider: VigilProvider, address: string): Promise<bigint> {
+  const utxos = await fetchVerifiedAccountUtxos(provider, address)
+  return utxos.reduce((sum, u) => {
+    const amount = u.output?.amount
+    const quantity = Array.isArray(amount) ? amount.find((a) => a?.unit === 'lovelace')?.quantity : undefined
+    if (quantity == null || !/^\d+$/.test(quantity)) throw new Error(PROVIDER_TROUBLE_MESSAGE)
+    return sum + BigInt(quantity)
+  }, 0n)
 }
 
 export function createChainProvider(

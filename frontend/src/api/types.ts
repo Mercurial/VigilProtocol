@@ -153,7 +153,7 @@ export interface BuildTxOptions {
   lovelace?: bigint | 'all'
   groupId?: string
   poolId?: string
-  /** Bind a deposit continued from a confirmed opening to the checked owner and account. */
+  /** Bind the review to the wallet and destination shown in the dialog. */
   depositTarget?: DepositTarget
 }
 
