@@ -2,6 +2,8 @@
 import { BlockfrostProvider, KoiosProvider, YaciProvider } from '@meshsdk/core'
 import {
   blockfrostPoolSource,
+  demeterUrl,
+  isValidDemeterApiKey,
   koiosPoolSource,
   type MetadataLabelSource,
   type PoolSource,
@@ -12,6 +14,7 @@ import type { Network } from './types'
 export const PROVIDER_STORAGE_KEY = 'vigil.provider.v1'
 
 export type ProviderConfig =
+  | { kind: 'demeter'; apiKey: string }
   | { kind: 'blockfrost'; projectId: string }
   | { kind: 'koios'; url?: string; token?: string }
   | { kind: 'blockfrost-url'; url: string }
@@ -33,14 +36,36 @@ export type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 
 export interface EnvLike {
   VITE_INDEXER_URL?: string
+  VITE_DEMETER_API_KEY?: string
   VITE_BLOCKFROST_PROJECT_ID?: string
   VITE_BLOCKFROST_URL?: string
   VITE_KOIOS_URL?: string
   VITE_KOIOS_TOKEN?: string
 }
 
+export interface RateLimitRetryOptions {
+  /** Backoff delays in ms between retries after HTTP 429 (default [1_000, 2_000, 4_000]). */
+  delaysMs?: readonly number[]
+  /** Optional custom sleep for tests. */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
+  /** Optional clock for HTTP-date Retry-After headers. */
+  now?: () => number
+}
+
+export const RATE_LIMIT_RETRY_DELAYS_MS: readonly number[] = [1_000, 2_000, 4_000]
+const MAX_RETRY_AFTER_MS = 30_000
+
 function browserStorage(): StorageLike | undefined {
   return typeof globalThis !== 'undefined' && 'localStorage' in globalThis ? globalThis.localStorage : undefined
+}
+
+export function validateDemeterKey(raw: string): string | null {
+  const key = raw.trim()
+  if (!key) return 'Enter a Demeter API key.'
+  if (!isValidDemeterApiKey(key)) {
+    return 'Enter a valid Demeter API key (1 to 63 letters, digits, underscores, or hyphens, not starting or ending with a hyphen).'
+  }
+  return null
 }
 
 export function loadStoredProvider(storage: StorageLike | undefined = browserStorage()): ProviderConfig | null {
@@ -50,6 +75,9 @@ export function loadStoredProvider(storage: StorageLike | undefined = browserSto
     if (!raw) return null
     const parsed = JSON.parse(raw) as Partial<ProviderConfig> | null
     if (!parsed || typeof parsed !== 'object') return null
+    if (parsed.kind === 'demeter' && typeof parsed.apiKey === 'string' && parsed.apiKey.trim()) {
+      return { kind: 'demeter', apiKey: parsed.apiKey.trim() }
+    }
     if (parsed.kind === 'blockfrost' && typeof parsed.projectId === 'string' && parsed.projectId.trim()) {
       return { kind: 'blockfrost', projectId: parsed.projectId.trim() }
     }
@@ -81,9 +109,13 @@ export function clearStoredProvider(storage: StorageLike | undefined = browserSt
   storage?.removeItem(PROVIDER_STORAGE_KEY)
 }
 
+// Precedence: local devnet first (matches off-chain), then Demeter (preferred public
+// browser provider), then Blockfrost, Blockfrost URL, and Koios (matching off-chain order).
 export function loadEnvProvider(env: EnvLike = import.meta.env as EnvLike): ProviderConfig | null {
   const indexerUrl = (env.VITE_INDEXER_URL ?? '').trim()
   if (indexerUrl) return { kind: 'yaci', url: indexerUrl }
+  const demeterKey = (env.VITE_DEMETER_API_KEY ?? '').trim()
+  if (demeterKey) return { kind: 'demeter', apiKey: demeterKey }
   const projectId = (env.VITE_BLOCKFROST_PROJECT_ID ?? '').trim()
   if (projectId) return { kind: 'blockfrost', projectId }
   const bfUrl = (env.VITE_BLOCKFROST_URL ?? '').trim()
@@ -106,6 +138,7 @@ export function resolveProvider(
 export function providerLabel(config: ProviderConfig | null): string {
   if (!config) return 'Not configured'
   switch (config.kind) {
+    case 'demeter': return 'Demeter'
     case 'blockfrost': return 'Blockfrost'
     case 'blockfrost-url': return 'Blockfrost (URL)'
     case 'koios': return 'Koios'
@@ -118,6 +151,9 @@ const PROVIDER_HTTP_TIMEOUT_MS = 15_000
 export const PROVIDER_TROUBLE_MESSAGE =
   'The provider answered with stale or broken data. Nothing was sent. Try again in a few seconds.'
 
+export const RATE_LIMIT_MESSAGE =
+  'The provider is limiting requests. Nothing was sent. Try again in a moment.'
+
 export const FUNDS_CHANGED_MESSAGE =
   "Your wallet's funds changed since you reviewed this transaction. Nothing was sent."
 
@@ -126,6 +162,28 @@ export const EPOCH_REWARD_CHANGED_MESSAGE =
 
 export const REVIEW_EXPIRED_MESSAGE =
   'The transaction figures were out of date. Nothing was sent.'
+
+export function demeterAuthErrorMessage(network: Network): string {
+  return `Demeter did not accept this key for ${network}.`
+}
+
+// Redact Demeter API keys sitting in hostnames (`<key>.cardano-<net>.<svc>.demeter.run`)
+// and any bare `dmtr_...` token before text reaches the UI or console.
+const DEMETER_HOST_KEY_RE =
+  /(^|[^A-Za-z0-9_.-])([A-Za-z0-9_-]+)(\.cardano-[a-z0-9-]+\.[a-z0-9-]+\.demeter\.run\b)/gi
+const DMTR_TOKEN_RE = /\bdmtr_[A-Za-z0-9_-]+/gi
+
+/** Strip Demeter API keys (from hostnames or bare `dmtr_...` tokens) before text reaches the UI or console. */
+export function redactSecrets(text: string): string {
+  return text
+    .replace(DEMETER_HOST_KEY_RE, '$1[redacted]$3')
+    .replace(DMTR_TOKEN_RE, '[redacted]')
+}
+
+/** Extract a display-safe, secret-redacted message from any thrown value. */
+export function safeErrorMessage(err: unknown): string {
+  return redactSecrets(err instanceof Error ? err.message : String(err))
+}
 
 // Ledger errors when a reward withdrawal or deregistration fails because the rewards balance changed after building.
 const EPOCH_REWARD_PATTERNS: readonly RegExp[] = [
@@ -228,20 +286,215 @@ export function koiosBaseUrl(
   return raw || publicUrl
 }
 
-function applyAxiosTimeout(provider: VigilProvider, timeoutMs = PROVIDER_HTTP_TIMEOUT_MS): void {
-  const defaults = (provider as unknown as { _axiosInstance?: { defaults?: { timeout?: number } } })
-    ._axiosInstance?.defaults
-  if (defaults) defaults.timeout = timeoutMs
+export function blockfrostBaseUrl(
+  config: Extract<ProviderConfig, { kind: 'demeter' | 'blockfrost' | 'blockfrost-url' | 'yaci' }>,
+  network: Network,
+): string {
+  if (config.kind === 'demeter') return demeterUrl(network, config.apiKey)
+  if (config.kind === 'blockfrost') return `https://cardano-${network}.blockfrost.io/api/v0`
+  return config.url.replace(/\/+$/, '')
+}
+
+/** Parse an HTTP `Retry-After` header (delta-seconds or HTTP-date) into clamped ms, or null if invalid. */
+export function parseRetryAfterMs(headerValue: unknown, nowMs = Date.now()): number | null {
+  if (headerValue === undefined || headerValue === null) return null
+  const raw = Array.isArray(headerValue) ? String(headerValue[0] ?? '') : String(headerValue)
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const secs = Number(trimmed)
+    if (Number.isFinite(secs) && secs >= 0) {
+      return Math.min(Math.round(secs * 1000), MAX_RETRY_AFTER_MS)
+    }
+  }
+  const dateMs = Date.parse(trimmed)
+  if (Number.isFinite(dateMs)) {
+    return Math.min(Math.max(0, dateMs - nowMs), MAX_RETRY_AFTER_MS)
+  }
+  return null
+}
+
+function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(signal.reason ?? new Error('Aborted'))
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(signal?.reason ?? new Error('Aborted'))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+/** True when a request is a read or tx evaluation that may be safely retried on HTTP 429 (never tx submit). */
+export function isRetryableRateLimitRequest(method?: string, url?: string): boolean {
+  const u = (url ?? '').toLowerCase()
+  if (u.includes('tx/submit') || u.includes('submittx')) return false
+  const m = (method ?? 'get').toLowerCase()
+  if (m === 'get' || m === 'head') return true
+  if (m === 'post') {
+    return (
+      u.includes('utils/txs/evaluate') ||
+      u.includes('account_info') ||
+      u.includes('account_rewards') ||
+      u.includes('address_info') ||
+      u.includes('address_utxos') ||
+      u.includes('pool_info') ||
+      u.includes('tx_info') ||
+      u.includes('tx_utxos') ||
+      u.includes('tx_metadata') ||
+      u.includes('ogmios')
+    )
+  }
+  return false
+}
+
+/** Wrap `fetch` to retry HTTP 429 on reads and evaluation with exponential backoff, honouring `Retry-After`. */
+export function createRetryFetch(
+  fetchImpl: typeof fetch,
+  options?: RateLimitRetryOptions,
+): typeof fetch {
+  const delays = options?.delaysMs ?? RATE_LIMIT_RETRY_DELAYS_MS
+  const sleep = options?.sleep ?? defaultSleep
+  const now = options?.now ?? Date.now
+
+  return (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    const method = init?.method ?? (typeof input === 'object' && 'method' in input ? input.method : 'GET')
+    const retryable = isRetryableRateLimitRequest(method, url)
+    const signal = init?.signal ?? undefined
+
+    for (let attempt = 0; ; attempt++) {
+      const res = await fetchImpl(input, init)
+      if (res.status !== 429 || !retryable || attempt >= delays.length) {
+        return res
+      }
+      const retryAfter = parseRetryAfterMs(res.headers?.get?.('retry-after'), now())
+      const waitMs = retryAfter ?? delays[attempt]!
+      await sleep(waitMs, signal)
+    }
+  }) as typeof fetch
+}
+
+type AxiosLike = {
+  defaults?: { timeout?: number; headers?: Record<string, unknown> }
+  interceptors?: {
+    response?: {
+      use: (
+        onFulfilled: (res: unknown) => unknown,
+        onRejected: (err: unknown) => Promise<unknown>,
+      ) => unknown
+    }
+  }
+  request?: (config: Record<string, unknown>) => Promise<unknown>
+}
+
+function getHeaderCaseInsensitive(headers: unknown, name: string): unknown {
+  if (!headers || typeof headers !== 'object') return undefined
+  const lower = name.toLowerCase()
+  for (const [k, v] of Object.entries(headers as Record<string, unknown>)) {
+    if (k.toLowerCase() === lower) return v
+  }
+  return undefined
+}
+
+function makeStatusError(status: number): Error & { status: number } {
+  return Object.assign(new Error(`HTTP ${status}`), { status })
+}
+
+function installProviderHttpGuards(
+  provider: VigilProvider,
+  options?: RateLimitRetryOptions,
+  timeoutMs = PROVIDER_HTTP_TIMEOUT_MS,
+): void {
+  const axiosInstance = (provider as unknown as { _axiosInstance?: AxiosLike })._axiosInstance
+  if (!axiosInstance) return
+  if (axiosInstance.defaults) axiosInstance.defaults.timeout = timeoutMs
+
+  const delays = options?.delaysMs ?? RATE_LIMIT_RETRY_DELAYS_MS
+  const sleep = options?.sleep ?? defaultSleep
+  const now = options?.now ?? Date.now
+  const fatalByPath = new Map<string, Error>()
+
+  axiosInstance.interceptors?.response?.use(
+    (res) => {
+      const cfg = (res as { config?: { url?: string } })?.config
+      if (typeof cfg?.url === 'string') {
+        const pathPrefix = cfg.url.split('?')[0]!.replace(/^\/+/, '')
+        fatalByPath.delete(pathPrefix)
+      }
+      return res
+    },
+    async (error: unknown) => {
+      const errObj = error as {
+        config?: Record<string, unknown> & { method?: string; url?: string; __vigilRetryCount?: number }
+        response?: { status?: number; headers?: Record<string, unknown> }
+      }
+      const status = errObj?.response?.status
+      const cfg = errObj?.config
+      if (
+        status === 429 &&
+        cfg &&
+        typeof axiosInstance.request === 'function' &&
+        isRetryableRateLimitRequest(cfg.method, cfg.url)
+      ) {
+        const attempt = typeof cfg.__vigilRetryCount === 'number' ? cfg.__vigilRetryCount : 0
+        if (attempt < delays.length) {
+          cfg.__vigilRetryCount = attempt + 1
+          const retryAfter = parseRetryAfterMs(
+            getHeaderCaseInsensitive(errObj.response?.headers, 'retry-after'),
+            now(),
+          )
+          const waitMs = retryAfter ?? delays[attempt]!
+          await sleep(waitMs)
+          return axiosInstance.request(cfg)
+        }
+      }
+      // MeshJS BlockfrostProvider.fetchAddressUTxOs catches all errors and returns []; record
+      // auth/rate-limit failures so the wrapper below rethrows them instead of looking like an empty address.
+      if ((status === 401 || status === 403 || status === 429) && typeof cfg?.url === 'string') {
+        const pathPrefix = cfg.url.split('?')[0]!.replace(/^\/+/, '')
+        if (pathPrefix.startsWith('addresses/') && pathPrefix.includes('/utxos')) {
+          fatalByPath.set(pathPrefix, makeStatusError(status))
+        }
+      }
+      return Promise.reject(error)
+    },
+  )
+
+  if (provider instanceof BlockfrostProvider) {
+    const origFetchAddressUTxOs = provider.fetchAddressUTxOs.bind(provider)
+    provider.fetchAddressUTxOs = async (address: string, asset?: string) => {
+      const prefix = `addresses/${address}/utxos${asset !== undefined ? `/${asset}` : ''}`
+      const before = fatalByPath.get(prefix)
+      const result = await origFetchAddressUTxOs(address, asset)
+      const after = fatalByPath.get(prefix)
+      if (after !== undefined && after !== before) {
+        fatalByPath.delete(prefix)
+        throw after
+      }
+      return result
+    }
+  }
 }
 
 export function createChainProvider(
   config: ProviderConfig,
   network: Network,
   origin: string | undefined = browserOrigin(),
+  retryOptions?: RateLimitRetryOptions,
 ): VigilProvider {
   if (config.kind === 'yaci') {
     const provider = new YaciProvider(config.url)
-    applyAxiosTimeout(provider)
+    installProviderHttpGuards(provider, retryOptions)
+    return provider
+  }
+  if (config.kind === 'demeter') {
+    const provider = new BlockfrostProvider(demeterUrl(network, config.apiKey))
+    installProviderHttpGuards(provider, retryOptions)
     return provider
   }
   if (config.kind === 'blockfrost') {
@@ -249,12 +502,12 @@ export function createChainProvider(
       throw new Error(`Blockfrost project id must match network "${network}".`)
     }
     const provider = new BlockfrostProvider(config.projectId)
-    applyAxiosTimeout(provider)
+    installProviderHttpGuards(provider, retryOptions)
     return provider
   }
   if (config.kind === 'blockfrost-url') {
     const provider = new BlockfrostProvider(config.url)
-    applyAxiosTimeout(provider)
+    installProviderHttpGuards(provider, retryOptions)
     return provider
   }
   const url = koiosBaseUrl(config, network, origin)
@@ -275,7 +528,7 @@ export function createChainProvider(
       delete headers.Authorization
     }
   }
-  applyAxiosTimeout(provider)
+  installProviderHttpGuards(provider, retryOptions)
   return provider
 }
 
@@ -284,18 +537,20 @@ export function createBrowserPoolSource(
   network: Network,
   fetchImpl?: typeof fetch,
   origin: string | undefined = browserOrigin(),
+  retryOptions?: RateLimitRetryOptions,
 ): PoolSource | null {
   if (config.kind === 'yaci') return null
+  const wrappedFetch = createRetryFetch(fetchImpl ?? globalThis.fetch, retryOptions)
   if (config.kind === 'koios') {
-    return koiosPoolSource(koiosBaseUrl(config, network, origin), config.token, { network, fetch: fetchImpl })
+    return koiosPoolSource(koiosBaseUrl(config, network, origin), config.token, { network, fetch: wrappedFetch })
   }
   if (config.kind === 'blockfrost') {
-    return blockfrostPoolSource(`https://cardano-${network}.blockfrost.io/api/v0`, config.projectId, {
+    return blockfrostPoolSource(blockfrostBaseUrl(config, network), config.projectId, {
       network,
-      fetch: fetchImpl,
+      fetch: wrappedFetch,
     })
   }
-  return blockfrostPoolSource(config.url, undefined, { network, fetch: fetchImpl })
+  return blockfrostPoolSource(blockfrostBaseUrl(config, network), undefined, { network, fetch: wrappedFetch })
 }
 
 export function createBrowserMetadataSource(
@@ -310,11 +565,84 @@ export function createBrowserMetadataSource(
   if (config.kind === 'blockfrost') {
     return {
       kind: 'blockfrost',
-      url: `https://cardano-${network}.blockfrost.io/api/v0`,
+      url: blockfrostBaseUrl(config, network),
       projectId: config.projectId,
     }
   }
-  return { kind: 'blockfrost', url: config.url }
+  return { kind: 'blockfrost', url: blockfrostBaseUrl(config, network) }
+}
+
+function unwrapJsonObject(s: string): Record<string, unknown> | null {
+  const trimmed = s.trim()
+  if (!trimmed.startsWith('{')) return null
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null
+  } catch {
+    return null
+  }
+}
+
+function hasHttpStatus(err: unknown, codes: readonly number[]): boolean {
+  const wanted = new Set(codes)
+  const codePattern = new RegExp(`\\b(?:HTTP|status(?:\\s+code)?)\\s+(?:${codes.join('|')})\\b`, 'i')
+  const want429 = wanted.has(429)
+  const seen = new Set<unknown>()
+  const queue: unknown[] = [err]
+
+  while (queue.length > 0) {
+    const cur = queue.shift()
+    if (cur === undefined || cur === null) continue
+    if (typeof cur === 'object') {
+      if (seen.has(cur)) continue
+      seen.add(cur)
+    }
+    if (typeof cur === 'string') {
+      if (codePattern.test(cur)) return true
+      if (want429 && /\btoo many requests\b/i.test(cur)) return true
+      const parsed = unwrapJsonObject(cur)
+      if (parsed) {
+        queue.push(parsed)
+        continue
+      }
+      // Handle prefixes like `script evaluation failed: {"status":429,...}` from MeshJS TxBuildError.
+      const braceIdx = cur.indexOf('{')
+      if (braceIdx > 0) {
+        const tail = unwrapJsonObject(cur.slice(braceIdx))
+        if (tail) queue.push(tail)
+      }
+      continue
+    }
+    if (cur instanceof Error) {
+      const statusProp = (cur as { status?: unknown }).status
+      if (typeof statusProp === 'number' && wanted.has(statusProp)) return true
+      if (cur.message) queue.push(cur.message)
+      if (cur.cause !== undefined) queue.push(cur.cause)
+      continue
+    }
+    if (typeof cur === 'object') {
+      const rec = cur as {
+        status?: unknown
+        status_code?: unknown
+        response?: { status?: unknown; data?: unknown }
+        data?: unknown
+        message?: unknown
+        info?: unknown
+        cause?: unknown
+      }
+      if (typeof rec.status === 'number' && wanted.has(rec.status)) return true
+      if (typeof rec.status_code === 'number' && wanted.has(rec.status_code)) return true
+      if (typeof rec.response?.status === 'number' && wanted.has(rec.response.status)) return true
+      if (rec.response?.data !== undefined) queue.push(rec.response.data)
+      if (rec.data !== undefined) queue.push(rec.data)
+      if (rec.message !== undefined) queue.push(rec.message)
+      if (rec.info !== undefined) queue.push(rec.info)
+      if (rec.cause !== undefined) queue.push(rec.cause)
+    }
+  }
+  return false
 }
 
 function collectErrorTexts(err: unknown): string[] {
@@ -383,23 +711,11 @@ export function isInputsSpentError(err: unknown): boolean {
 
 /** True when a submit error is recognisably a Cardano ledger rejection (not a transient/broken backend). */
 export function isRecognisedLedgerRejection(err: unknown): boolean {
+  if (hasHttpStatus(err, [401, 403, 429, 500, 502, 503, 504])) return false
   const texts = collectErrorTexts(err)
   if (texts.some((t) => TRANSIENT_BACKEND_PATTERNS.some((re) => re.test(t)))) return false
   if (texts.some((t) => EPOCH_REWARD_PATTERNS.some((re) => re.test(t)))) return true
   return texts.some((t) => LEDGER_REJECTION_PATTERNS.some((re) => re.test(t)))
-}
-
-function unwrapJsonObject(s: string): Record<string, unknown> | null {
-  const trimmed = s.trim()
-  if (!trimmed.startsWith('{')) return null
-  try {
-    const parsed: unknown = JSON.parse(trimmed)
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null
-  } catch {
-    return null
-  }
 }
 
 /** Extract the innermost human-readable detail message from a nested provider, Blockfrost, or wallet error. */
@@ -421,7 +737,7 @@ export function extractErrorDetail(err: unknown): string {
         cur = parsed
         continue
       }
-      return cur.message
+      return redactSecrets(cur.message)
     }
     if (typeof cur === 'string') {
       const parsed = unwrapJsonObject(cur)
@@ -429,7 +745,7 @@ export function extractErrorDetail(err: unknown): string {
         cur = parsed
         continue
       }
-      return cur
+      return redactSecrets(cur)
     }
     if (typeof cur === 'object') {
       const rec = cur as {
@@ -465,26 +781,45 @@ export function extractErrorDetail(err: unknown): string {
         continue
       }
       try {
-        return JSON.stringify(cur)
+        return redactSecrets(JSON.stringify(cur))
       } catch {
-        return String(cur)
+        return redactSecrets(String(cur))
       }
     }
-    return String(cur)
+    return redactSecrets(String(cur))
   }
-  return String(cur)
+  return redactSecrets(String(cur))
 }
 
-/** Map stale/broken/unreachable provider errors to plain user messages (never exposing URLs or keys). */
-export function formatBrowserProviderError(err: unknown, config: ProviderConfig | null): Error {
+/** Map auth, rate-limit, stale/broken, and unreachable provider errors to plain, secret-redacted messages. */
+export function formatBrowserProviderError(
+  err: unknown,
+  config: ProviderConfig | null,
+  network: Network = 'preprod',
+): Error {
+  if (config?.kind === 'demeter' && hasHttpStatus(err, [401, 403])) {
+    return new Error(demeterAuthErrorMessage(network))
+  }
+  if (hasHttpStatus(err, [429])) {
+    return new Error(RATE_LIMIT_MESSAGE)
+  }
   const texts = collectErrorTexts(err)
   if (texts.some((t) => PROVIDER_TROUBLE_PATTERNS.some((re) => re.test(t)))) {
-    return new Error(PROVIDER_TROUBLE_MESSAGE, { cause: err })
+    return new Error(PROVIDER_TROUBLE_MESSAGE)
   }
   if (texts.some((t) => UNREACHABLE_PATTERNS.some((re) => re.test(t)))) {
-    return new Error(`Could not reach ${providerLabel(config)} provider. Check your provider settings or try again.`, {
-      cause: err,
-    })
+    return new Error(
+      `Could not reach ${providerLabel(config)} provider. Check your provider settings or try again.`,
+    )
   }
-  return err instanceof Error ? err : new Error(texts[0] ?? String(err))
+  const raw = err instanceof Error ? err.message : (texts[0] ?? String(err))
+  const clean = redactSecrets(raw)
+  if (err instanceof Error && clean === err.message && err.cause === undefined) {
+    return err
+  }
+  const out = new Error(clean)
+  if (err instanceof Error && err.name && err.name !== 'Error') {
+    out.name = err.name
+  }
+  return out
 }

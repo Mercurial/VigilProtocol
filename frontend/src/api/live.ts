@@ -48,9 +48,11 @@ import {
   type VigilDeployment,
 } from './deployment'
 import {
+  blockfrostBaseUrl,
   createBrowserMetadataSource,
   createBrowserPoolSource,
   createChainProvider,
+  createRetryFetch,
   EPOCH_REWARD_CHANGED_MESSAGE,
   extractErrorDetail,
   formatBrowserProviderError,
@@ -63,8 +65,11 @@ import {
   PROVIDER_TROUBLE_MESSAGE,
   type ProviderConfig,
   providerLabel,
+  RATE_LIMIT_MESSAGE,
+  type RateLimitRetryOptions,
   resolveProvider,
   REVIEW_EXPIRED_MESSAGE,
+  safeErrorMessage,
   type StorageLike,
 } from './provider'
 import {
@@ -146,6 +151,7 @@ export interface LiveApiDeps {
   walletBridge?: WalletBridge
   storage?: StorageLike
   fetch?: typeof fetch
+  rateLimitRetry?: RateLimitRetryOptions
   networkInput?: NetworkInput
   confirmIntervalMs?: number
   confirmTimeoutMs?: number
@@ -358,10 +364,7 @@ async function fetchRewardHistory(
       )
     }
 
-    const base =
-      config.kind === 'blockfrost'
-        ? `https://cardano-${network}.blockfrost.io/api/v0`
-        : config.url.replace(/\/+$/, '')
+    const base = blockfrostBaseUrl(config, network)
     const headers: Record<string, string> = { Accept: 'application/json' }
     if (config.kind === 'blockfrost') headers.project_id = config.projectId
     const res = await fetchJsonWithTimeout<
@@ -416,6 +419,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
   const storage = deps.storage ?? browserStorage()
   const walletBridge = deps.walletBridge ?? defaultWalletBridge
   const fetchImpl = deps.fetch ?? globalThis.fetch
+  const retryFetch = createRetryFetch(fetchImpl, deps.rateLimitRetry)
   const now = deps.now ?? Date.now
   const confirmIntervalMs = deps.confirmIntervalMs ?? CONFIRM_INTERVAL_MS
   const confirmTimeoutMs = deps.confirmTimeoutMs ?? CONFIRM_TIMEOUT_MS
@@ -509,7 +513,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     }
     const config = currentProviderConfig()
     if (!config) {
-      throw new Error('No chain provider configured. Open Provider settings to add Blockfrost or Koios.')
+      throw new Error('No chain provider configured. Open Provider settings to add Demeter, Blockfrost, or Koios.')
     }
     const key = JSON.stringify(config)
     if (cachedProvider && cachedProviderKey === key) {
@@ -518,7 +522,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     clearCache()
     const provider = deps.createProvider
       ? deps.createProvider(config, deployment.network)
-      : createChainProvider(config, deployment.network)
+      : createChainProvider(config, deployment.network, undefined, deps.rateLimitRetry)
     cachedProvider = provider
     cachedProviderKey = key
     return { config, provider }
@@ -527,7 +531,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
   function getPoolSource(config: ProviderConfig): PoolSource | null {
     return deps.createPoolSource
       ? deps.createPoolSource(config, deployment.network)
-      : createBrowserPoolSource(config, deployment.network, fetchImpl)
+      : createBrowserPoolSource(config, deployment.network, fetchImpl, undefined, deps.rateLimitRetry)
   }
 
   function getMetadataSource(config: ProviderConfig): MetadataLabelSource {
@@ -546,7 +550,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
         }
         return decodeSettings(utxo.output.plutusData).state.config
       } catch (err) {
-        throw formatBrowserProviderError(err, config)
+        throw formatBrowserProviderError(err, config, deployment.network)
       }
     })
   }
@@ -583,7 +587,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
           try {
             fetched = await source.fetchPools(uniqueIds)
           } catch (err) {
-            throw formatBrowserProviderError(err, config)
+            throw formatBrowserProviderError(err, config, deployment.network)
           }
         } else {
           fetched = uniqueIds.map((id) => syntheticDevnetMetrics(id, currentEpoch))
@@ -758,7 +762,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       }
       return await acc.close(wallet)
     } catch (err) {
-      throw formatBrowserProviderError(err, config)
+      throw formatBrowserProviderError(err, config, deployment.network)
     }
   }
 
@@ -790,7 +794,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
         e.name = TX_REJECTED
         throw e
       }
-      throw err instanceof Error ? err : new Error(String(err))
+      throw new Error(safeErrorMessage(err))
     }
 
     const signedTx = built.signedTx
@@ -804,22 +808,27 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     const mapSubmitRejection = (err: unknown): Error => {
       if ((kind === 'withdraw' || kind === 'close') && isEpochRewardSubmitError(err)) {
         clearAccountCache()
-        const e = new Error(EPOCH_REWARD_CHANGED_MESSAGE, { cause: err })
+        const e = new Error(EPOCH_REWARD_CHANGED_MESSAGE)
         e.name = EPOCH_REWARD_CHANGED
         return e
       }
       if (isInputsSpentError(err)) {
         clearAccountCache()
-        return new Error(FUNDS_CHANGED_MESSAGE, { cause: err })
+        return new Error(FUNDS_CHANGED_MESSAGE)
       }
-      const mapped = formatBrowserProviderError(err, config)
-      if (mapped.message === PROVIDER_TROUBLE_MESSAGE || mapped.message.startsWith('Could not reach ')) {
+      const mapped = formatBrowserProviderError(err, config, deployment.network)
+      if (
+        mapped.message === PROVIDER_TROUBLE_MESSAGE ||
+        mapped.message === RATE_LIMIT_MESSAGE ||
+        mapped.message.startsWith('Could not reach ') ||
+        mapped.message.startsWith('Demeter did not accept ')
+      ) {
         return mapped
       }
       const detail = extractErrorDetail(err)
-      const mappedDetail = formatBrowserProviderError(detail, config)
+      const mappedDetail = formatBrowserProviderError(detail, config, deployment.network)
       if (mappedDetail.message !== detail) return mappedDetail
-      return new Error(`Transaction rejected: ${detail}`, { cause: err })
+      return new Error(`Transaction rejected: ${detail}`)
     }
 
     const recordPending = (uncertain: boolean): void => {
@@ -840,13 +849,13 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       )
     }
 
-    const finishUnknown = async (message: string, cause?: unknown): Promise<TxResult> => {
+    const finishUnknown = async (message: string): Promise<TxResult> => {
       if (await checkTxSeenOnChain(provider, txHash)) {
         recordPending(false)
         return { txHash }
       }
       recordPending(true)
-      throw createSubmitUncertainError(txHash, message, cause)
+      throw createSubmitUncertainError(txHash, message)
     }
 
     const handleInputsSpent = async (err: unknown): Promise<TxResult> => {
@@ -868,7 +877,6 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     try {
       let walletTried = false
       let walletTimedOut = false
-      let walletErr: unknown = null
 
       if (wallet && typeof wallet.submitTx === 'function') {
         walletTried = true
@@ -878,7 +886,6 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
           walletReturned = await withDeadline(wallet.submitTx(signedTx), submitTimeoutMs, 'Wallet submit')
         } catch (err) {
           walletThrew = true
-          walletErr = err
           if (isTimeoutError(err)) walletTimedOut = true
           if (!walletTimedOut && isRecognisedLedgerRejection(err)) {
             if (isInputsSpentError(err)) {
@@ -931,7 +938,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
         throw mapSubmitRejection(providerErr)
       }
       const msg = `The transaction may have been sent (hash ${txHash}). Checking the network for it before letting you try again.`
-      return await finishUnknown(msg, providerErr ?? walletErr)
+      return await finishUnknown(msg)
     } finally {
       if (preparedTx?.built === built) preparedTx = null
     }
@@ -940,7 +947,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
   async function safeMetadataEntries(config: ProviderConfig): Promise<RawMetadataEntry[]> {
     try {
       return await cached('metadata', () =>
-        fetchVigilMetadataEntries(getMetadataSource(config), { fetch: fetchImpl }),
+        fetchVigilMetadataEntries(getMetadataSource(config), { fetch: retryFetch }),
       )
     } catch {
       return []
@@ -974,7 +981,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
           e.name = TX_REJECTED
           throw e
         }
-        throw err instanceof Error ? err : new Error(String(err))
+        throw new Error(safeErrorMessage(err))
       }
       const name = info?.name ?? walletId
       activeWallet = { id: walletId, name, wallet }
@@ -1053,7 +1060,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
           'Loading pools',
         )
       } catch (err) {
-        throw formatBrowserProviderError(err, config)
+        throw formatBrowserProviderError(err, config, deployment.network)
       }
     },
 
@@ -1100,7 +1107,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
           'Loading delegation',
         )
       } catch (err) {
-        throw formatBrowserProviderError(err, config)
+        throw formatBrowserProviderError(err, config, deployment.network)
       }
     },
 
@@ -1169,7 +1176,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
                 deployment.network,
                 matched.account.rewardAddress,
                 tickerFor,
-                fetchImpl,
+                retryFetch,
               ),
             )
 
@@ -1194,7 +1201,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
           'Loading account',
         )
       } catch (err) {
-        throw formatBrowserProviderError(err, config)
+        throw formatBrowserProviderError(err, config, deployment.network)
       }
     },
 
@@ -1250,7 +1257,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
           'Loading activity',
         )
       } catch (err) {
-        throw formatBrowserProviderError(err, config)
+        throw formatBrowserProviderError(err, config, deployment.network)
       }
     },
 
@@ -1280,7 +1287,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
           withdrawnLovelace,
         }
       } catch (err) {
-        throw formatBrowserProviderError(err, config)
+        throw formatBrowserProviderError(err, config, deployment.network)
       }
     },
 

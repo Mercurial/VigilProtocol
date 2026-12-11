@@ -13,6 +13,7 @@ import {
 } from "@meshsdk/core";
 
 import { Account, type AccountParams } from "./account.js";
+import { demeterUrl, isValidDemeterApiKey } from "./demeter.js";
 import type { MetadataLabelSource } from "./discovery.js";
 import {
   blockfrostPoolSource,
@@ -48,9 +49,7 @@ const KOIOS_NETWORK_BY_URL: Record<string, "api" | "preprod" | "preview"> = {
   "https://preview.koios.rest/api/v1": "preview",
 };
 
-// Demeter's Blockfrost-compatible API, authenticated by the key in the hostname.
-const demeterUrl = (network: Network, apiKey: string) =>
-  `https://${apiKey}.cardano-${network}.blockfrost-m1.demeter.run/api/v0`;
+export { demeterUrl, isValidDemeterApiKey };
 
 // How this project reaches the chain (precedence):
 //   1. INDEXER_URL (shared ../.env) -> local Yaci devnet

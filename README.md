@@ -94,9 +94,9 @@ Working today:
   metadata, account close with 2 ADA deposit refund, and partial and full
   deposit reclaim.
 - Web app (`frontend/`): React + Vite interface backed by `vigil-off-chain` and
-  MeshJS CIP-30 `BrowserWallet`, with live mode (user-supplied Blockfrost or
-  Koios provider) and demo mode (`/app?demo`), offline unit tests, and a
-  separate devnet live-mode end-to-end test (`just test-frontend-e2e`).
+  MeshJS CIP-30 `BrowserWallet`, with live mode (user-supplied Demeter,
+  Blockfrost, or Koios provider) and demo mode (`/app?demo`), offline unit tests,
+  and a separate devnet live-mode end-to-end test (`just test-frontend-e2e`).
 - [Preprod deployment](#preprod-deployment): Settings, a group of twelve
   preprod pools, and an operator service that has moved a demo account off a
   pool that stopped making blocks. The web app's live mode reads this
@@ -289,18 +289,19 @@ just frontend
 
 Live mode is the default and reads its network, Settings deployment, treasury,
 and fee from `frontend/src/deployment.json`, which holds Vigil's preprod deployment.
-Supply a Blockfrost project id or Koios endpoint/token in the app's **Provider**
-dialog (stored only in browser `localStorage`), or copy `frontend/.env.example`
-to `frontend/.env.local` and set `VITE_BLOCKFROST_PROJECT_ID`,
-`VITE_BLOCKFROST_URL`, `VITE_KOIOS_URL`, `VITE_KOIOS_TOKEN`, or
-`VITE_INDEXER_URL` (for a local devnet).
+Supply a Demeter API key, a Blockfrost project id, or a Koios endpoint/token in
+the app's **Provider** dialog (stored only in browser `localStorage`), or copy
+`frontend/.env.example` to `frontend/.env.local` and set one of these variables
+(precedence when no provider is saved in `localStorage`): `VITE_INDEXER_URL`
+(for a local devnet), `VITE_DEMETER_API_KEY`, `VITE_BLOCKFROST_PROJECT_ID`,
+`VITE_BLOCKFROST_URL`, or `VITE_KOIOS_URL` / `VITE_KOIOS_TOKEN`.
 
 Public Koios (`preprod.koios.rest`, `api.koios.rest`, `preview.koios.rest`)
 currently omits the `Access-Control-Allow-Origin` header on data responses
 (checked 10 Dec 2026), so browsers block direct requests to it. `just frontend`
 proxies `/koios/<network>` through the local Vite server so Koios works out of
-the box; a static deployment needs Blockfrost, a Koios instance that allows the
-origin, or its own proxy.
+the box; a static deployment needs Demeter, Blockfrost, a Koios instance that
+allows the origin, or its own proxy.
 
 To explore the interface with sample data and a scenario switcher — without a
 wallet, provider key, or deployment — open `/app?demo` or follow the **Demo**

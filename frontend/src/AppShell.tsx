@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, appMode } from './api'
 import { DEMO_HREF, LIVE_HREF, parseForcedDialog } from './api/mode'
+import { safeErrorMessage } from './api/provider'
 import type {
   Account, ActivityItem, Delegation, PendingTx, PoolGroup, SetupStatus, TxKind, WalletSession,
 } from './api/types'
@@ -162,7 +163,7 @@ export default function AppShell() {
       const groups = await api.getGroups()
       setGroupsLoad({ state: 'ready', groups })
     } catch (e) {
-      setGroupsLoad({ state: 'error', message: e instanceof Error ? e.message : String(e) })
+      setGroupsLoad({ state: 'error', message: safeErrorMessage(e) })
     }
   }, [])
 
@@ -176,7 +177,7 @@ export default function AppShell() {
       setGroupsLoad({ state: 'ready', groups })
       setLoad({ state: 'ready', data: { delegation, groups, account, activity } })
     } catch (e) {
-      setLoad({ state: 'error', message: e instanceof Error ? e.message : String(e) })
+      setLoad({ state: 'error', message: safeErrorMessage(e) })
     }
   }, [])
 
@@ -233,7 +234,7 @@ export default function AppShell() {
           tone: 'info',
           text: tx.uncertain
             ? `${PENDING_TEXT[tx.kind]} was not seen on chain, but it may still arrive.`
-            : e instanceof Error ? e.message : String(e),
+            : safeErrorMessage(e),
           href: explorerTxUrl(tx.txHash, targetNetwork),
         })
       }

@@ -10,7 +10,9 @@ import {
   loadStoredProvider,
   type ProviderConfig,
   REVIEW_EXPIRED_MESSAGE,
+  safeErrorMessage,
   saveStoredProvider,
+  validateDemeterKey,
 } from './api/provider'
 import type { Account, Network, PendingTx, Pool, PoolGroup, TxKind, WalletInfo, WalletSession } from './api/types'
 import { isEpochRewardChanged, isReviewExpired, isSubmitUncertain, isTxRejected } from './api/types'
@@ -44,9 +46,11 @@ export function ProviderDialog({
   onSaved: () => void
 }) {
   const existing = loadStoredProvider()
-  const [kind, setKind] = useState<'blockfrost' | 'koios'>(
-    existing?.kind === 'blockfrost' ? 'blockfrost' : 'koios',
+  const savedDemeterKey = existing?.kind === 'demeter' ? existing.apiKey : null
+  const [kind, setKind] = useState<'demeter' | 'blockfrost' | 'koios'>(
+    existing?.kind === 'blockfrost' ? 'blockfrost' : existing?.kind === 'koios' ? 'koios' : 'demeter',
   )
+  const [demeterKey, setDemeterKey] = useState('')
   const [projectId, setProjectId] = useState(
     existing?.kind === 'blockfrost' ? existing.projectId : '',
   )
@@ -58,6 +62,17 @@ export function ProviderDialog({
 
   const save = () => {
     setError(null)
+    if (kind === 'demeter') {
+      const candidate = demeterKey.trim() || (savedDemeterKey ?? '')
+      const err = validateDemeterKey(candidate)
+      if (err) {
+        setError(err)
+        return
+      }
+      saveStoredProvider({ kind: 'demeter', apiKey: candidate })
+      onSaved()
+      return
+    }
     if (kind === 'blockfrost') {
       const id = projectId.trim()
       if (!id) {
@@ -105,6 +120,15 @@ export function ProviderDialog({
         <button
           type="button"
           role="tab"
+          aria-selected={kind === 'demeter'}
+          className={kind === 'demeter' ? 'is-active' : ''}
+          onClick={() => { setKind('demeter'); setError(null) }}
+        >
+          Demeter
+        </button>
+        <button
+          type="button"
+          role="tab"
           aria-selected={kind === 'blockfrost'}
           className={kind === 'blockfrost' ? 'is-active' : ''}
           onClick={() => { setKind('blockfrost'); setError(null) }}
@@ -122,7 +146,33 @@ export function ProviderDialog({
         </button>
       </div>
 
-      {kind === 'blockfrost' ? (
+      {kind === 'demeter' ? (
+        <>
+          <div className="field">
+            <div className="field-top">
+              <label htmlFor="demeter-api-key">Demeter API key</label>
+              <span className="field-hint">{savedDemeterKey ? `Saved (masked) · ${network}` : network}</span>
+            </div>
+            <div className="field-box">
+              <input
+                id="demeter-api-key"
+                type="password"
+                autoComplete="off"
+                placeholder={
+                  savedDemeterKey
+                    ? '••••••••••••'
+                    : 'dmtr_blockfrost1...'
+                }
+                value={demeterKey}
+                onChange={(e) => setDemeterKey(e.target.value)}
+              />
+            </div>
+          </div>
+          <p className="dialog-note">
+            Create a Cardano {network} Blockfrost port in a Demeter project and paste its API key. The Flexible option needs no card.
+          </p>
+        </>
+      ) : kind === 'blockfrost' ? (
         <div className="field">
           <div className="field-top">
             <label htmlFor="bf-project-id">Blockfrost project id</label>
@@ -198,7 +248,7 @@ export function ConnectDialog({ network = 'preprod', onClose, onConnected }: { n
     try {
       onConnected(await api.connect(id))
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(safeErrorMessage(e))
       setBusy(null)
     }
   }
@@ -391,7 +441,7 @@ export function TxDialog({
           const built = await api.buildTx(kind, opts)
           if (live) dispatch({ type: 'build_ok', key: reqKey, built })
         } catch (e) {
-          if (live) dispatch({ type: 'build_err', key: reqKey, error: e instanceof Error ? e.message : String(e) })
+          if (live) dispatch({ type: 'build_err', key: reqKey, error: safeErrorMessage(e) })
         }
       })()
     }, needsAmount ? 350 : 0)
@@ -477,7 +527,7 @@ export function TxDialog({
           }
         }
       } else {
-        dispatch({ type: 'submit_error', error: e instanceof Error ? e.message : String(e) })
+        dispatch({ type: 'submit_error', error: safeErrorMessage(e) })
       }
     }
   }
