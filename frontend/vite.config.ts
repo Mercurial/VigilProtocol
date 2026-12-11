@@ -1,5 +1,5 @@
 import react from '@vitejs/plugin-react'
-import { defineConfig } from 'vite'
+import { defineConfig } from 'vitest/config'
 import { nodePolyfills } from 'vite-plugin-node-polyfills'
 
 // Public Koios hosts omit Access-Control-Allow-Origin on data responses, so
@@ -44,4 +44,10 @@ export default defineConfig({
   },
   server: { proxy: koiosProxy },
   preview: { proxy: koiosProxy },
+  test: {
+    // The unit tests build and sign real transactions with MeshJS, which is
+    // CPU-bound: the longest takes about 4 s here and went past Vitest's 5 s
+    // default on a slower CI runner.
+    testTimeout: 30_000,
+  },
 })
