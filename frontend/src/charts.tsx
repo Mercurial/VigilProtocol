@@ -1,5 +1,5 @@
 // Small SVG charts. Every mark is a figure from the API; nothing is decorative.
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import type { ActivityItem, RewardEpoch } from './api/types'
 import { formatAda, formatAdaTrim } from './lib/format'
 
@@ -20,14 +20,23 @@ export function Sparkbars({ values, w = 72, h = 28, label }: { values: number[];
 
 /** A line for a longer series, e.g. a pool's return over 20 epochs. Zero epochs show as a drop to the floor. */
 export function Sparkline({ values, w = 96, h = 28, label }: { values: number[]; w?: number; h?: number; label: string }) {
+  const gradId = useId()
   if (values.length < 2) return <svg width={w} height={h} role="img" aria-label={label} />
   const max = Math.max(...values, 1e-12)
   const pad = 2
   const x = (i: number) => pad + (i * (w - pad * 2)) / (values.length - 1)
   const y = (v: number) => h - pad - (v / max) * (h - pad * 2)
   const points = values.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ')
+  const area = `${x(0).toFixed(1)},${h} ${points} ${x(values.length - 1).toFixed(1)},${h}`
   return (
     <svg className="sparkline" width={w} height={h} viewBox={`0 0 ${w} ${h}`} role="img" aria-label={label}>
+      <defs>
+        <linearGradient id={gradId} gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2={h}>
+          <stop className="sparkline-stop-top" offset="0%" />
+          <stop className="sparkline-stop-bot" offset="100%" />
+        </linearGradient>
+      </defs>
+      <polygon className="sparkline-area" points={area} fill={`url(#${gradId})`} />
       <polyline points={points} fill="none" />
       <circle cx={x(values.length - 1)} cy={y(values[values.length - 1])} r={2} />
     </svg>
@@ -47,6 +56,7 @@ export function RewardsChart({ history, activity, currentPool, height = 232 }: {
   history: RewardEpoch[]; activity: ActivityItem[]; currentPool: string; height?: number
 }) {
   const [hover, setHover] = useState<number | null>(null)
+  const gradId = useId()
   const W = 680, H = height, L = 44, R = 8, T = 24, B = 26
   const plotW = W - L - R, plotH = H - T - B
   const ada = history.map((r) => Number(r.lovelace) / 1e6)
@@ -71,6 +81,12 @@ export function RewardsChart({ history, activity, currentPool, height = 232 }: {
       <svg className="rchart-svg" viewBox={`0 0 ${W} ${H}`} role="img"
         aria-label={`Rewards per epoch, epochs ${first} to ${first + history.length - 1}`}
         onMouseLeave={() => setHover(null)}>
+        <defs>
+          <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="var(--accent-hover)" />
+            <stop offset="100%" stopColor="#3B7CE0" />
+          </linearGradient>
+        </defs>
         {ticks.map((t) => (
           <g key={t}>
             <line className="grid" x1={L} x2={W - R} y1={yOf(t)} y2={yOf(t)} />
@@ -89,13 +105,18 @@ export function RewardsChart({ history, activity, currentPool, height = 232 }: {
         {history.map((r, i) => {
           const v = ada[i]
           const h = v === 0 ? 2 : Math.max(2, (v / top) * plotH)
+          const bx = xOf(i) - bw / 2
+          const by = T + plotH - h
+          const cr = v === 0 ? 1 : Math.min(3, bw / 2, h / 2)
+          const d = `M${bx},${by + h}V${by + cr}Q${bx},${by} ${bx + cr},${by}H${bx + bw - cr}Q${bx + bw},${by} ${bx + bw},${by + cr}V${by + h}Z`
+          const current = r.pool === currentPool
           return (
             <g key={r.epoch} onMouseEnter={() => setHover(i)}>
               <rect className="hit" x={L + i * slot} y={T} width={slot} height={plotH + B} />
-              <rect className={`bar${r.pool === currentPool ? '' : ' bar-past'}${v === 0 ? ' bar-zero' : ''}${hover === i ? ' is-hover' : ''}`}
-                x={xOf(i) - bw / 2} y={T + plotH - h} width={bw} height={h} rx={2}>
+              <path className={`bar${current ? '' : ' bar-past'}${v === 0 ? ' bar-zero' : ''}${hover === i ? ' is-hover' : ''}`}
+                d={d} fill={current && v > 0 ? `url(#${gradId})` : undefined}>
                 <title>{`Epoch ${r.epoch}: ${formatAda(r.lovelace)} ADA, ${r.pool}`}</title>
-              </rect>
+              </path>
               {(r.epoch % 5 === 0 || history.length <= 6) && (
                 <text className="axis" x={xOf(i)} y={H - 8} textAnchor="middle">{r.epoch}</text>
               )}

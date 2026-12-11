@@ -3,6 +3,7 @@ import type { ReactNode, RefObject } from 'react'
 import { Particles } from './particles'
 import { Link } from './router'
 import { IconArrow, Logo } from './ui'
+import { PoolLogo } from './PoolLogo'
 import { EXAMPLE_FEE_LOVELACE, EXAMPLE_REWARDS_LOVELACE } from './lib/constants'
 
 /* ---------- scroll progress ----------
@@ -132,10 +133,11 @@ function PoolCard({ y, ticker, percent, tone, children }: { y: number; ticker: s
       <g className={`lv-pool lv-pool-${tone}`}>
         <rect className="lv-card" width="184" height="100" rx="12" />
         <rect className="lv-card-on" width="184" height="100" rx="12" />
-        <text className="lv-t" x="18" y="35" fontSize="17">{ticker}</text>
+        <PoolLogo ticker={ticker} size={28} x={16} y={16} />
+        <text className="lv-t" x="51" y="35" fontSize="14.5">{ticker}</text>
         <g className="lv-chip lv-chip-ok">
-          <rect x="100" y="16" width="68" height="24" rx="12" />
-          <text x="134" y="32.5" textAnchor="middle" fontSize="12">Healthy</text>
+          <rect x="108" y="18" width="60" height="24" rx="12" />
+          <text x="138" y="34" textAnchor="middle" fontSize="11.5">Healthy</text>
         </g>
         <rect className="lv-track" x="18" y="57" width="148" height="6" rx="3" />
         <rect className="lv-fill" x="18" y="57" width={Math.round(148 * percent) / 100} height="6" rx="3" />
@@ -168,8 +170,8 @@ function MoveArt() {
 
       <PoolCard y={14} ticker="KELP" percent={58} tone="a">
         <g className="lv-chip lv-chip-alert">
-          <rect x="100" y="16" width="68" height="24" rx="12" />
-          <text x="134" y="32.5" textAnchor="middle" fontSize="12">Retiring</text>
+          <rect x="108" y="18" width="60" height="24" rx="12" />
+          <text x="138" y="34" textAnchor="middle" fontSize="11.5">Retiring</text>
         </g>
         <text className="lv-alt lv-sub2" x="18" y="84" fontSize="13">Retires in 2 epochs</text>
       </PoolCard>
