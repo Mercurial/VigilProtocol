@@ -258,7 +258,13 @@ The shim shows up in `ps` as `bash`, not `yaci-devkit`.
   the previous transaction; one instance had a broken submit backend. The `{}` is MeshJS 2.0.1:
   its providers `JSON.stringify` a non-HTTP error, which gives `{}`, and throw that string.
 - **Workaround:** every step succeeded within one to three tries a few seconds apart, and no
-  rejected transaction was ever half-applied. The CLI now gives the empty error a message, the
-  web app reports these answers as provider trouble with a retry, and a confirmed transaction is
-  never shown as pending again. A Blockfrost project or a Koios token on a single instance avoids
-  it.
+  rejected transaction was ever half-applied. The CLI now gives the empty error a message, and a
+  confirmed transaction is never shown as pending again. In the web app, read and build errors
+  from stale or broken nodes still report provider trouble, while after signing the app submits
+  through the wallet first (falling back to the provider with the same signed bytes) and treats
+  transient or backend failures as an unknown outcome, tracking the hash on chain instead of
+  claiming "nothing was sent". When a submit answers that inputs are already spent, the app looks
+  up the signed transaction hash first, keeps tracking any hash previously recorded as uncertain,
+  and otherwise reports that the transaction was not accepted and asks the user to check recent
+  wallet activity. A Demeter port, a Blockfrost project, or a Koios token on a single instance
+  avoids it.

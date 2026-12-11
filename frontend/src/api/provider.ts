@@ -155,7 +155,7 @@ export const RATE_LIMIT_MESSAGE =
   'The provider is limiting requests. Nothing was sent. Try again in a moment.'
 
 export const FUNDS_CHANGED_MESSAGE =
-  "Your wallet's funds changed since you reviewed this transaction. Nothing was sent."
+  "This transaction was not accepted because its inputs were already spent. Check your wallet's recent activity before trying again."
 
 export const EPOCH_REWARD_CHANGED_MESSAGE =
   'Your rewards balance changed while you were reviewing. Nothing was sent.'
@@ -662,12 +662,17 @@ function collectErrorTexts(err: unknown): string[] {
     }
     if (typeof cur === 'object') {
       const rec = cur as {
-        response?: { data?: unknown }
+        status?: unknown
+        status_code?: unknown
+        response?: { status?: unknown; data?: unknown }
         message?: unknown
         info?: unknown
         data?: unknown
         cause?: unknown
       }
+      if (typeof rec.status === 'number') texts.push(`HTTP ${rec.status}`)
+      if (typeof rec.status_code === 'number') texts.push(`HTTP ${rec.status_code}`)
+      if (typeof rec.response?.status === 'number') texts.push(`HTTP ${rec.response.status}`)
       if (typeof rec.response?.data === 'string') texts.push(rec.response.data)
       else if (rec.response?.data && typeof (rec.response.data as { message?: unknown }).message === 'string') {
         texts.push((rec.response.data as { message: string }).message)

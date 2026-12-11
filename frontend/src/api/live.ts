@@ -437,6 +437,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
   let preparedTx: { key: string; built: MeshBuiltTx; gen: number } | null = null
   let buildSeq = 0
   const spentByTx = new Map<string, Set<string>>()
+  const uncertainTxs = new Set<string>()
   const confirmedTxs = loadConfirmedTxs(storage)
 
   // Shared in-flight deduplication and short-lived cache for chain reads.
@@ -497,6 +498,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     confirmedTxs.add(txHash)
     saveConfirmedTxs(storage, confirmedTxs)
     spentByTx.delete(txHash)
+    uncertainTxs.delete(txHash)
     storage?.removeItem(PENDING_STORAGE_KEY)
   }
 
@@ -836,6 +838,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
         txHash,
         new Set(built.inputs.map((i) => `${i.txHash}#${i.outputIndex}`)),
       )
+      if (uncertain) uncertainTxs.add(txHash)
       if (kind === 'open' || kind === 'close') lastMatched = null
       const pending: PendingTx = { kind, txHash, lovelace, ...(uncertain ? { uncertain: true } : {}) }
       storage?.setItem(
@@ -865,6 +868,15 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
         markConfirmed(txHash)
         clearAccountCache()
         return { txHash }
+      }
+      // If this session already recorded the hash as uncertain, a missed lookup on a lagging
+      // provider still cannot rule it out: keep tracking it as Unknown instead of rejecting.
+      if (uncertainTxs.has(txHash)) {
+        recordPending(true)
+        throw createSubmitUncertainError(
+          txHash,
+          `The transaction may have been sent (hash ${txHash}). Checking the network for it before letting you try again.`,
+        )
       }
       throw mapSubmitRejection(err)
     }
@@ -1021,6 +1033,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
           storage?.removeItem(PENDING_STORAGE_KEY)
           return null
         }
+        if (parsed.uncertain) uncertainTxs.add(parsed.txHash)
         return {
           kind: parsed.kind,
           txHash: parsed.txHash,

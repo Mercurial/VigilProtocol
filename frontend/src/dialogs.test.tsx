@@ -16,7 +16,7 @@ import {
   type VigilApi,
   type WalletSession,
 } from './api/types'
-import { loadStoredProvider, PROVIDER_STORAGE_KEY, REVIEW_EXPIRED_MESSAGE } from './api/provider'
+import { FUNDS_CHANGED_MESSAGE, loadStoredProvider, PROVIDER_STORAGE_KEY, REVIEW_EXPIRED_MESSAGE } from './api/provider'
 
 interface Deferred<T> {
   promise: Promise<T>
@@ -1105,6 +1105,117 @@ describe('TxDialog and AppShell DOM wiring (happy-dom)', () => {
     })
     expect(container.textContent).toContain('Deposit confirmed')
     expect(container.textContent).not.toMatch(/nothing was sent/i)
+  })
+
+  it('shows FUNDS_CHANGED_MESSAGE without appending "Your ADA is not affected" or "Nothing was sent", while keeping it for other rejections', async () => {
+    const deposit = vi
+      .fn()
+      .mockRejectedValueOnce(new Error(FUNDS_CHANGED_MESSAGE))
+      .mockRejectedValueOnce(new Error('Transaction rejected: FeeTooSmallUTxO'))
+    mockApi.impl.current = makeFakeApi({ deposit })
+    const account = makeAccount()
+
+    await act(async () => {
+      root.render(
+        <TxDialog
+          kind="deposit"
+          ctx={{ session: SESSION, account }}
+          liveAccount={account}
+          confirmed={new Set()}
+          onSubmitted={() => {}}
+          onClose={() => {}}
+          onNext={() => {}}
+        />,
+      )
+    })
+    await act(async () => {
+      setInputValue(container.querySelector<HTMLInputElement>('input#amount')!, '10')
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350)
+    })
+
+    // First submit: FUNDS_CHANGED_MESSAGE must NOT append "Your ADA is not affected." or "Nothing was sent".
+    await act(async () => {
+      primaryBtn(container).click()
+      await Promise.resolve()
+    })
+    expect(container.textContent).toContain('Transaction not accepted')
+    expect(container.textContent).toContain(FUNDS_CHANGED_MESSAGE)
+    expect(container.textContent).not.toContain('Your ADA is not affected')
+    expect(container.textContent).not.toMatch(/nothing was sent/i)
+
+    // Wait for rebuild after error, then submit again for a normal ledger rejection.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350)
+    })
+    await act(async () => {
+      primaryBtn(container).click()
+      await Promise.resolve()
+    })
+    expect(container.textContent).toContain('The transaction could not be sent')
+    expect(container.textContent).toContain('Transaction rejected: FeeTooSmallUTxO')
+    expect(container.textContent).toContain('Your ADA is not affected.')
+  })
+
+  it('still clears the pending banner and re-enables buttons when closed-dialog isTxConfirmed rejects (kills S7)', async () => {
+    const txHash = '66'.repeat(32)
+    const confirmGate = deferred<void>()
+    const isTxConfirmed = vi.fn(async () => {
+      throw new Error('lookup failed')
+    })
+    mockApi.impl.current = makeFakeApi({
+      deposit: vi.fn(async () => ({ txHash })),
+      awaitConfirmation: vi.fn(() => confirmGate.promise),
+      isTxConfirmed,
+    })
+
+    await act(async () => {
+      root.render(<AppShell />)
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    await act(async () => {
+      ;[...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Deposit')!.click()
+    })
+    await act(async () => {
+      setInputValue(container.querySelector<HTMLInputElement>('input#amount')!, '10')
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350)
+    })
+    await act(async () => {
+      primaryBtn(container).click()
+      await Promise.resolve()
+    })
+    // Close the dialog while waiting so the closed-dialog lookup runs on timeout.
+    await act(async () => {
+      ;[...container.querySelectorAll('button')]
+        .find((b) => b.textContent?.trim() === 'Close and keep waiting')!
+        .click()
+    })
+    expect(container.textContent).toContain('Deposit submitted')
+    expect(
+      [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Deposit')!.disabled,
+    ).toBe(true)
+
+    // Confirmation wait times out and isTxConfirmed rejects -> .catch(() => false) keeps cleanup running.
+    await act(async () => {
+      confirmGate.reject(new Error(`Timed out waiting for transaction ${txHash} to confirm.`))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    expect(isTxConfirmed).toHaveBeenCalledWith(txHash)
+    expect(container.textContent).not.toContain('Deposit submitted')
+    expect(
+      [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Deposit')!.disabled,
+    ).toBe(false)
+    expect(container.textContent).toContain(`Timed out waiting for transaction ${txHash} to confirm.`)
   })
 })
 

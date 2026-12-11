@@ -52,6 +52,7 @@ import {
   formatBrowserProviderError,
   FUNDS_CHANGED_MESSAGE,
   isRecognisedLedgerRejection,
+  isTimeoutError,
   KOIOS_PUBLIC_URLS,
   koiosBaseUrl,
   loadEnvProvider,
@@ -1169,9 +1170,14 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
       new Error('ConwayUtxowFailure (InvalidWitnessesUTXOW [])'),
       new Error('ApplyTxError [ConwayUtxoFailure ...]'),
       { code: 1, info: 'ScriptsNotPaidUTxO' },
+      // Structured provider/axios object shapes (each with `message` so JSON fallback does not mask them).
+      { message: 'Request failed', response: { data: 'FeeTooSmallUTxO' } },
+      { message: 'Request failed', response: { data: { message: 'OutsideValidityIntervalUTxO' } } },
+      { message: 'Request failed', data: 'ValueNotConservedUTxO' },
+      { message: 'Request failed', data: { message: 'MissingRequiredSigners' } },
     ]
     for (const r of rejections) {
-      expect(isRecognisedLedgerRejection(r), String(r)).toBe(true)
+      expect(isRecognisedLedgerRejection(r), JSON.stringify(r)).toBe(true)
     }
 
     const transient: unknown[] = [
@@ -1195,11 +1201,19 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
       { code: 1, info: 'Refused' },
       { code: 2, info: 'Failure' },
       { code: 2, info: 'Failed to fetch' },
+      { status: 503, data: 'BadInputsUTxO' },
+      { response: { status: 503, data: 'ValueNotConservedUTxO' } },
+      { message: 'submit failed', cause: { status: 503, data: 'BadInputsUTxO' } },
       {},
     ]
     for (const t of transient) {
       expect(isRecognisedLedgerRejection(t), JSON.stringify(t)).toBe(false)
     }
+
+    // Status fields pushed into collectErrorTexts must stay visible to timeout/transient checks.
+    expect(isTimeoutError({ status: 504, data: 'error' })).toBe(true)
+    expect(isTimeoutError({ status_code: 504, data: 'error' })).toBe(true)
+    expect(isTimeoutError({ response: { status: 504, data: 'error' } })).toBe(true)
   })
 
   it('submits through the wallet first and enforces the three-outcome rule after signing', async () => {
@@ -1485,14 +1499,62 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
     expect(retryLandedEnv.providerSubmitCalls).toHaveLength(1) // provider was NOT called on the 2nd attempt
     await retryLandedEnv.api.awaitConfirmation(hashH)
 
-    // 4h. Inputs-spent on Path 1 when H is NOT on chain (inputs spent by something else) ->
-    //     real rejection saying wallet's funds changed (never naming "the provider").
+    // 4g2. Reviewer's PR #22 miss sequence: first attempt Unknown -> wait times out -> second Confirm
+    //      gets inputs-spent AND the single lookup misses (lagging provider) -> stays Unknown and keeps
+    //      tracking the hash instead of claiming rejection / "nothing was sent", then confirms when it lands.
+    let missAttempt = 0
+    const retryMissedEnv = await setupFakeChain({
+      submitTimeoutMs: 30,
+      confirmTimeoutMs: 15,
+      walletSubmit: () => {
+        missAttempt++
+        if (missAttempt === 1) return new Promise<string>(() => {})
+        throw { code: 2, info: 'All inputs are spent. Transaction has probably already been included' }
+      },
+      providerSubmit: () => new Promise<string>(() => {}),
+    })
+    await retryMissedEnv.api.connect('lace')
+    await retryMissedEnv.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
+    const firstUncertain = await expectUnknown(() => retryMissedEnv.api.open('core', POOL_A))
+    const hashM = firstUncertain.txHash
+    await expect(retryMissedEnv.api.awaitConfirmation(hashM)).rejects.toThrow(/Timed out waiting/)
+    expect(await retryMissedEnv.api.getPendingTx()).toBeNull()
+    expect(await retryMissedEnv.api.isTxConfirmed?.(hashM)).toBe(false)
+    // Rebuild gives identical hashM; provider still has not indexed hashM (lookup misses).
+    await retryMissedEnv.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
+    const secondUncertain = await expectUnknown(() => retryMissedEnv.api.open('core', POOL_A))
+    expect(secondUncertain.txHash).toBe(hashM)
+    expect(retryMissedEnv.providerSubmitCalls).toHaveLength(1) // provider NOT called again
+    expect(await retryMissedEnv.api.getPendingTx()).toMatchObject({
+      kind: 'open',
+      txHash: hashM,
+      uncertain: true,
+    })
+    // A moment later hashM lands on chain -> lookup finds it, clears pending, and confirmation succeeds.
+    retryMissedEnv.fetcher.addUTxOs([
+      {
+        input: { txHash: hashM, outputIndex: 0 },
+        output: { address: retryMissedEnv.walletAddress, amount: [{ unit: 'lovelace', quantity: '35000000' }] },
+      },
+    ])
+    expect(await retryMissedEnv.api.isTxConfirmed?.(hashM)).toBe(true)
+    expect(await retryMissedEnv.api.getPendingTx()).toBeNull()
+    await retryMissedEnv.api.awaitConfirmation(hashM)
+
+    // 4h. Inputs-spent on Path 1 when H is NOT on chain and never uncertain ->
+    //     not-accepted error without asserting "Nothing was sent" or naming "the provider",
+    //     and clears the account cache.
     const spentElsewhere = await setupFakeChain({
       walletSubmit: async () => {
         throw { code: 2, info: 'All inputs are spent. Transaction has probably already been included' }
       },
     })
-    await spentElsewhere.api.connect('lace')
+    const spentSession = await spentElsewhere.api.connect('lace')
+    await spentElsewhere.api.getGroups()
+    await spentElsewhere.api.getAccount(spentSession)
+    const readsBeforeSpentReject = spentElsewhere.counts().accountStatusReads
+    await spentElsewhere.api.getAccount(spentSession)
+    expect(spentElsewhere.counts().accountStatusReads).toBe(readsBeforeSpentReject) // cache hit before reject
     await spentElsewhere.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
     let spentErr: unknown
     try {
@@ -1502,10 +1564,18 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
     }
     expect((spentErr as Error).message).toBe(FUNDS_CHANGED_MESSAGE)
     expect((spentErr as Error).message).not.toMatch(/provider/i)
+    expect((spentErr as Error).message).not.toMatch(/nothing was sent/i)
+    expect((spentErr as Error).message).toMatch(/inputs were already spent/i)
+    expect((spentErr as Error).message).toMatch(/recent activity/i)
     expect(spentElsewhere.providerSubmitCalls).toHaveLength(0)
     expect(await spentElsewhere.api.getPendingTx()).toBeNull()
+    // Account cache must have been cleared on the inputs-spent rejection (kills H10).
+    await spentElsewhere.api.getAccount(spentSession)
+    expect(spentElsewhere.counts().accountStatusReads).toBeGreaterThan(readsBeforeSpentReject)
+    expect(spentElsewhere.counts().poolFetches).toBe(1)
 
-    // Same on Path 2 when wallet omits submitTx: found -> Submitted, not found -> FUNDS_CHANGED_MESSAGE.
+    // Same on Path 2 when wallet omits submitTx:
+    // (a) found -> Submitted and clears account cache (kills H7);
     const noWalletSpentFound = await setupFakeChain({
       omitWalletSubmit: true,
       providerSubmit: async (txHex) => {
@@ -1519,10 +1589,31 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
         throw new Error('BadInputsUTxO')
       },
     })
-    await noWalletSpentFound.api.connect('lace')
+    const foundSession = await noWalletSpentFound.api.connect('lace')
+    await noWalletSpentFound.api.getGroups()
+    await noWalletSpentFound.api.getAccount(foundSession)
+    const readsBeforeFound = noWalletSpentFound.counts().accountStatusReads
+    await noWalletSpentFound.api.getAccount(foundSession)
+    expect(noWalletSpentFound.counts().accountStatusReads).toBe(readsBeforeFound) // cache hit before submit
     await noWalletSpentFound.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
     const noWalletFoundRes = await noWalletSpentFound.api.open('core', POOL_A)
     expect(noWalletFoundRes.txHash).toHaveLength(64)
+    // Account cache must have been cleared in the found branch of handleInputsSpent (kills H7).
+    await noWalletSpentFound.api.getAccount(foundSession)
+    expect(noWalletSpentFound.counts().accountStatusReads).toBeGreaterThan(readsBeforeFound)
+    expect(noWalletSpentFound.counts().poolFetches).toBe(1)
+
+    // (b) not found and never uncertain -> FUNDS_CHANGED_MESSAGE (not Unknown; kills H11).
+    const noWalletSpentMissed = await setupFakeChain({
+      omitWalletSubmit: true,
+      providerSubmit: async () => {
+        throw new Error('BadInputsUTxO')
+      },
+    })
+    await noWalletSpentMissed.api.connect('lace')
+    await noWalletSpentMissed.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
+    await expect(noWalletSpentMissed.api.open('core', POOL_A)).rejects.toThrow(FUNDS_CHANGED_MESSAGE)
+    expect(await noWalletSpentMissed.api.getPendingTx()).toBeNull()
 
     // 5. Hash mismatch and non-64-hex returns -> Unknown waiting on the signed tx's hash (not trusted, not rejected as "nothing sent").
     const mismatchWallet = await setupFakeChain({
@@ -1949,7 +2040,7 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
     await expect(hungApi.getGroups()).rejects.toThrow(/Could not reach Koios provider/i)
   })
 
-  it('maps first-try inputs-spent when unseen to FUNDS_CHANGED_MESSAGE and never flips a confirmed tx back to pending', async () => {
+  it('maps first-try inputs-spent when unseen to FUNDS_CHANGED_MESSAGE (without "nothing was sent") and never flips a confirmed tx back to pending', async () => {
     const staleSubmit = await setupFakeChain({
       submitError: new Error(
         'ConwayMempoolFailure "All inputs are spent. Transaction has probably already been included"',
@@ -1957,6 +2048,7 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
     })
     await staleSubmit.api.connect('lace')
     await staleSubmit.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
+    expect(FUNDS_CHANGED_MESSAGE).not.toMatch(/nothing was sent/i)
     await expect(staleSubmit.api.open('core', POOL_A)).rejects.toThrow(FUNDS_CHANGED_MESSAGE)
 
     // After confirmation, account cache is cleared so fresh account state is fetched without re-fetching all pool metrics,
