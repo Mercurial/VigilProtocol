@@ -61,7 +61,13 @@ start_devnet_stack "$REPO_ROOT" "$RUN_DIR" "$EPOCH_LENGTH" "$BLOCK_TIME" \
   "$SVC_PORT" "$FRONTEND_PORT" "$FRONTEND_HOST" "$YACI_LOG" "$VITE_LOG"
 
 echo ""
-echo "Vigil is running at http://localhost:${FRONTEND_PORT}"
+if [ "$FRONTEND_HOST" = "0.0.0.0" ] || [ "$FRONTEND_HOST" = "::" ]; then
+  echo "Vigil is running on http://localhost:${FRONTEND_PORT} (listening on all interfaces, ${FRONTEND_HOST}:${FRONTEND_PORT})"
+elif [ "$FRONTEND_HOST" = "127.0.0.1" ] || [ "$FRONTEND_HOST" = "localhost" ]; then
+  echo "Vigil is running at http://localhost:${FRONTEND_PORT}"
+else
+  echo "Vigil is running at http://${FRONTEND_HOST}:${FRONTEND_PORT}"
+fi
 echo "Press Ctrl-C to stop the web app, devnet service, and devnet."
 
 # Keep running until Ctrl-C or until either background process exits.

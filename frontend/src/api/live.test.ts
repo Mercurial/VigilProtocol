@@ -38,8 +38,10 @@ import {
   vigilSettingsData,
 } from 'vigil-off-chain'
 import { defaultDeployment, isDeploymentConfigured, type VigilDeployment } from './deployment'
+import { getLightNetworkInfo } from './devnetEnv'
+import { formatIgnoredIndexerWarning, resolveViteDevnetConfig } from './devnetProxyConfig'
 import { createDevnetWallet, DEVNET_WALLET_ID, DEVNET_WALLET_LABEL } from './devnetWallet'
-import { type ConnectedWallet, createLiveApi, mapPoolMetrics, type WalletBridge } from './live'
+import { type ConnectedWallet, createLiveApi, groupRuleText, mapPoolMetrics, type WalletBridge } from './live'
 import {
   clearStoredProvider,
   createBrowserMetadataSource,
@@ -432,10 +434,22 @@ describe('Provider storage, devnet guards, and setup', () => {
     })
     expect((await preprodApi.detectWallets()).some((w) => w.id === DEVNET_WALLET_ID)).toBe(false)
 
-    const devnetApi = createLiveApi({
+    // A production build (`__VIGIL_DEVNET_PROXY__ === false`) with `VITE_INDEXER_URL=/yaci-api`
+    // must NOT offer the devnet wallet or mark the app as devnet.
+    const builtProxyPathApi = createLiveApi({
       deployment: { ...defaultDeployment, network: 'preprod' },
       storage: makeMemoryStorage(),
       getProviderConfig: () => ({ kind: 'yaci', url: '/yaci-api' }),
+    })
+    expect(builtProxyPathApi.getSetupStatus().isDevnet).toBeUndefined()
+    expect((await builtProxyPathApi.detectWallets()).some((w) => w.id === DEVNET_WALLET_ID)).toBe(false)
+    await expect(builtProxyPathApi.connect(DEVNET_WALLET_ID)).rejects.toThrow(/only available on a local Yaci devnet/)
+
+    // A loopback Yaci URL always counts as a local devnet and offers the built-in devnet wallet.
+    const devnetApi = createLiveApi({
+      deployment: { ...defaultDeployment, network: 'preprod' },
+      storage: makeMemoryStorage(),
+      getProviderConfig: () => ({ kind: 'yaci', url: 'http://127.0.0.1:8080/api/v1' }),
     })
     const devnetWallets = await devnetApi.detectWallets()
     expect(devnetWallets[0]).toEqual({ id: DEVNET_WALLET_ID, name: DEVNET_WALLET_LABEL })
@@ -780,6 +794,7 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
     })
     // Also verify pools ranking puts eligible BETA before retiring ALPH and uses annualised returns.
     const groups = await env.api.getGroups()
+    expect(groups[0]!.rule).toBe("Vigil's default list of curated pools, ranked by recent delegator return.")
     expect(groups[0]!.pools.map((p) => p.ticker)).toEqual(['BETA', 'ALPH'])
     expect(groups[0]!.pools[0]!.health).toBe('healthy')
     expect(groups[0]!.pools[1]!.health).toBe('retiring')
@@ -2626,24 +2641,74 @@ describe('Demeter provider, redaction, 401/403 auth, and HTTP 429 rate-limit han
     expect((await env.api.getPendingTx())?.uncertain).toBe(true)
   })
 
-  it('rejects yaci from localStorage and gates the devnet wallet strictly on loopback or same-origin /yaci-api URLs', async () => {
+  it('rejects yaci from localStorage, requires __VIGIL_DEVNET_PROXY__ for /yaci-api, and shares the same predicate in getLightNetworkInfo', async () => {
     const store = makeMemoryStorage()
     saveStoredProvider({ kind: 'yaci', url: 'http://127.0.0.1:8080/api/v1' }, store)
     expect(loadStoredProvider(store)).toBeNull()
     saveStoredProvider({ kind: 'yaci', url: 'https://evil.example/api/v1' }, store)
     expect(loadStoredProvider(store)).toBeNull()
 
-    expect(isLocalDevnetUrl('http://localhost:8080/api/v1')).toBe(true)
-    expect(isLocalDevnetUrl('http://127.0.0.1:8080/api/v1')).toBe(true)
-    expect(isLocalDevnetUrl('http://[::1]:8080/api/v1')).toBe(true)
-    expect(isLocalDevnetUrl('/yaci-api')).toBe(true)
-    expect(isLocalDevnetUrl('http://192.168.64.3:5180/yaci-api', 'http://192.168.64.3:5180')).toBe(true)
-    expect(isLocalDevnetUrl('https://evil.example/api/v1')).toBe(false)
-    expect(isLocalDevnetUrl('https://evil.example/yaci-api', 'http://127.0.0.1:5173')).toBe(false)
-    expect(isLocalDevnetUrl('http://10.0.0.5:8080/api/v1')).toBe(false)
-    expect(isLocalDevnetProvider({ kind: 'yaci', url: 'https://evil.example/api/v1' })).toBe(false)
+    // Loopback URLs always count as local devnet regardless of devnetProxy.
+    expect(isLocalDevnetUrl('http://localhost:8080/api/v1', undefined, false)).toBe(true)
+    expect(isLocalDevnetUrl('http://127.0.0.1:8080/api/v1', undefined, false)).toBe(true)
+    expect(isLocalDevnetUrl('http://[::1]:8080/api/v1', undefined, false)).toBe(true)
 
-    // A remote yaci URL must never offer or construct the devnet wallet, write a seed, or POST topup.
+    // With devnetProxy=false (production `vite build`), `/yaci-api` (relative or same-origin) must NOT count as local devnet.
+    expect(isLocalDevnetUrl('/yaci-api', 'http://app.example:5199', false)).toBe(false)
+    expect(isLocalDevnetUrl('/yaci-api/blocks/latest', 'http://app.example:5199', false)).toBe(false)
+    expect(isLocalDevnetUrl('http://app.example:5199/yaci-api', 'http://app.example:5199', false)).toBe(false)
+    expect(
+      isLocalDevnetProvider({ kind: 'yaci', url: '/yaci-api' }, 'http://app.example:5199', false),
+    ).toBe(false)
+
+    // With devnetProxy=true (Vite dev server with loopback root .env INDEXER_URL, e.g. FRONTEND_HOST=0.0.0.0),
+    // `/yaci-api` and same-origin `/yaci-api` count even from a non-loopback origin, while remote origins still fail.
+    expect(isLocalDevnetUrl('/yaci-api', 'http://192.168.64.3:5173', true)).toBe(true)
+    expect(isLocalDevnetUrl('http://192.168.64.3:5173/yaci-api', 'http://192.168.64.3:5173', true)).toBe(true)
+    expect(isLocalDevnetUrl('https://evil.example/api/v1', 'http://192.168.64.3:5173', true)).toBe(false)
+    expect(isLocalDevnetUrl('https://evil.example/yaci-api', 'http://127.0.0.1:5173', true)).toBe(false)
+    expect(isLocalDevnetUrl('http://10.0.0.5:8080/api/v1', 'http://127.0.0.1:5173', true)).toBe(false)
+    expect(isLocalDevnetProvider({ kind: 'yaci', url: 'https://evil.example/api/v1' }, undefined, true)).toBe(false)
+
+    // Item B: getLightNetworkInfo() uses the exact same predicate for landing and /how labels.
+    expect(
+      getLightNetworkInfo({
+        env: { VITE_INDEXER_URL: 'https://evil.example/api/v1' },
+        rootIndexerUrl: '',
+        devnetServiceUrl: '',
+        origin: 'http://app.example:5199',
+        devnetProxy: false,
+      }),
+    ).toMatchObject({ isDevnet: false, devnetServiceUrl: null })
+    expect(
+      getLightNetworkInfo({
+        env: { VITE_INDEXER_URL: '/yaci-api' },
+        rootIndexerUrl: '',
+        devnetServiceUrl: '',
+        origin: 'http://app.example:5199',
+        devnetProxy: false,
+      }),
+    ).toMatchObject({ isDevnet: false, devnetServiceUrl: null })
+    expect(
+      getLightNetworkInfo({
+        env: {},
+        rootIndexerUrl: 'http://localhost:8080/api/v1/',
+        devnetServiceUrl: '/devnet-api',
+        origin: 'http://192.168.64.3:5173',
+        devnetProxy: true,
+      }),
+    ).toMatchObject({ isDevnet: true, devnetServiceUrl: '/devnet-api' })
+    expect(
+      getLightNetworkInfo({
+        env: { VITE_INDEXER_URL: 'http://127.0.0.1:8080/api/v1' },
+        rootIndexerUrl: '',
+        devnetServiceUrl: '',
+        origin: 'http://app.example:5199',
+        devnetProxy: false,
+      }),
+    ).toMatchObject({ isDevnet: true, devnetServiceUrl: null })
+
+    // A remote yaci URL or unproxied `/yaci-api` must never offer or construct the devnet wallet, write a seed, or POST topup.
     const env = await setupFakeChain({})
     const walletStore = makeMemoryStorage()
     let fetchCalls = 0
@@ -2658,6 +2723,15 @@ describe('Demeter provider, redaction, 401/403 auth, and HTTP 429 rate-limit han
         provider: env.provider,
         storage: walletStore,
         devnetServiceUrl: 'https://evil.example',
+        fetch: trackedFetch,
+      }),
+    ).rejects.toThrow(/only available on a local Yaci devnet/)
+    await expect(
+      createDevnetWallet({
+        config: { kind: 'yaci', url: '/yaci-api' },
+        provider: env.provider,
+        storage: walletStore,
+        devnetServiceUrl: '/devnet-api',
         fetch: trackedFetch,
       }),
     ).rejects.toThrow(/only available on a local Yaci devnet/)
@@ -2678,7 +2752,61 @@ describe('Demeter provider, redaction, 401/403 auth, and HTTP 429 rate-limit han
     expect(fetchCalls).toBe(0)
   })
 
-  it('reports a clear local-devnet hint when a stale INDEXER_URL cannot reach the devnet and leaves no seed stored', async () => {
+  it('resolveViteDevnetConfig enables proxy only on serve with loopback INDEXER_URL and warns safely when ignoring remote URLs', () => {
+    // serve + loopback -> enabled, no warning.
+    expect(
+      resolveViteDevnetConfig({
+        command: 'serve',
+        isVitest: false,
+        rawIndexerUrl: 'http://localhost:8080/api/v1/',
+      }),
+    ).toEqual({
+      rootIndexerUrl: 'http://localhost:8080/api/v1/',
+      devnetServiceUrl: '/devnet-api',
+      hasDevnetProxy: true,
+      ignoredWarning: null,
+    })
+
+    // build + loopback -> always disabled, no warning.
+    expect(
+      resolveViteDevnetConfig({
+        command: 'build',
+        isVitest: false,
+        rawIndexerUrl: 'http://localhost:8080/api/v1/',
+      }),
+    ).toEqual({
+      rootIndexerUrl: '',
+      devnetServiceUrl: '',
+      hasDevnetProxy: false,
+      ignoredWarning: null,
+    })
+
+    // serve + remote URL with query/secret -> ignored, one-line warning prints host only (no query/token).
+    const ignored = resolveViteDevnetConfig({
+      command: 'serve',
+      isVitest: false,
+      rawIndexerUrl: 'https://remote.example:8080/api/v1?api_key=supersecret',
+    })
+    expect(ignored.hasDevnetProxy).toBe(false)
+    expect(ignored.rootIndexerUrl).toBe('')
+    expect(ignored.ignoredWarning).toContain('remote.example:8080')
+    expect(ignored.ignoredWarning).toContain('frontend/.env.local')
+    expect(ignored.ignoredWarning).not.toContain('supersecret')
+    expect(ignored.ignoredWarning).not.toContain('/api/v1')
+
+    // Demeter key-in-hostname or invalid raw secret is redacted.
+    const demeterWarn = formatIgnoredIndexerWarning(
+      'https://dmtr_secretkey123.cardano-preprod.blockfrost-m1.demeter.run/api/v0',
+    )
+    expect(demeterWarn).not.toContain('dmtr_secretkey123')
+    expect(demeterWarn).toContain('[redacted].cardano-preprod.blockfrost-m1.demeter.run')
+
+    const badWarn = formatIgnoredIndexerWarning('not-a-url-secret-token')
+    expect(badWarn).toContain('(invalid URL)')
+    expect(badWarn).not.toContain('secret-token')
+  })
+
+  it('reports a clear local-devnet hint on failed fetch, 502, and proxy 500 (including top-up) and leaves no seed stored', async () => {
     const localYaci = { kind: 'yaci' as const, url: 'http://127.0.0.1:8080/api/v1' }
     expect(formatBrowserProviderError(new Error('HTTP 502 Bad Gateway'), localYaci).message).toBe(
       DEVNET_UNREACHABLE_MESSAGE,
@@ -2686,7 +2814,14 @@ describe('Demeter provider, redaction, 401/403 auth, and HTTP 429 rate-limit han
     expect(formatBrowserProviderError(new TypeError('Failed to fetch'), localYaci).message).toBe(
       DEVNET_UNREACHABLE_MESSAGE,
     )
+    expect(
+      formatBrowserProviderError(
+        JSON.stringify({ data: '', headers: {}, status: 500 }),
+        localYaci,
+      ).message,
+    ).toBe(DEVNET_UNREACHABLE_MESSAGE)
     expect(DEVNET_UNREACHABLE_MESSAGE).toContain('just dev')
+    expect(DEVNET_UNREACHABLE_MESSAGE).toContain('try again in a few seconds')
 
     const env = await setupFakeChain({})
     const walletStore = makeMemoryStorage()
@@ -2700,6 +2835,33 @@ describe('Demeter provider, redaction, 401/403 auth, and HTTP 429 rate-limit han
       }),
     ).rejects.toThrow(DEVNET_UNREACHABLE_MESSAGE)
     expect(walletStore.getItem('vigil.devnet.wallet.v1')).toBeNull()
+
+    // Vite proxy returns HTTP 500 with an empty body when devnet-service is not listening.
+    await expect(
+      createDevnetWallet({
+        config: localYaci,
+        provider: env.provider,
+        storage: walletStore,
+        devnetServiceUrl: 'http://127.0.0.1:8787',
+        fetch: async () => new Response('', { status: 500 }),
+      }),
+    ).rejects.toThrow(DEVNET_UNREACHABLE_MESSAGE)
+    expect(walletStore.getItem('vigil.devnet.wallet.v1')).toBeNull()
+  })
+
+  it('gives Core, Solo, and Green distinct case-insensitive group descriptions and falls back for unknown groups', () => {
+    expect(groupRuleText('core')).toBe("Vigil's default list of curated pools, ranked by recent delegator return.")
+    expect(groupRuleText('CORE')).toBe("Vigil's default list of curated pools, ranked by recent delegator return.")
+    expect(groupRuleText('solo')).toBe('Pools run by single-pool operators, ranked by recent delegator return.')
+    expect(groupRuleText('Solo')).toBe('Pools run by single-pool operators, ranked by recent delegator return.')
+    expect(groupRuleText('green')).toBe(
+      'Pools that state they run on renewable energy, ranked by recent delegator return.',
+    )
+    expect(groupRuleText('GREEN')).toBe(
+      'Pools that state they run on renewable energy, ranked by recent delegator return.',
+    )
+    expect(groupRuleText('custom')).toBe('Curated pools watched by Vigil, ranked by recent delegator return.')
+    expect(new Set([groupRuleText('core'), groupRuleText('solo'), groupRuleText('green')]).size).toBe(3)
   })
 
   it('treats a Yaci-only HTTP 500 on wallet stake delegation lookup as inactive, while still throwing off Yaci', async () => {

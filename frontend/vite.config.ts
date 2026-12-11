@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vitest/config'
 import { nodePolyfills } from 'vite-plugin-node-polyfills'
+import { isLoopbackUrl, resolveViteDevnetConfig } from './src/api/devnetProxyConfig.ts'
 
 // Read cardano-init's shared root ../.env seam so `just frontend` / `just dev`
 // automatically join a running local devnet during `vite serve` while staying on
@@ -28,16 +29,7 @@ function readRootEnv(): Record<string, string> {
   return out
 }
 
-function isLoopbackUrl(urlStr: string): boolean {
-  try {
-    const u = new URL(urlStr)
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false
-    const host = u.hostname.toLowerCase()
-    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]'
-  } catch {
-    return false
-  }
-}
+let warnedIgnoredIndexer = false
 
 function splitOriginAndPath(urlStr: string): { origin: string; basePath: string } {
   const u = new URL(urlStr)
@@ -66,10 +58,16 @@ const koiosProxy: Record<string, { target: string; changeOrigin: boolean; rewrit
 
 // https://vite.dev/config/
 export default defineConfig(({ command }) => {
-  const isDevServe = command === 'serve' && !process.env.VITEST
-  const rootEnv = isDevServe ? readRootEnv() : {}
-  const rawIndexerUrl = isDevServe ? (process.env.INDEXER_URL ?? rootEnv.INDEXER_URL ?? '').trim() : ''
-  const rootIndexerUrl = rawIndexerUrl && isLoopbackUrl(rawIndexerUrl) ? rawIndexerUrl : ''
+  const isVitest = Boolean(process.env.VITEST)
+  const rootEnv = command === 'serve' && !isVitest ? readRootEnv() : {}
+  const rawIndexerUrl = (process.env.INDEXER_URL ?? rootEnv.INDEXER_URL ?? '').trim()
+  const devnet = resolveViteDevnetConfig({ command, isVitest, rawIndexerUrl })
+  if (devnet.ignoredWarning && !warnedIgnoredIndexer) {
+    warnedIgnoredIndexer = true
+    console.warn(devnet.ignoredWarning)
+  }
+
+  const rootIndexerUrl = devnet.rootIndexerUrl
   const devnetServiceUrl = (process.env.VIGIL_DEVNET_SERVICE_URL ?? 'http://127.0.0.1:8787').trim()
 
   const serverProxy = { ...koiosProxy }
@@ -93,7 +91,8 @@ export default defineConfig(({ command }) => {
   return {
     define: {
       __VIGIL_ROOT_INDEXER_URL__: JSON.stringify(rootIndexerUrl),
-      __VIGIL_DEVNET_SERVICE_URL__: JSON.stringify(rootIndexerUrl ? '/devnet-api' : ''),
+      __VIGIL_DEVNET_SERVICE_URL__: JSON.stringify(devnet.devnetServiceUrl),
+      __VIGIL_DEVNET_PROXY__: JSON.stringify(devnet.hasDevnetProxy),
     },
     plugins: [
       react(),

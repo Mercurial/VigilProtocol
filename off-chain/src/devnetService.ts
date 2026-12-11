@@ -45,6 +45,7 @@ export type DevnetServiceOptions = {
 };
 
 type LatestBlockRaw = {
+  hash?: string;
   epoch?: number;
   epoch_slot?: number;
   height?: number;
@@ -56,6 +57,10 @@ type LatestBlockRaw = {
 const MAX_BODY_BYTES = 16_384;
 const MAX_TOPUP_ADA = 50_000;
 const TIP_LAG_WARN_BLOCKS = 3;
+// Matches the devnet's Shelley genesis `securityParam` (`k = 5`, produced by
+// `--epoch-length 60 --block-time 2`); re-scanning the last k heights on each
+// pass catches rollbacks and updates counts when a height's block hash changes.
+export const DEVNET_ROLLBACK_WINDOW_BLOCKS = 5;
 const execFileAsync = promisify(execFile);
 
 type ProducersTopologyMeta = {
@@ -141,14 +146,16 @@ export type BlockSyncState = {
 
 /**
  * Single-flight block scanner for Yaci Store. Concurrent calls share the active
- * scan promise, and each height is passed to `recordRealBlock` so re-scans
- * cannot double-count any block.
+ * scan promise, each pass re-reads the last `rollbackWindow` heights (default `k = 5`)
+ * plus any new heights at most once per pass, and `recordRealBlock` replaces an entry
+ * whenever a height's block hash changes after a rollback.
  */
 export function createBlockSyncer(options: {
   indexerBase: string;
   simulator: PoolSimulator;
   isStopped?: () => boolean;
   fetchImpl?: typeof fetch;
+  rollbackWindow?: number;
 }): {
   sync: () => Promise<void>;
   state: () => BlockSyncState;
@@ -156,6 +163,7 @@ export function createBlockSyncer(options: {
   const base = options.indexerBase.replace(/\/+$/, "");
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   const isStopped = options.isStopped ?? (() => false);
+  const rollbackWindow = Math.max(0, Math.floor(options.rollbackWindow ?? DEVNET_ROLLBACK_WINDOW_BLOCKS));
 
   let currentEpoch = 0;
   let epochSlot = 0;
@@ -176,10 +184,22 @@ export function createBlockSyncer(options: {
         slotTimeMs = latest.time * 1000;
       }
       const height = typeof latest.height === "number" ? latest.height : 0;
-      if (height <= lastScannedHeight) return;
+      if (height <= 0) return;
+
+      if (height < lastScannedHeight) {
+        options.simulator.retractBlocksAbove(height);
+        lastScannedHeight = height;
+      }
 
       // On first sync, scan from block 1 so real producer blocks are counted from genesis.
-      const from = lastScannedHeight === 0 ? 1 : lastScannedHeight + 1;
+      // On subsequent passes, re-read the last `rollbackWindow` heights up to `height`
+      // plus any new heights — each height is fetched at most once per pass.
+      const from =
+        lastScannedHeight === 0
+          ? 1
+          : rollbackWindow > 0
+            ? Math.max(1, lastScannedHeight - rollbackWindow + 1)
+            : lastScannedHeight + 1;
       for (let h = from; h <= height && !isStopped(); h++) {
         const res = await fetchImpl(`${base}/blocks/${h}`, {
           signal: AbortSignal.timeout(3_000),
@@ -187,9 +207,9 @@ export function createBlockSyncer(options: {
         if (!res.ok) break;
         const b = (await res.json()) as LatestBlockRaw;
         if (typeof b.slot_leader === "string" && typeof b.epoch === "number") {
-          options.simulator.recordRealBlock(b.slot_leader, b.epoch, h);
+          options.simulator.recordRealBlock(b.slot_leader, b.epoch, h, b.hash);
         }
-        lastScannedHeight = h;
+        if (h > lastScannedHeight) lastScannedHeight = h;
       }
     } catch {
       // Transient indexer hiccup; retry on next tick.

@@ -17,6 +17,9 @@ import {
   SUBMIT_UNCERTAIN,
   TX_REJECTED,
 } from './types'
+import { hasDevnetProxy, isLocalDevnetUrl } from './devnetEnv'
+
+export { isLocalDevnetUrl }
 
 export const PROVIDER_STORAGE_KEY = 'vigil.provider.v1'
 
@@ -53,41 +56,12 @@ export interface EnvLike {
   VITE_KOIOS_TOKEN?: string
 }
 
-/** True only for loopback URLs (`localhost`, `127.0.0.1`, `[::1]`) or the page's own `/yaci-api` dev proxy. */
-export function isLocalDevnetUrl(
-  url: string,
-  origin: string | undefined = browserOrigin(),
-): boolean {
-  const trimmed = url.trim()
-  if (!trimmed) return false
-  if (trimmed === '/yaci-api' || trimmed.startsWith('/yaci-api/')) return true
-  try {
-    const parsed = new URL(trimmed)
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
-    const host = parsed.hostname.toLowerCase()
-    if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]') {
-      return true
-    }
-    if (origin) {
-      const page = new URL(origin)
-      if (
-        parsed.origin === page.origin &&
-        (parsed.pathname === '/yaci-api' || parsed.pathname.startsWith('/yaci-api/'))
-      ) {
-        return true
-      }
-    }
-    return false
-  } catch {
-    return false
-  }
-}
-
 export function isLocalDevnetProvider(
   config: ProviderConfig | null,
   origin: string | undefined = browserOrigin(),
+  devnetProxy: boolean = hasDevnetProxy(),
 ): config is { kind: 'yaci'; url: string } {
-  return config?.kind === 'yaci' && isLocalDevnetUrl(config.url, origin)
+  return config?.kind === 'yaci' && isLocalDevnetUrl(config.url, origin, devnetProxy)
 }
 
 function rootIndexerUrlFromBuild(): string {
@@ -227,7 +201,7 @@ export const PROVIDER_TROUBLE_MESSAGE =
   'The provider answered with stale or broken data. Nothing was sent. Try again in a few seconds.'
 
 export const DEVNET_UNREACHABLE_MESSAGE =
-  'The local devnet is not answering. Start it with `just dev`, or clear INDEXER_URL in the root .env to use preprod.'
+  'The local devnet is not answering. If `just dev` is running, try again in a few seconds; if not, start it with `just dev`, or clear INDEXER_URL in the root .env to use preprod.'
 
 export const RATE_LIMIT_MESSAGE =
   'The provider is limiting requests. Try again in a moment.'
@@ -370,11 +344,16 @@ export function koiosBaseUrl(
 export function yaciBaseUrl(
   config: Extract<ProviderConfig, { kind: 'yaci' }>,
   origin: string | undefined = browserOrigin(),
+  devnetProxy: boolean = hasDevnetProxy(),
 ): string {
   const raw = config.url.trim().replace(/\/+$/, '')
   // Route localhost Yaci Store through the Vite dev proxy in a browser so remote
   // hosts (and localhost without CORS headers) reach it cleanly.
-  if (origin && (/^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?\//i.test(`${raw}/`) || raw === '/yaci-api')) {
+  if (
+    devnetProxy &&
+    origin &&
+    (/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\//i.test(`${raw}/`) || raw === '/yaci-api')
+  ) {
     return `${origin}/yaci-api`
   }
   return raw
