@@ -3,7 +3,7 @@
 import type { Account, BuiltTx, PendingTx, TxKind, WalletSession } from './api/types'
 
 export type TxStep = 'review' | 'signing' | 'pending' | 'confirmed'
-export type TxDialogNotice = 'none' | 'rejected' | 'expired' | 'epochChanged' | 'uncertain' | 'uncertainNotFound'
+export type TxDialogNotice = 'none' | 'rejected' | 'expired' | 'openExpired' | 'epochChanged' | 'uncertain' | 'uncertainNotFound'
 
 export interface TxDialogState {
   signing: boolean
@@ -27,6 +27,7 @@ export type TxDialogAction =
   | { type: 'submit_ok'; tx: PendingTx }
   | { type: 'submit_rejected' }
   | { type: 'submit_expired'; willRefresh: boolean }
+  | { type: 'submit_open_expired'; error: string }
   | { type: 'submit_epoch_changed'; willRefresh: boolean }
   | { type: 'refresh_done' }
   | { type: 'submit_uncertain'; tx: PendingTx | null; error: string }
@@ -81,6 +82,8 @@ export function txDialogReducer(state: TxDialogState, action: TxDialogAction): T
         build: null,
         buildRev: state.buildRev + (action.willRefresh ? 0 : 1),
       }
+    case 'submit_open_expired':
+      return { ...state, signing: false, notice: 'openExpired', error: action.error, build: null }
     case 'submit_epoch_changed':
       return {
         ...state,
@@ -157,7 +160,7 @@ export function selectDialogBuild(
   reqKey: string,
   readyToBuild: boolean,
 ): { built: BuiltTx | null; buildError: string | null } {
-  if (!readyToBuild || state.refreshing || state.checkingTx !== null || state.build?.key !== reqKey) {
+  if (!readyToBuild || state.notice === 'openExpired' || state.refreshing || state.checkingTx !== null || state.build?.key !== reqKey) {
     return { built: null, buildError: null }
   }
   return {

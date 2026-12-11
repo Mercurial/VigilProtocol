@@ -16,7 +16,7 @@ import {
   validateDemeterKey,
 } from './api/provider'
 import type { Account, Network, PendingTx, Pool, PoolGroup, TxKind, WalletInfo, WalletSession } from './api/types'
-import { isEpochRewardChanged, isReviewExpired, isSubmitUncertain, isTxRejected } from './api/types'
+import { isDevnetOpenReviewExpired, isEpochRewardChanged, isReviewExpired, isSubmitUncertain, isTxRejected } from './api/types'
 import {
   KEEP_IN_WALLET, LOVELACE_PER_ADA, MIN_DEPOSIT, MIN_STAKE_LOVELACE, closeQuote, depositQuote, maxDeposit, openQuote, reclaimQuote,
   wholeAdaText, withdrawQuote,
@@ -417,6 +417,7 @@ export function TxDialog({
     ? `${account.status}:${account.lovelace}:${account.rewardsLovelace}:${account.currentEpoch}`
     : ''
   const reqKey = dialogReqKey({ kind, amount, groupId, startPoolId, accountRev, buildRev: state.buildRev })
+  const openExpired = state.notice === 'openExpired'
   const submitted = state.tx !== null
   const checking = state.checkingTx !== null
   const waitingTx = state.checkingTx ?? state.tx
@@ -435,7 +436,7 @@ export function TxDialog({
   // with unchanged values never triggers a needless rebuild, while any decline/error bumps `buildRev`.
   // While checking an unknown-outcome tx, no rebuild runs and Confirm stays disabled.
   useEffect(() => {
-    if (submitted || checking || state.refreshing) return
+    if (submitted || checking || state.refreshing || openExpired) return
     if (needsAmount && amount === null) return
     let live = true
     dispatch({ type: 'build_started', key: reqKey })
@@ -467,7 +468,7 @@ export function TxDialog({
       })()
     }, needsAmount ? 350 : 0)
     return () => { live = false; clearTimeout(timer) }
-  }, [kind, needsAmount, amount, accountLovelace, groupId, startPoolId, reqKey, submitted, checking, state.refreshing, uncertainTx, onSubmitted])
+  }, [kind, needsAmount, amount, accountLovelace, groupId, startPoolId, reqKey, submitted, checking, state.refreshing, openExpired, uncertainTx, onSubmitted])
 
   const readyToBuild = !needsAmount || amount !== null
   const { built, buildError } = selectDialogBuild(state, reqKey, readyToBuild)
@@ -534,6 +535,13 @@ export function TxDialog({
       setLockedAccount(null)
       if (isTxRejected(e)) {
         dispatch({ type: 'submit_rejected' })
+      } else if (isDevnetOpenReviewExpired(e)) {
+        dispatch({ type: 'submit_open_expired', error: e.message })
+        try {
+          await onRefreshAccount?.()
+        } catch {
+          // Refresh is best effort; the user still has to close this review.
+        }
       } else if (isReviewExpired(e) || isEpochRewardChanged(e)) {
         const willRefresh = Boolean(onRefreshAccount)
         dispatch({
@@ -710,7 +718,9 @@ export function TxDialog({
 
   const stepIndex = { review: 0, signing: 1, pending: 2, confirmed: 3 }[step]
   const footer =
-    step === 'review' ? (
+    openExpired ? (
+      <Button variant="primary" size="lg" block onClick={onClose}>Close review</Button>
+    ) : step === 'review' ? (
       <>
         <Button variant="primary" size="lg" block disabled={!ready} onClick={() => void submit()}>{primaryLabel}</Button>
         {ready && <p className="foot-note">You will confirm in {session.walletName}. Nothing is sent before that.</p>}
@@ -771,7 +781,8 @@ export function TxDialog({
               </ExtLink>
             </Notice>
           )}
-          {state.notice !== 'uncertain' && state.notice !== 'uncertainNotFound' && state.error && (
+          {openExpired && <Notice tone="warn" title="Open review expired">{state.error}</Notice>}
+          {!openExpired && state.notice !== 'uncertain' && state.notice !== 'uncertainNotFound' && state.error && (
             <Notice
               tone="bad"
               title={state.error === FUNDS_CHANGED_MESSAGE ? 'Transaction not accepted' : 'The transaction could not be sent'}
@@ -779,7 +790,7 @@ export function TxDialog({
               {state.error === FUNDS_CHANGED_MESSAGE ? state.error : `${state.error} Your ADA is not affected.`}
             </Notice>
           )}
-          {review}
+          {!openExpired && review}
         </>
       )}
       {step === 'signing' && (

@@ -189,6 +189,13 @@ export function isReviewExpired(e: unknown): boolean {
   return e instanceof Error && e.name === REVIEW_EXPIRED
 }
 
+export const DEVNET_OPEN_REVIEW_EXPIRED = 'DevnetOpenReviewExpired'
+
+/** True when a devnet Open review needs a new pool selection rather than an automatic rebuild. */
+export function isDevnetOpenReviewExpired(e: unknown): e is Error {
+  return e instanceof Error && e.name === DEVNET_OPEN_REVIEW_EXPIRED
+}
+
 export const SUBMIT_UNCERTAIN = 'SubmitUncertain'
 
 export interface SubmitUncertainError extends Error {

@@ -87,6 +87,7 @@ import {
   type BuiltTx,
   type BuildTxOptions,
   createSubmitUncertainError,
+  DEVNET_OPEN_REVIEW_EXPIRED,
   EPOCH_REWARD_CHANGED,
   type EpochTiming,
   type Network,
@@ -544,7 +545,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
   let cachedProvider: VigilProvider | null = null
   let lastMatched: MatchedAccount | null = null
   let lastSession: WalletSession | null = null
-  let preparedTx: { key: string; built: MeshBuiltTx; gen: number } | null = null
+  let preparedTx: { key: string; built: MeshBuiltTx; gen: number; devnetOpen: boolean } | null = null
   let buildSeq = 0
   const spentByTx = new Map<string, Set<string>>()
   const uncertainTxs = new Set<string>()
@@ -921,14 +922,26 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     return kind
   }
 
-  function requirePrepared(kind: TxKind, opts: BuildTxOptions): MeshBuiltTx {
-    const key = preparedKey(kind, opts)
-    if (preparedTx && preparedTx.key === key && preparedTx.gen === genFor('acct:')) {
-      return preparedTx.built
-    }
+  function reviewExpiredError(): Error {
     const e = new Error(REVIEW_EXPIRED_MESSAGE)
     e.name = REVIEW_EXPIRED
-    throw e
+    return e
+  }
+
+  function requirePrepared(kind: TxKind, opts: BuildTxOptions) {
+    const key = preparedKey(kind, opts)
+    if (preparedTx && preparedTx.key === key && preparedTx.gen === genFor('acct:')) {
+      return preparedTx
+    }
+    throw reviewExpiredError()
+  }
+
+  async function isDevnetOpenPoolEligible(config: ProviderConfig, provider: VigilProvider, groupId: string, poolId: string) {
+    const settings = await readSettings(provider, config)
+    const { groups } = await fetchGroupMetrics(config, settings, true)
+    const group = groups.find((g) => g.id === groupId)
+    const id = canonicalPoolId(poolId)
+    return group?.pools.some((p) => p.id === id && p.health === 'healthy') ?? false
   }
 
   async function buildForKind(kind: TxKind, opts: BuildTxOptions): Promise<MeshBuiltTx> {
@@ -942,15 +955,8 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       if (!opts.groupId || !opts.poolId) {
         throw new Error('Group and pool are required to open an account.')
       }
-      if (config.kind === 'yaci') {
-        // Recheck devnet incidents before building, but never substitute a different pool in review.
-        const settings = await readSettings(provider, config)
-        const { groups } = await fetchGroupMetrics(config, settings, true)
-        const group = groups.find((g) => g.id === opts.groupId)
-        const poolId = canonicalPoolId(opts.poolId)
-        if (!group?.pools.some((p) => p.id === poolId && p.health === 'healthy')) {
-          throw new Error('This pool is no longer eligible. Close this review and choose a group again.')
-        }
+      if (config.kind === 'yaci' && !(await isDevnetOpenPoolEligible(config, provider, opts.groupId, opts.poolId))) {
+        throw new Error('This pool is no longer eligible. Close this review and choose a group again.')
       }
       const address = await wallet.getChangeAddress()
       const { pubKeyHash } = deserializeAddress(address)
@@ -1664,7 +1670,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       try {
         const built = await withDeadline(buildForKind(kind, opts), loadTimeoutMs, 'Building transaction')
         if (seq === buildSeq) {
-          preparedTx = { key, built, gen }
+          preparedTx = { key, built, gen, devnetOpen: kind === 'open' && config.kind === 'yaci' }
         }
         const feeOut = built.outputs.find((o) => o.label === 'treasuryFee')
         const withdrawnLovelace =
@@ -1685,19 +1691,42 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     },
 
     async open(groupId, poolId) {
-      const built = requirePrepared('open', { groupId, poolId })
-      const res = await signAndSubmit('open', built)
+      const opts = { groupId, poolId }
+      const review = requirePrepared('open', opts)
+      if (review.devnetOpen) {
+        const { config, provider } = requireReady()
+        if (config.kind !== 'yaci' || requirePrepared('open', opts) !== review) throw reviewExpiredError()
+        const eligible = await withDeadline(
+          isDevnetOpenPoolEligible(config, provider, groupId, poolId),
+          loadTimeoutMs,
+          'Checking pool eligibility',
+        ).catch(() => null)
+        if (!eligible) {
+          if (preparedTx === review) preparedTx = null
+          const error = new Error(
+            eligible === false
+              ? 'The reviewed pool is no longer eligible. Nothing was sent. Close this review and choose a group again.'
+              : 'Vigil could not verify the reviewed pool is still eligible. Nothing was sent. Close this review and try again.',
+          )
+          error.name = DEVNET_OPEN_REVIEW_EXPIRED
+          throw error
+        }
+        // A provider change, cache invalidation, or newer review may have happened during the lookup.
+        requireReady()
+        if (requirePrepared('open', opts) !== review) throw reviewExpiredError()
+      }
+      const res = await signAndSubmit('open', review.built)
       lastMatched = null
       return res
     },
 
     async deposit(lovelace) {
-      const built = requirePrepared('deposit', { lovelace })
+      const { built } = requirePrepared('deposit', { lovelace })
       return signAndSubmit('deposit', built, lovelace)
     },
 
     async withdraw() {
-      const built = requirePrepared('withdraw', {})
+      const { built } = requirePrepared('withdraw', {})
       const withdrawn = built.parts.reduce(
         (sum, p) => (p.kind === 'withdrawal' && p.amount !== undefined ? sum + BigInt(p.amount) : sum),
         0n,
@@ -1709,13 +1738,13 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     },
 
     async reclaim(lovelace) {
-      const built = requirePrepared('reclaim', { lovelace })
+      const { built } = requirePrepared('reclaim', { lovelace })
       const shown = lovelace === 'all' ? undefined : lovelace
       return signAndSubmit('reclaim', built, shown)
     },
 
     async close() {
-      const built = requirePrepared('close', {})
+      const { built } = requirePrepared('close', {})
       const res = await signAndSubmit('close', built)
       lastMatched = null
       return res

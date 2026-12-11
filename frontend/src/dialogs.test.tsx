@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   createSubmitUncertainError,
+  DEVNET_OPEN_REVIEW_EXPIRED,
   REVIEW_EXPIRED,
   TX_REJECTED,
   type Account,
@@ -389,6 +390,48 @@ describe('TxDialog and AppShell DOM wiring (happy-dom)', () => {
       await Promise.resolve()
     })
     expect(reclaim).toHaveBeenCalledWith('all')
+  })
+
+  it('offers only Close review and does not rebuild after devnet Open eligibility expires', async () => {
+    const buildTx = vi.fn(async () => ({ networkFeeLovelace: 280_000n, vigilFeeLovelace: 0n }))
+    const open = vi.fn(async () => {
+      const error = new Error('The reviewed pool is no longer eligible. Nothing was sent.')
+      error.name = DEVNET_OPEN_REVIEW_EXPIRED
+      throw error
+    })
+    const onRefreshAccount = vi.fn(async () => {})
+    const onClose = vi.fn()
+    const onSubmitted = vi.fn()
+    mockApi.impl.current = makeFakeApi({ buildTx, open })
+
+    await act(async () => {
+      root.render(
+        <TxDialog
+          kind="open"
+          ctx={{ session: SESSION, account: null, group: GROUP, startPool: POOL }}
+          isDevnet
+          confirmed={new Set()}
+          onSubmitted={onSubmitted}
+          onRefreshAccount={onRefreshAccount}
+          onClose={onClose}
+          onNext={() => {}}
+        />,
+      )
+    })
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(primaryBtn(container).disabled).toBe(false)
+    await act(async () => { primaryBtn(container).click() })
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+
+    expect(open).toHaveBeenCalledWith(GROUP.id, POOL.id)
+    expect(onRefreshAccount).toHaveBeenCalledTimes(1)
+    expect(onSubmitted).not.toHaveBeenCalled()
+    expect(buildTx).toHaveBeenCalledTimes(1)
+    expect(container.textContent).toContain('Open review expired')
+    expect(primaryBtn(container).textContent).toBe('Close review')
+    await act(async () => { primaryBtn(container).click() })
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(open).toHaveBeenCalledTimes(1)
   })
 
   it('calls onRefreshAccount and keeps confirm disabled until refresh and rebuild complete after review-expired', async () => {

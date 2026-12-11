@@ -77,6 +77,7 @@ import {
   validateDemeterKey,
 } from './provider'
 import {
+  DEVNET_OPEN_REVIEW_EXPIRED,
   EPOCH_REWARD_CHANGED,
   isEpochRewardChanged,
   isReviewExpired,
@@ -614,8 +615,12 @@ describe.runIf(hasBundledBlueprint())('devnet pool snapshots and open eligibilit
     ...reef, id: POOL_C, hash: POOL_C_HASH, ticker: 'GULL', name: 'Gull Pool', recent: recent(0.029),
   }
 
-  async function setupSimulatedApi(readPools?: () => SerializedSimPool[]) {
-    const env = await setupFakeChain({ groups: { green: [POOL_A_HASH, POOL_B_HASH, POOL_C_HASH] } })
+  async function setupSimulatedApi(readPools?: () => SerializedSimPool[] | Promise<SerializedSimPool[]>) {
+    let walletUtxoReads = 0
+    const env = await setupFakeChain({
+      groups: { green: [POOL_A_HASH, POOL_B_HASH, POOL_C_HASH] },
+      onWalletUtxos: async () => { walletUtxoReads++ },
+    })
     const api = createLiveApi({
       deployment: DEPLOYMENT,
       getProviderConfig: () => ({ kind: 'yaci', url: 'http://127.0.0.1/api/v1' }),
@@ -627,11 +632,18 @@ describe.runIf(hasBundledBlueprint())('devnet pool snapshots and open eligibilit
       fetch: async (url) => {
         if (!readPools) throw new Error('Unexpected request without a simulator')
         expect(url).toBe('http://127.0.0.1/simulator/pools')
-        const snapshot: SimulatorPoolsResponse = { epoch: 330, simulated: true, pools: readPools() }
+        const snapshot: SimulatorPoolsResponse = { epoch: 330, simulated: true, pools: await readPools() }
         return new Response(JSON.stringify(snapshot))
       },
     })
-    return { api, counts: env.counts }
+    return {
+      api,
+      counts: () => ({
+        ...env.counts(),
+        walletUtxoReads,
+        submitCalls: env.walletSubmitCalls.length + env.providerSubmitCalls.length,
+      }),
+    }
   }
 
   it('rejects a successful partial snapshot rather than recommending missing KEEL over GULL', async () => {
@@ -663,6 +675,79 @@ describe.runIf(hasBundledBlueprint())('devnet pool snapshots and open eligibilit
     await expect(api.open('green', reef.id)).rejects.toMatchObject({ name: REVIEW_EXPIRED })
     await expect(api.open('green', gull.id)).rejects.toMatchObject({ name: REVIEW_EXPIRED })
     expect(counts().signCalls).toBe(0)
+  })
+
+  it.each([
+    { change: 'stops the reviewed pool', next: [keel, stoppedReef, gull], detail: 'no longer eligible' },
+    { change: 'omits a Settings member', next: [reef, gull], detail: 'could not verify' },
+  ])('expires a successfully built Open review when the next snapshot $change', async ({ next, detail }) => {
+    let pools = [keel, reef, gull]
+    const { api, counts } = await setupSimulatedApi(() => pools)
+    await api.connect('lace')
+    // Include a cached healthy response to ensure confirmation explicitly bypasses it.
+    await api.getGroups()
+    const quote = await api.buildTx('open', { groupId: 'green', poolId: reef.id })
+    expect(quote.networkFeeLovelace).toBeGreaterThan(0n)
+
+    pools = next
+    await expect(api.open('green', reef.id)).rejects.toMatchObject({
+      name: DEVNET_OPEN_REVIEW_EXPIRED,
+      message: expect.stringContaining(detail),
+    })
+    expect(counts()).toMatchObject({ signCalls: 0, submitCalls: 0 })
+
+    // Recovery cannot make the expired review usable again or substitute GULL for it.
+    pools = [keel, reef, gull]
+    await expect(api.open('green', reef.id)).rejects.toMatchObject({ name: REVIEW_EXPIRED })
+    await expect(api.open('green', gull.id)).rejects.toMatchObject({ name: REVIEW_EXPIRED })
+    expect(counts()).toMatchObject({ signCalls: 0, submitCalls: 0 })
+  })
+
+  it('rechecks and signs an eligible reviewed pool without rebuilding the transaction', async () => {
+    let reads = 0
+    const { api, counts } = await setupSimulatedApi(() => {
+      reads++
+      return [keel, reef, gull]
+    })
+    await api.connect('lace')
+    // GULL remains eligible even though REEF has a higher return. Only the reviewed pool matters.
+    await api.buildTx('open', { groupId: 'green', poolId: gull.id })
+    const readsAtReview = reads
+    const utxosAtReview = counts().walletUtxoReads
+    expect(utxosAtReview).toBeGreaterThan(0)
+    await expect(api.open('green', gull.id)).resolves.toMatchObject({ txHash: expect.stringMatching(/^[a-f0-9]{64}$/) })
+    expect(reads).toBe(readsAtReview + 1)
+    expect(counts()).toMatchObject({ signCalls: 1, submitCalls: 1, walletUtxoReads: utxosAtReview })
+  })
+
+  it.each(['cache invalidation', 'same-key replacement'])('does not sign when %s races the eligibility check', async (change) => {
+    let checking!: () => void
+    const started = new Promise<void>((resolve) => { checking = resolve })
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    let holdNextRead = false
+    const { api, counts } = await setupSimulatedApi(async () => {
+      if (holdNextRead) {
+        holdNextRead = false
+        checking()
+        await gate
+      }
+      return [keel, reef, gull]
+    })
+    const opts = { groupId: 'green', poolId: reef.id }
+    await api.connect('lace')
+    await api.buildTx('open', opts)
+    holdNextRead = true
+    const confirming = api.open(opts.groupId, opts.poolId)
+    await Promise.race([started, confirming.then(() => { throw new Error('Signed before checking eligibility') })])
+    try {
+      if (change === 'cache invalidation') api.invalidateCache?.()
+      else await api.buildTx('open', opts)
+    } finally {
+      release()
+    }
+    await expect(confirming).rejects.toMatchObject({ name: REVIEW_EXPIRED })
+    expect(counts()).toMatchObject({ signCalls: 0, submitCalls: 0 })
   })
 })
 
