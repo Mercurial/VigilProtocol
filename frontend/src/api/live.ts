@@ -54,6 +54,7 @@ import {
   EPOCH_REWARD_CHANGED_MESSAGE,
   extractErrorDetail,
   formatBrowserProviderError,
+  FUNDS_CHANGED_MESSAGE,
   isEpochRewardSubmitError,
   isInputsSpentError,
   isRecognisedLedgerRejection,
@@ -807,6 +808,10 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
         e.name = EPOCH_REWARD_CHANGED
         return e
       }
+      if (isInputsSpentError(err)) {
+        clearAccountCache()
+        return new Error(FUNDS_CHANGED_MESSAGE, { cause: err })
+      }
       const mapped = formatBrowserProviderError(err, config)
       if (mapped.message === PROVIDER_TROUBLE_MESSAGE || mapped.message.startsWith('Could not reach ')) {
         return mapped
@@ -844,11 +849,22 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       throw createSubmitUncertainError(txHash, message, cause)
     }
 
+    const handleInputsSpent = async (err: unknown): Promise<TxResult> => {
+      // An inputs-spent / already-included answer after signing is never by itself proof that nothing
+      // was sent: check once whether THIS signed transaction already landed on chain.
+      if (confirmedTxs.has(txHash) || (await checkTxSeenOnChain(provider, txHash))) {
+        markConfirmed(txHash)
+        clearAccountCache()
+        return { txHash }
+      }
+      throw mapSubmitRejection(err)
+    }
+
     // Once signed, there are strictly three outcomes:
-    // 1. Submitted (a path returned the matching 64-char hex hash of the signed tx).
-    // 2. Rejected by the ledger (a recognisable ledger rejection, never inputs-spent after a failed first path).
+    // 1. Submitted (a path returned the matching 64-char hex hash of the signed tx, or lookup finds it on chain).
+    // 2. Rejected by the ledger (a recognisable ledger rejection; inputs-spent is rejected only after lookup says not found).
     // 3. Unknown (everything else: network errors, timeouts, 5xx, hash mismatches, non-64-hex returns,
-    //    inputs-spent on the second path). Recorded as pending so the UI checks for it on chain.
+    //    inputs-spent on the second path after a failed first path). Recorded as pending so the UI checks for it on chain.
     try {
       let walletTried = false
       let walletTimedOut = false
@@ -865,6 +881,9 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
           walletErr = err
           if (isTimeoutError(err)) walletTimedOut = true
           if (!walletTimedOut && isRecognisedLedgerRejection(err)) {
+            if (isInputsSpentError(err)) {
+              return await handleInputsSpent(err)
+            }
             throw mapSubmitRejection(err)
           }
         }
@@ -906,6 +925,9 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       const anyTimedOut = walletTimedOut || isTimeoutError(providerErr)
       const inputsSpentAfterWallet = walletTried && isInputsSpentError(providerErr)
       if (!anyTimedOut && !inputsSpentAfterWallet && isRecognisedLedgerRejection(providerErr)) {
+        if (isInputsSpentError(providerErr)) {
+          return await handleInputsSpent(providerErr)
+        }
         throw mapSubmitRejection(providerErr)
       }
       const msg = `The transaction may have been sent (hash ${txHash}). Checking the network for it before letting you try again.`

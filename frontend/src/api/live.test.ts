@@ -45,6 +45,7 @@ import {
   createChainProvider,
   EPOCH_REWARD_CHANGED_MESSAGE,
   formatBrowserProviderError,
+  FUNDS_CHANGED_MESSAGE,
   isRecognisedLedgerRejection,
   KOIOS_PUBLIC_URLS,
   koiosBaseUrl,
@@ -158,6 +159,7 @@ async function setupFakeChain(options: {
   providerSubmit?: (txHex: string) => Promise<string>
   omitWalletSubmit?: boolean
   submitTimeoutMs?: number
+  confirmTimeoutMs?: number
   poolMetrics?: Record<string, PoolMetrics>
   metadataEntries?: Array<{ tx_hash: string; json_metadata: unknown }>
   onAccountGet?: (addr: string) => Promise<void>
@@ -369,6 +371,7 @@ async function setupFakeChain(options: {
     storage,
     fetch: stubFetch,
     confirmIntervalMs: 1,
+    confirmTimeoutMs: options.confirmTimeoutMs,
     submitTimeoutMs: options.submitTimeoutMs,
   })
 
@@ -1168,6 +1171,10 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
       new Error('429 Too Many Requests'),
       new Error('Mempool is full'),
       new Error('ConwayMempoolFailure "Mempool is full"'),
+      new Error('Could not reach the MEMPOOL service'),
+      new Error('MEMPOOL'),
+      new Error('MEMPOOL rejected request'),
+      new Error('TXPOOL unavailable'),
       new Error('ERR_NETWORK'),
       new TypeError('Failed to fetch'),
       new Error('Network.Socket.connect: <socket: 11>: does not exist'),
@@ -1380,6 +1387,131 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
     await provRej.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
     await expect(provRej.api.open('core', POOL_A)).rejects.toThrow(/Transaction rejected: FeeTooSmallUTxO/)
     expect(await provRej.api.getPendingTx()).toBeNull()
+
+    // 4e. Provider ledger rejection AFTER a wallet timeout MUST stay Unknown (kills N3).
+    const provRejAfterTimeout = await setupFakeChain({
+      submitTimeoutMs: 40,
+      walletSubmit: () => new Promise<string>(() => {}),
+      providerSubmit: async () => {
+        throw new Error('FeeTooSmallUTxO (Coin 190000) (Coin 170000)')
+      },
+    })
+    await provRejAfterTimeout.api.connect('lace')
+    await provRejAfterTimeout.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
+    const errAfterTo = await expectUnknown(() => provRejAfterTimeout.api.open('core', POOL_A))
+    expect(provRejAfterTimeout.counts().signCalls).toBe(1)
+    expect(await provRejAfterTimeout.api.getPendingTx()).toMatchObject({
+      kind: 'open',
+      txHash: errAfterTo.txHash,
+      uncertain: true,
+    })
+
+    // 4f. Blockfrost-style ledger rejections (MeshJS JSON string, Error(JSON), plain object) unwrap to plain message text.
+    const bfErrors: unknown[] = [
+      JSON.stringify({
+        data: { status_code: 400, error: 'Bad Request', message: 'FeeTooSmallUTxO (Coin 180000) (Coin 160000)' },
+        headers: {},
+        status: 400,
+      }),
+      new Error(JSON.stringify({ status_code: 400, error: 'Bad Request', message: 'ScriptsNotPaidUTxO' })),
+      { status_code: 400, error: 'Bad Request', message: 'MaxTxSizeUTxO (17000 > 16384)' },
+      { response: { data: { status_code: 400, error: 'Bad Request', message: 'WrongNetwork Mainnet' } } },
+    ]
+    for (const bfErr of bfErrors) {
+      const bfEnv = await setupFakeChain({
+        omitWalletSubmit: true,
+        providerSubmit: async () => {
+          throw bfErr
+        },
+      })
+      await bfEnv.api.connect('lace')
+      await bfEnv.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
+      let caughtBf: unknown
+      try {
+        await bfEnv.api.open('core', POOL_A)
+      } catch (e) {
+        caughtBf = e
+      }
+      const msg = (caughtBf as Error).message
+      expect(msg).toMatch(/^Transaction rejected: (FeeTooSmallUTxO|ScriptsNotPaidUTxO|MaxTxSizeUTxO|WrongNetwork)/)
+      expect(msg).not.toContain('{')
+      expect(msg).not.toContain('status_code')
+      expect(await bfEnv.api.getPendingTx()).toBeNull()
+    }
+
+    // 4g. Reviewer Round-2 Finding 1: second Confirm after an Unknown whose tx landed in between ->
+    //     wallet answers "All inputs are spent"; lookup finds txHash on chain -> returns Submitted (no "nothing was sent").
+    let attemptNum = 0
+    const retryLandedEnv = await setupFakeChain({
+      submitTimeoutMs: 40,
+      confirmTimeoutMs: 20,
+      walletSubmit: async () => {
+        attemptNum++
+        if (attemptNum === 1) return new Promise<string>(() => {})
+        throw { code: 2, info: 'All inputs are spent. Transaction has probably already been included' }
+      },
+      providerSubmit: () => new Promise<string>(() => {}),
+    })
+    await retryLandedEnv.api.connect('lace')
+    await retryLandedEnv.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
+    const firstUnknown = await expectUnknown(() => retryLandedEnv.api.open('core', POOL_A))
+    const hashH = firstUnknown.txHash
+    // Wait runs out and clears stored pending; last lookup says not found.
+    await expect(retryLandedEnv.api.awaitConfirmation(hashH)).rejects.toThrow(/Timed out waiting/)
+    expect(await retryLandedEnv.api.getPendingTx()).toBeNull()
+    expect(await retryLandedEnv.api.isTxConfirmed?.(hashH)).toBe(false)
+    // Rebuild gives identical transaction; then H lands before the user clicks Confirm again.
+    await retryLandedEnv.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
+    retryLandedEnv.fetcher.addUTxOs([
+      {
+        input: { txHash: hashH, outputIndex: 0 },
+        output: { address: retryLandedEnv.walletAddress, amount: [{ unit: 'lovelace', quantity: '35000000' }] },
+      },
+    ])
+    // Second Confirm: wallet answers inputs-spent, lookup finds H -> resolves Submitted (not Rejected!).
+    const secondRes = await retryLandedEnv.api.open('core', POOL_A)
+    expect(secondRes.txHash).toBe(hashH)
+    expect(retryLandedEnv.providerSubmitCalls).toHaveLength(1) // provider was NOT called on the 2nd attempt
+    await retryLandedEnv.api.awaitConfirmation(hashH)
+
+    // 4h. Inputs-spent on Path 1 when H is NOT on chain (inputs spent by something else) ->
+    //     real rejection saying wallet's funds changed (never naming "the provider").
+    const spentElsewhere = await setupFakeChain({
+      walletSubmit: async () => {
+        throw { code: 2, info: 'All inputs are spent. Transaction has probably already been included' }
+      },
+    })
+    await spentElsewhere.api.connect('lace')
+    await spentElsewhere.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
+    let spentErr: unknown
+    try {
+      await spentElsewhere.api.open('core', POOL_A)
+    } catch (e) {
+      spentErr = e
+    }
+    expect((spentErr as Error).message).toBe(FUNDS_CHANGED_MESSAGE)
+    expect((spentErr as Error).message).not.toMatch(/provider/i)
+    expect(spentElsewhere.providerSubmitCalls).toHaveLength(0)
+    expect(await spentElsewhere.api.getPendingTx()).toBeNull()
+
+    // Same on Path 2 when wallet omits submitTx: found -> Submitted, not found -> FUNDS_CHANGED_MESSAGE.
+    const noWalletSpentFound = await setupFakeChain({
+      omitWalletSubmit: true,
+      providerSubmit: async (txHex) => {
+        const h = cst.Transaction.fromCbor(cst.HexBlob(txHex)).getId()
+        noWalletSpentFound.fetcher.addUTxOs([
+          {
+            input: { txHash: h, outputIndex: 0 },
+            output: { address: noWalletSpentFound.walletAddress, amount: [{ unit: 'lovelace', quantity: '35000000' }] },
+          },
+        ])
+        throw new Error('BadInputsUTxO')
+      },
+    })
+    await noWalletSpentFound.api.connect('lace')
+    await noWalletSpentFound.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
+    const noWalletFoundRes = await noWalletSpentFound.api.open('core', POOL_A)
+    expect(noWalletFoundRes.txHash).toHaveLength(64)
 
     // 5. Hash mismatch and non-64-hex returns -> Unknown waiting on the signed tx's hash (not trusted, not rejected as "nothing sent").
     const mismatchWallet = await setupFakeChain({
@@ -1806,7 +1938,7 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
     await expect(hungApi.getGroups()).rejects.toThrow(/Could not reach Koios provider/i)
   })
 
-  it('maps stale-provider submit errors to PROVIDER_TROUBLE_MESSAGE and never flips a confirmed tx back to pending', async () => {
+  it('maps first-try inputs-spent when unseen to FUNDS_CHANGED_MESSAGE and never flips a confirmed tx back to pending', async () => {
     const staleSubmit = await setupFakeChain({
       submitError: new Error(
         'ConwayMempoolFailure "All inputs are spent. Transaction has probably already been included"',
@@ -1814,7 +1946,7 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
     })
     await staleSubmit.api.connect('lace')
     await staleSubmit.api.buildTx('open', { groupId: 'core', poolId: POOL_A })
-    await expect(staleSubmit.api.open('core', POOL_A)).rejects.toThrow(PROVIDER_TROUBLE_MESSAGE)
+    await expect(staleSubmit.api.open('core', POOL_A)).rejects.toThrow(FUNDS_CHANGED_MESSAGE)
 
     // After confirmation, account cache is cleared so fresh account state is fetched without re-fetching all pool metrics,
     // and a stale storage read never flips a confirmed tx back to pending.

@@ -193,25 +193,41 @@ export default function AppShell() {
       return next
     })
     setPending(tx)
+    const refreshAfterConfirm = async () => {
+      const s = await api.getSession()
+      if (s) {
+        setSession(s)
+        await refresh(s, true)
+      }
+    }
+    const markDone = () => {
+      confirmedRef.current.add(tx.txHash)
+      setConfirmed((all) => new Set(all).add(tx.txHash))
+      setPending((p) => (p?.txHash === tx.txHash ? null : p))
+      setToasts((all) => all.filter((t) => t.tone !== 'info'))
+      if (!dialogOpen.current) toast({ text: DONE_TEXT[tx.kind], href: explorerTxUrl(tx.txHash, targetNetwork) })
+    }
     void finalizeConfirmedTx({
       confirm: () => api.awaitConfirmation(tx.txHash),
-      refreshAfterConfirm: async () => {
-        const s = await api.getSession()
-        if (s) {
-          setSession(s)
-          await refresh(s, true)
+      refreshAfterConfirm,
+      markDone,
+    }).catch(async (e) => {
+      // With the dialog closed, perform the same final lookup the dialog does on rebuild
+      // before re-enabling page buttons, so both ways of waiting end alike.
+      if (!dialogOpen.current && api.isTxConfirmed) {
+        const landed = await api.isTxConfirmed(tx.txHash).catch(() => false)
+        if (landed) {
+          await finalizeConfirmedTx({
+            confirm: async () => {},
+            refreshAfterConfirm,
+            markDone,
+          })
+          return
         }
-      },
-      markDone: () => {
-        confirmedRef.current.add(tx.txHash)
-        setConfirmed((all) => new Set(all).add(tx.txHash))
-        setPending((p) => (p?.txHash === tx.txHash ? null : p))
-        setToasts((all) => all.filter((t) => t.tone !== 'info'))
-        if (!dialogOpen.current) toast({ text: DONE_TEXT[tx.kind], href: explorerTxUrl(tx.txHash, targetNetwork) })
-      },
-    }).catch((e) => {
+      }
       setTimedOut((all) => new Set(all).add(tx.txHash))
       setPending((p) => (p?.txHash === tx.txHash ? null : p))
+      setToasts((all) => all.filter((t) => t.tone !== 'info'))
       if (!dialogOpen.current) {
         toast({
           tone: 'info',
