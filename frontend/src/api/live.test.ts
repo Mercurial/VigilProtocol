@@ -2670,7 +2670,7 @@ describe('Demeter provider, redaction, 401/403 auth, and HTTP 429 rate-limit han
     expect(isLocalDevnetUrl('http://10.0.0.5:8080/api/v1', 'http://127.0.0.1:5173', true)).toBe(false)
     expect(isLocalDevnetProvider({ kind: 'yaci', url: 'https://evil.example/api/v1' }, undefined, true)).toBe(false)
 
-    // Item B: getLightNetworkInfo() uses the exact same predicate for landing and /how labels.
+    // getLightNetworkInfo() uses the exact same predicate for landing and /how labels.
     expect(
       getLightNetworkInfo({
         env: { VITE_INDEXER_URL: 'https://evil.example/api/v1' },
@@ -2861,6 +2861,8 @@ describe('Demeter provider, redaction, 401/403 auth, and HTTP 429 rate-limit han
       'Pools that state they run on renewable energy, ranked by recent delegator return.',
     )
     expect(groupRuleText('custom')).toBe('Curated pools watched by Vigil, ranked by recent delegator return.')
+    expect(groupRuleText('constructor')).toBe('Curated pools watched by Vigil, ranked by recent delegator return.')
+    expect(groupRuleText('__proto__')).toBe('Curated pools watched by Vigil, ranked by recent delegator return.')
     expect(new Set([groupRuleText('core'), groupRuleText('solo'), groupRuleText('green')]).size).toBe(3)
   })
 

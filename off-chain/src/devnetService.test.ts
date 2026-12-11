@@ -160,7 +160,7 @@ describe("devnetService block sync and HTTP headers", () => {
     const north = sim.findPool("NORTH")!;
     const tide = sim.findPool("TIDE")!;
 
-    // 10 blocks in epoch 0: 6 NORTH (heights 1..6 + 8 -> wait: let heights 1..5,8 be NORTH; 6,7,9,10 be TIDE).
+    // 10 blocks in epoch 0: 6 from NORTH (heights 1..5, 8) and 4 from TIDE (heights 6, 7, 9, 10).
     const chain = Array.from({ length: 10 }, (_, idx) => {
       const h = idx + 1;
       const isNorth = h <= 5 || h === 8;
@@ -238,6 +238,80 @@ describe("devnetService block sync and HTTP headers", () => {
     expect(northAfter).toBe(5);
     expect(tideAfter).toBe(5);
     expect(northAfter + tideAfter).toBe(10);
+  });
+
+  it("drops counts above the new tip when a rollback shortens the chain", async () => {
+    const pools = makePools();
+    const sim = new PoolSimulator(pools);
+    const north = sim.findPool("NORTH")!;
+    const tide = sim.findPool("TIDE")!;
+
+    // 30 blocks in epoch 0: heights 1..16, 28, 29 from NORTH (18); heights 17..27, 30 from TIDE (12).
+    const chain = Array.from({ length: 30 }, (_, idx) => {
+      const h = idx + 1;
+      const isNorth = h <= 16 || h === 28 || h === 29;
+      return {
+        hash: `tip-block-${h}`,
+        height: h,
+        epoch: 0,
+        epoch_slot: idx * 2,
+        slot: idx * 2,
+        time: 1_700_000_000 + idx * 2,
+        slot_leader: isNorth ? north.hash : tide.hash,
+      };
+    });
+
+    const fakeIndexer = createServer((req, res) => {
+      const path = (req.url ?? "/").split("?")[0]!;
+      if (path === "/blocks/latest") {
+        const tip = chain[chain.length - 1]!;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            hash: tip.hash,
+            height: tip.height,
+            epoch: 1,
+            epoch_slot: 2,
+            slot: 62,
+            time: 1_700_000_062,
+          }),
+        );
+        return;
+      }
+      const m = /^\/blocks\/(\d+)$/.exec(path);
+      if (m) {
+        const block = chain[Number(m[1]) - 1];
+        if (!block) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(block));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    const baseUrl = await listen(fakeIndexer);
+    cleanup.push(() => new Promise<void>((r) => fakeIndexer.close(() => r())));
+
+    const syncer = createBlockSyncer({ indexerBase: baseUrl, simulator: sim });
+
+    // Pass 1: heights 1..30 (NORTH=18, TIDE=12).
+    await syncer.sync();
+    expect(sim.metricsFor(north, 1, 5).recent.find((r) => r.epoch === 0)?.blocks).toBe(18);
+    expect(sim.metricsFor(tide, 1, 5).recent.find((r) => r.epoch === 0)?.blocks).toBe(12);
+
+    // Rollback shortens the tip from 30 to 27, dropping heights 28 (NORTH), 29 (NORTH), and 30 (TIDE).
+    chain.length = 27;
+
+    await syncer.sync();
+    const northAfter = sim.metricsFor(north, 1, 5).recent.find((r) => r.epoch === 0)!.blocks;
+    const tideAfter = sim.metricsFor(tide, 1, 5).recent.find((r) => r.epoch === 0)!.blocks;
+    expect(northAfter).toBe(16);
+    expect(tideAfter).toBe(11);
+    expect(northAfter + tideAfter).toBe(27);
   });
 
   it("omits CORS headers on devnet-service responses and exposes cooldownEpochs in /config", async () => {

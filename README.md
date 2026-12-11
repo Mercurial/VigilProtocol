@@ -38,8 +38,10 @@ producing pools have forged blocks on one chain with `node-1` across two
 completed epochs) and prints `Vigil is running at http://localhost:5173`. To
 open the web app from another machine (for example when `just dev` runs inside a
 container, VM, or remote host), run `FRONTEND_HOST=0.0.0.0 just dev` to listen
-on all interfaces; the built-in devnet wallet's keys are test keys created in
-the browser. It starts:
+on all interfaces; the built-in devnet wallet uses test keys created in the
+browser. Anyone who can reach that port can use the app, its test wallet, the
+devnet faucet, and the pool controls, so run it only on a network you trust. It
+starts:
 
 - A local Yaci DevKit devnet with 60-second epochs (`--block-time 2`,
   `activeSlotsCoeff = 0.5`, `securityParam = 5`).

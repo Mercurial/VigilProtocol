@@ -223,14 +223,14 @@ function shortPoolId(poolId: string): string {
 }
 
 const DEFAULT_GROUP_RULE = 'Curated pools watched by Vigil, ranked by recent delegator return.'
-const GROUP_RULES: Record<string, string> = {
-  core: "Vigil's default list of curated pools, ranked by recent delegator return.",
-  solo: 'Pools run by single-pool operators, ranked by recent delegator return.',
-  green: 'Pools that state they run on renewable energy, ranked by recent delegator return.',
-}
+const GROUP_RULES = new Map<string, string>([
+  ['core', "Vigil's default list of curated pools, ranked by recent delegator return."],
+  ['solo', 'Pools run by single-pool operators, ranked by recent delegator return.'],
+  ['green', 'Pools that state they run on renewable energy, ranked by recent delegator return.'],
+])
 
 export function groupRuleText(groupId: string): string {
-  return GROUP_RULES[groupId.trim().toLowerCase()] ?? DEFAULT_GROUP_RULE
+  return GROUP_RULES.get(groupId.trim().toLowerCase()) ?? DEFAULT_GROUP_RULE
 }
 
 function formatGroupName(id: string): string {

@@ -27,11 +27,7 @@ function defaultBrowserOrigin(): string | undefined {
 
 /** True only when Vite `serve` registered the local devnet proxy from a loopback root `.env` `INDEXER_URL`. */
 export function hasDevnetProxy(): boolean {
-  try {
-    return typeof __VIGIL_DEVNET_PROXY__ === 'boolean' ? __VIGIL_DEVNET_PROXY__ : false
-  } catch {
-    return false
-  }
+  return typeof __VIGIL_DEVNET_PROXY__ === 'boolean' ? __VIGIL_DEVNET_PROXY__ : false
 }
 
 /**
