@@ -4,8 +4,9 @@
 //   - verify-chain <topology-meta.json> <apiUrl> [timeoutSec]
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import { isBlockHeight, storeHasCaughtUp } from "./store-readiness.mjs";
 
-function queryTip(meta, socketPath) {
+function queryTip(meta, socketPath, timeout = 5000) {
   const cliArgs = [
     "latest",
     "query",
@@ -19,12 +20,12 @@ function queryTip(meta, socketPath) {
     meta.mode === "docker"
       ? execFileSync("docker", ["exec", meta.container, meta.cliBin, ...cliArgs], {
           encoding: "utf-8",
-          timeout: 5000,
+          timeout,
           stdio: ["ignore", "pipe", "pipe"],
         })
       : execFileSync(meta.cliBin, cliArgs, {
           encoding: "utf-8",
-          timeout: 5000,
+          timeout,
           stdio: ["ignore", "pipe", "pipe"],
         });
   const parsed = JSON.parse(out);
@@ -54,6 +55,18 @@ function cmdWriteMeta(args) {
   fs.writeFileSync(outPath, `${JSON.stringify(meta, null, 2)}\n`);
 }
 
+async function probeStore(apiUrl, timeout) {
+  try {
+    const res = await fetch(`${apiUrl}/blocks/latest`, { signal: AbortSignal.timeout(timeout) });
+    if (!res.ok) return { error: `HTTP ${res.status}` };
+    const height = (await res.json())?.height;
+    return isBlockHeight(height) ? { height } : { error: "invalid height" };
+  } catch (error) {
+    if (error.name === "TimeoutError" || error.name === "AbortError") return { error: "probe timed out" };
+    return { error: error instanceof SyntaxError ? "invalid JSON" : "probe failed" };
+  }
+}
+
 async function cmdWaitStore(args) {
   const [metaPath, rawApiUrl] = args;
   const meta = JSON.parse(fs.readFileSync(metaPath, "utf-8"));
@@ -61,40 +74,41 @@ async function cmdWaitStore(args) {
 
   const restartBlock = queryTip(meta, meta.node1Socket).block;
   const targetBlock = restartBlock >= 0 ? restartBlock + 2 : 2;
-  const deadline = Date.now() + 60_000;
-  let lastStore = -1;
-  let lastNode1 = restartBlock;
+  const deadline = performance.now() + 60_000;
+  let nextLog = 0;
+  let lastSample = "no paired sample";
 
-  while (Date.now() < deadline) {
-    try {
-      const [res, n1] = await Promise.all([
-        fetch(`${apiUrl}/blocks/latest`, { signal: AbortSignal.timeout(5000) }),
-        Promise.resolve().then(() => {
-          try {
-            return queryTip(meta, meta.node1Socket).block;
-          } catch {
-            return -1;
-          }
-        }),
-      ]);
-      if (n1 >= 0) lastNode1 = n1;
-      if (res.ok) {
-        const b = await res.json();
-        const h = Number(b.height ?? -1);
-        if (h >= 0) lastStore = h;
-        if (lastStore >= targetBlock && lastNode1 >= 0 && lastNode1 - lastStore <= 1) {
-          return;
+  while (performance.now() < deadline) {
+    const timeout = Math.max(1, Math.min(5000, Math.ceil(deadline - performance.now())));
+    const [store, node] = await Promise.all([
+      probeStore(apiUrl, timeout),
+      Promise.resolve().then(() => {
+        try {
+          const height = queryTip(meta, meta.node1Socket, timeout).block;
+          return isBlockHeight(height) ? { height } : { error: "invalid tip" };
+        } catch (error) {
+          return { error: error.code === "ETIMEDOUT" ? "tip query timed out" : "tip query failed" };
         }
-      }
-    } catch {
-      // retry until deadline
+      }),
+    ]);
+    if (storeHasCaughtUp(store.height, node.height, targetBlock)) return;
+
+    lastSample = `store=${store.height ?? store.error}, node-1=${node.height ?? node.error}`;
+    if (store.height !== undefined && node.height !== undefined) {
+      lastSample += `, lag=${node.height - store.height}`;
     }
-    await new Promise((r) => setTimeout(r, 1500));
+    const now = performance.now();
+    if (now >= nextLog) {
+      console.log(`Waiting for Yaci Store after node-1 restart (${lastSample}; target>=${targetBlock}) ...`);
+      nextLog = now + 10_000;
+    }
+    await new Promise((r) => setTimeout(r, Math.min(1500, Math.max(0, deadline - now))));
   }
 
   console.error(
-    `✗ Yaci Store did not catch up after node-1 topology restart (store=${lastStore}, node-1=${lastNode1}, target>=${targetBlock}).`,
+    `✗ Yaci Store did not catch up within 60s after node-1 topology restart (${lastSample}; target>=${targetBlock}, within 1 block of node-1).`,
   );
+  console.error("Check the Yaci Store and node-1 logs. After this stack has stopped, rerun the startup command.");
   process.exit(1);
 }
 
