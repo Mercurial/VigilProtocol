@@ -878,8 +878,232 @@ describe('TxDialog and AppShell DOM wiring (happy-dom)', () => {
     })
     expect(container.querySelector('.dialog')).toBeNull()
     expect(container.textContent).toContain('Deposit may have been sent')
+    expect(container.textContent).not.toContain('Deposit submitted')
     expect(container.querySelector(`a[href*="${txHash}"]`)).not.toBeNull()
     const overviewDeposit = [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Deposit')!
     expect(overviewDeposit.disabled).toBe(true)
+  })
+
+  it('performs a final lookup when a closed-dialog wait times out, confirming if landed or re-enabling the page if not (Item 2, A1)', async () => {
+    // Sub-case A: dialog closed during wait -> timeout fires -> final isTxConfirmed returns true -> confirms and refreshes.
+    const txHashFound = '71'.repeat(32)
+    const confirmGateFound = deferred<void>()
+    const isTxConfirmedFound = vi.fn(async () => true)
+    const getAccountFound = vi.fn(async () => makeAccount())
+    mockApi.impl.current = makeFakeApi({
+      getAccount: getAccountFound,
+      deposit: vi.fn(async () => {
+        throw createSubmitUncertainError(txHashFound, `The transaction may have been sent (hash ${txHashFound}).`)
+      }),
+      awaitConfirmation: vi.fn(() => confirmGateFound.promise),
+      isTxConfirmed: isTxConfirmedFound,
+    })
+
+    await act(async () => {
+      root.render(<AppShell />)
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(getAccountFound).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      ;[...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Deposit')!.click()
+    })
+    await act(async () => {
+      setInputValue(container.querySelector<HTMLInputElement>('input#amount')!, '10')
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350)
+    })
+    await act(async () => {
+      primaryBtn(container).click()
+      await Promise.resolve()
+    })
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('.dialog-head button')!.click()
+    })
+    expect([...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Deposit')!.disabled).toBe(
+      true,
+    )
+
+    // 180s timeout fires while dialog is closed -> isTxConfirmed finds tx -> refreshes account, shows Confirmed toast, re-enables page.
+    await act(async () => {
+      confirmGateFound.reject(new Error(`Timed out waiting for transaction ${txHashFound} to confirm.`))
+      await Promise.resolve()
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(isTxConfirmedFound).toHaveBeenCalledWith(txHashFound)
+    expect(getAccountFound).toHaveBeenCalledTimes(2)
+    expect(container.textContent).toContain('Deposit confirmed')
+    expect(container.textContent).not.toContain('was not seen on chain')
+    expect([...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Deposit')!.disabled).toBe(
+      false,
+    )
+
+    // Sub-case B: dialog closed during wait -> timeout fires -> final isTxConfirmed returns false ->
+    //             pending banner clears, toast warns not seen, and page buttons become usable again (kills A1).
+    await act(async () => {
+      root.unmount()
+    })
+    root = createRoot(container)
+    const txHashMissing = '72'.repeat(32)
+    const confirmGateMissing = deferred<void>()
+    const isTxConfirmedMissing = vi.fn(async () => false)
+    mockApi.impl.current = makeFakeApi({
+      deposit: vi.fn(async () => {
+        throw createSubmitUncertainError(txHashMissing, `The transaction may have been sent (hash ${txHashMissing}).`)
+      }),
+      awaitConfirmation: vi.fn(() => confirmGateMissing.promise),
+      isTxConfirmed: isTxConfirmedMissing,
+    })
+
+    await act(async () => {
+      root.render(<AppShell />)
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    await act(async () => {
+      ;[...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Deposit')!.click()
+    })
+    await act(async () => {
+      setInputValue(container.querySelector<HTMLInputElement>('input#amount')!, '10')
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350)
+    })
+    await act(async () => {
+      primaryBtn(container).click()
+      await Promise.resolve()
+    })
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('.dialog-head button')!.click()
+    })
+    expect(container.textContent).toContain('Deposit may have been sent')
+
+    await act(async () => {
+      confirmGateMissing.reject(new Error(`Timed out waiting for transaction ${txHashMissing} to confirm.`))
+      await Promise.resolve()
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(isTxConfirmedMissing).toHaveBeenCalledWith(txHashMissing)
+    expect(container.textContent).not.toContain('Deposit may have been sent')
+    expect(container.textContent).toContain('was not seen on chain, but it may still arrive.')
+    const depBtnAfter = [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Deposit')!
+    expect(depBtnAfter.disabled).toBe(false)
+    await act(async () => {
+      depBtnAfter.click()
+    })
+    expect(container.querySelector('.dialog')).not.toBeNull()
+  })
+
+  it('resumes tracking a stored uncertain pending tx on reload with "may have been sent" banner and disabled buttons (kills A3, A6)', async () => {
+    const txHash = '77'.repeat(32)
+    const confirmGate = deferred<void>()
+    const awaitConfirmation = vi.fn(() => confirmGate.promise)
+    mockApi.impl.current = makeFakeApi({
+      getPendingTx: vi.fn(async () => ({
+        kind: 'deposit' as const,
+        txHash,
+        lovelace: 10_000_000n,
+        uncertain: true,
+      })),
+      awaitConfirmation,
+    })
+
+    await act(async () => {
+      root.render(<AppShell />)
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    expect(awaitConfirmation).toHaveBeenCalledWith(txHash)
+    expect(container.textContent).toContain('Deposit may have been sent')
+    expect(container.textContent).not.toContain('Deposit submitted')
+    expect(container.querySelector(`a[href*="${txHash}"]`)).not.toBeNull()
+    expect([...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Deposit')!.disabled).toBe(
+      true,
+    )
+
+    await act(async () => {
+      confirmGate.resolve()
+      await Promise.resolve()
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(container.textContent).not.toContain('Deposit may have been sent')
+    expect(container.textContent).toContain('Deposit confirmed')
+    expect([...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Deposit')!.disabled).toBe(
+      false,
+    )
+  })
+
+  it('ends at Confirmed on a second Confirm after an Unknown when the original tx landed in between (Item 1 in dialog)', async () => {
+    const txHash = '88'.repeat(32)
+    const confirmGate1 = deferred<void>()
+    let confirmCalls = 0
+    let depositCalls = 0
+    mockApi.impl.current = makeFakeApi({
+      deposit: vi.fn(async () => {
+        depositCalls++
+        if (depositCalls === 1) {
+          throw createSubmitUncertainError(txHash, `The transaction may have been sent (hash ${txHash}).`)
+        }
+        // On 2nd Confirm, live.ts looked up txHash after inputs-spent and returned Submitted.
+        return { txHash }
+      }),
+      awaitConfirmation: vi.fn(() => {
+        confirmCalls++
+        return confirmCalls === 1 ? confirmGate1.promise : Promise.resolve()
+      }),
+      isTxConfirmed: vi.fn(async () => false),
+    })
+
+    await act(async () => {
+      root.render(<AppShell />)
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    await act(async () => {
+      ;[...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Deposit')!.click()
+    })
+    await act(async () => {
+      setInputValue(container.querySelector<HTMLInputElement>('input#amount')!, '10')
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350)
+    })
+    await act(async () => {
+      primaryBtn(container).click()
+      await Promise.resolve()
+    })
+    // First wait runs out without seeing txHash; rebuild runs and re-enables Confirm.
+    await act(async () => {
+      confirmGate1.reject(new Error('timed out'))
+      await Promise.resolve()
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350)
+    })
+    expect(primaryBtn(container).disabled).toBe(false)
+
+    // User clicks Confirm again -> returns { txHash } -> dialog reaches Confirmed, never "nothing was sent".
+    await act(async () => {
+      primaryBtn(container).click()
+      await Promise.resolve()
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(container.textContent).toContain('Deposit confirmed')
+    expect(container.textContent).not.toMatch(/nothing was sent/i)
   })
 })

@@ -118,6 +118,9 @@ const PROVIDER_HTTP_TIMEOUT_MS = 15_000
 export const PROVIDER_TROUBLE_MESSAGE =
   'The provider answered with stale or broken data. Nothing was sent. Try again in a few seconds.'
 
+export const FUNDS_CHANGED_MESSAGE =
+  "Your wallet's funds changed since you reviewed this transaction. Nothing was sent."
+
 export const EPOCH_REWARD_CHANGED_MESSAGE =
   'Your rewards balance changed while you were reviewing. Nothing was sent.'
 
@@ -187,9 +190,10 @@ const LEDGER_REJECTION_PATTERNS: readonly RegExp[] = [
   /\bShelleyTxValidationError\b/,
   /\b(?:Conway|Babbage|Alonzo|Shelley)(?:Utxow|Utxo|Utxos|Certs|Cert|Deleg|Delpl|Delegs|Pool|GovCert|Gov|Ledger|Mempool|TxCert)(?:Pred)?Failure\b/,
   // Suffixed predicate failure families across UTXO, UTXOW, DELEG, POOL and CERTS
-  /\b[A-Z][A-Za-z]+UTxO\b/,
-  /\b[A-Z][A-Za-z]+UTXOW\b/,
-  /\b[A-Z][A-Za-z]+(?:DELEG|POOL|CERTS)\b/,
+  // (camelCase prefix with at least one lowercase letter so all-caps words like MEMPOOL never match)
+  /\b[A-Z][A-Za-z]*[a-z][A-Za-z]*UTxO\b/,
+  /\b[A-Z][A-Za-z]*[a-z][A-Za-z]*UTXOW\b/,
+  /\b[A-Z][A-Za-z]*[a-z][A-Za-z]*(?:DELEG|POOL|CERTS)\b/,
   // Non-suffixed Conway GOV / GOVCERT / CERTS constructors
   /\bConway(?:IncompleteWithdrawals|DRep[A-Za-z]+|Committee[A-Za-z]+|Treasury[A-Za-z]+|TxCert[A-Za-z]+)\b/,
   /\b(?:GovActionsDoNotExist|MalformedProposal|ProposalProcedureNetworkIdMismatch|TreasuryWithdrawalsNetworkIdMismatch|ProposalDepositIncorrect|DisallowedVoters|VotersDoNotExist|VotingOnExpiredGovAction|InvalidPrevGovActionId|ConflictingCommitteeUpdate|ExpirationEpochTooSmall|ZeroTreasuryWithdrawals|ProposalCantFollow|DisallowedProposalDuringBootstrap|DisallowedVotesDuringBootstrap|ProposalReturnAccountDoesNotExist|TreasuryWithdrawalReturnAccountsDoNotExist)\b/,
@@ -329,8 +333,21 @@ function collectErrorTexts(err: unknown): string[] {
       continue
     }
     if (typeof cur === 'object') {
-      const rec = cur as { message?: unknown; info?: unknown; data?: { message?: unknown }; cause?: unknown }
-      if (typeof rec.data?.message === 'string') texts.push(rec.data.message)
+      const rec = cur as {
+        response?: { data?: unknown }
+        message?: unknown
+        info?: unknown
+        data?: unknown
+        cause?: unknown
+      }
+      if (typeof rec.response?.data === 'string') texts.push(rec.response.data)
+      else if (rec.response?.data && typeof (rec.response.data as { message?: unknown }).message === 'string') {
+        texts.push((rec.response.data as { message: string }).message)
+      }
+      if (typeof rec.data === 'string') texts.push(rec.data)
+      else if (rec.data && typeof (rec.data as { message?: unknown }).message === 'string') {
+        texts.push((rec.data as { message: string }).message)
+      }
       if (typeof rec.message === 'string') texts.push(rec.message)
       if (typeof rec.info === 'string') texts.push(rec.info)
       if (texts.length === 0) {
@@ -372,21 +389,88 @@ export function isRecognisedLedgerRejection(err: unknown): boolean {
   return texts.some((t) => LEDGER_REJECTION_PATTERNS.some((re) => re.test(t)))
 }
 
-/** Extract the innermost human-readable detail message from a nested provider or wallet error. */
+function unwrapJsonObject(s: string): Record<string, unknown> | null {
+  const trimmed = s.trim()
+  if (!trimmed.startsWith('{')) return null
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null
+  } catch {
+    return null
+  }
+}
+
+/** Extract the innermost human-readable detail message from a nested provider, Blockfrost, or wallet error. */
 export function extractErrorDetail(err: unknown): string {
   let cur: unknown = err
   const seen = new Set<unknown>()
-  while (cur instanceof Error && cur.cause !== undefined && !seen.has(cur.cause)) {
-    seen.add(cur)
-    cur = cur.cause
-  }
-  if (cur instanceof Error) return cur.message
-  if (typeof cur === 'string') return cur
-  if (cur && typeof cur === 'object') {
-    const rec = cur as { data?: { message?: unknown }; message?: unknown; info?: unknown }
-    if (typeof rec.data?.message === 'string') return rec.data.message
-    if (typeof rec.message === 'string') return rec.message
-    if (typeof rec.info === 'string') return rec.info
+  for (let depth = 0; depth < 8 && cur !== undefined && cur !== null; depth++) {
+    if (typeof cur === 'object') {
+      if (seen.has(cur)) break
+      seen.add(cur)
+    }
+    if (cur instanceof Error) {
+      if (cur.cause !== undefined && !seen.has(cur.cause)) {
+        cur = cur.cause
+        continue
+      }
+      const parsed = unwrapJsonObject(cur.message)
+      if (parsed) {
+        cur = parsed
+        continue
+      }
+      return cur.message
+    }
+    if (typeof cur === 'string') {
+      const parsed = unwrapJsonObject(cur)
+      if (parsed) {
+        cur = parsed
+        continue
+      }
+      return cur
+    }
+    if (typeof cur === 'object') {
+      const rec = cur as {
+        response?: { data?: unknown }
+        data?: unknown
+        message?: unknown
+        info?: unknown
+        error?: unknown
+        cause?: unknown
+      }
+      if (rec.response?.data !== undefined) {
+        cur = rec.response.data
+        continue
+      }
+      if (rec.data !== undefined) {
+        cur = rec.data
+        continue
+      }
+      if (typeof rec.message === 'string' && rec.message.trim()) {
+        cur = rec.message
+        continue
+      }
+      if (typeof rec.info === 'string' && rec.info.trim()) {
+        cur = rec.info
+        continue
+      }
+      if (typeof rec.error === 'string' && rec.error.trim()) {
+        cur = rec.error
+        continue
+      }
+      if (rec.cause !== undefined) {
+        cur = rec.cause
+        continue
+      }
+      try {
+        return JSON.stringify(cur)
+      } catch {
+        return String(cur)
+      }
+    }
+    return String(cur)
   }
   return String(cur)
 }
