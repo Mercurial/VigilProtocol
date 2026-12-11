@@ -169,7 +169,7 @@ The shim shows up in `ps` as `bash`, not `yaci-devkit`.
   Settings validator precompiled.
 - **Workaround:** kept both as generated. All tests pass with this pair, including the
   devnet integration test that launches Settings and redeems a gift card.
-- **Update:** moved the pin to v0.2.0 to use the latest released ContractsLibrary versions as requested by the hackathon hosts.
+- **Update:** moved the pin to v0.2.0, the latest released ContractsLibrary version, on chain and off chain.
 
 ### 9. `.yaci-devnet.log` was not ignored
 
@@ -266,5 +266,6 @@ The shim shows up in `ps` as `bash`, not `yaci-devkit`.
   claiming "nothing was sent". When a submit answers that inputs are already spent, the app looks
   up the signed transaction hash first, keeps tracking any hash previously recorded as uncertain,
   and otherwise reports that the transaction was not accepted and asks the user to check recent
-  wallet activity. A Blockfrost project or a Koios token on a single instance avoids it; a Demeter
-  port should too, but has not been run with a real key yet.
+  wallet activity. A Blockfrost project, a Koios token on a single instance, or a Demeter port
+  avoids it (Demeter was run with a real key on 11 December 2026; the figures are in
+  [ADR 0015](adr/0015-web-app-chain-providers.md)).

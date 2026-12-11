@@ -2,18 +2,18 @@
 
 ## Status
 
-Accepted (2026-12-10)
+Accepted (2026-12-10; updated 2026-12-11)
 
 ## Context
 
 The web app has no backend: every chain read and fallback transaction submit
 runs in the user's browser against a provider the user configures. Two external
-constraints shaped the design: public Koios (`api.koios.rest`,
+constraints shaped the design. Public Koios (`api.koios.rest`,
 `preprod.koios.rest`, `preview.koios.rest`) omits `Access-Control-Allow-Origin`
 on data responses (`docs/FRICTION.md` entry 14), blocking direct browser
-requests; and for frontends, the hackathon hosts prefer Demeter, which answers
-CORS preflights and 401s with `access-control-allow-origin: *` and authenticates
-through an API key in the hostname.
+requests. Demeter, by contrast, answers CORS preflights and 401s with
+`access-control-allow-origin: *` and authenticates through an API key in the
+hostname.
 
 ## Decision
 
@@ -54,9 +54,22 @@ Provider selection and resilience live in `frontend/src/api/provider.ts`,
   endpoint, or its own proxy. Rate-limit retries add about 7 seconds
   to a request with the default backoff, and up to 90 seconds when the
   provider's `Retry-After` is honoured.
-- **Not verified:** Demeter has been tested in headless Edge only with a made-up
-  key (CORS, 401 handling, and redaction); reads and transactions with a real
-  Demeter preprod key have not been run yet.
+- **Verified:** run on preprod with a real Demeter key (Free tier) on
+  11 December 2026:
+  - 19 of 19 endpoint checks answered as the app expects, with
+    `Access-Control-Allow-Origin: *` on GET and on the preflight; a junk submit
+    answered HTTP 400 with the ledger's decoder error.
+  - 40 concurrent requests all answered HTTP 200, in 357 ms.
+  - The operator command made a dry pass in 4 s and found 2 accounts; the
+    preprod operator service was switched to Demeter that day.
+  - A browser run made 88 requests to Demeter and none to Koios, with no 429
+    and no 5xx, and the key never on screen or in the console. It made a 10 ADA
+    deposit
+    (`17e1177f54219e2f5f277183fcca9b3ba8e5e1df30db880ea9a337a3f6f8e2d7`) and took
+    10 ADA back with the wallet's submit made to fail, so the app sent the same
+    signed bytes through Demeter (`POST /tx/submit`, HTTP 200 in 189 ms;
+    `d813db9215abc3fea851b43c31b2f59ee60967ed1e28645f98d8af513c5a6883`).
+  - Not tested: mainnet, and Demeter's paid tiers.
 
 ## Left out
 

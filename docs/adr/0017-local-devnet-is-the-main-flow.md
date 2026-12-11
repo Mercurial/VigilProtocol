@@ -72,7 +72,7 @@ to run Vigil end to end locally:
   operator re-delegations, and real staking rewards across four distinct block
   producers, with no wallet extension or provider key required. It also enables
   an in-repo Playwright browser E2E test (`just test-e2e`).
-- **Costs:** Needs Yaci DevKit, about three to four minutes of startup warmup
+- **Costs:** Needs Yaci DevKit, about four minutes of startup warmup
   until all four producers have forged across two completed active epochs, and
   about 1.4 GB RAM for five `cardano-node` processes plus Yaci Store. Pool
   saturation, return rates, and 5-epoch histories are simulated because Yaci
