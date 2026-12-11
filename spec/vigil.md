@@ -96,8 +96,8 @@ off-chain decoder rejects duplicate group keys.
 For `amount <= 0`, `fee = 0`; otherwise
 `fee = ceil(amount * rate / 10_000) = (amount * rate + 9_999) / 10_000`.
 
-For example, withdrawing `30_409_565` lovelace at `500` bps owes
-`(30_409_565 * 500 + 9_999) / 10_000 = 1_520_479` lovelace.
+For example, withdrawing `64_011_280` lovelace at `500` bps owes
+`(64_011_280 * 500 + 9_999) / 10_000 = 3_200_564` lovelace.
 
 There is no dust waiver: withdrawing 1 lovelace at `500` bps owes 1 lovelace.
 A zero withdrawal owes `0` and needs no fee output.

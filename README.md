@@ -11,11 +11,14 @@ in your group reports a materially better return. Each move by the operator
 service is recorded on chain with its reason.
 Vigil is unaudited and runs on the Cardano preprod testnet.
 
-![The Vigil web app on a local devnet: 5,000 test ADA staked with NORTH, rewards available, and the operator's move from KELP to NORTH](docs/img/overview.png)
+![The Vigil web app on a local devnet in epoch 15: 5,000 test ADA staked with TIDE, 64.011280 ADA of rewards available (60.810716 ADA after the 5% Vigil fee), and the operator's move from NORTH to TIDE in epoch 11 under Recent activity](docs/img/overview.png)
 
-*An earlier local run, from before the current interface: the operator has
-moved the account off a pool that stopped making blocks, and two epochs of real
-rewards are waiting, with the 5% fee shown before withdrawal.*
+*A browser test run at commit `c3dddc5`. Automatic opened the account on NORTH
+with 5,000 test ADA. After a simulated no-block signal on NORTH, the operator
+moved it to TIDE on chain in epoch 11 (`68f6…d1f6`). By epoch 15, 64.011280 ADA
+of rewards are available; withdrawing them would cost a 3.200564 ADA Vigil fee
+and leave 60.810716 ADA before network fees. They were not withdrawn in this
+run.*
 
 ## Try it
 
@@ -52,8 +55,8 @@ About ten minutes:
    checks every 15 seconds; on its next pass it submits a move to `TIDE` and
    records why. Once the move is confirmed on chain, **Activity** lists it.
 5. On **Account**, click **Close account** to get the 2 ADA deposit back. Then
-   click **Withdraw … ADA**, which shows the exact amount left at the account
-   address, and confirm.
+   click **Withdraw ADA** and confirm the exact amount (**Withdraw 5,000 ADA**
+   in the test run).
 6. Press `Ctrl-C` in the terminal to stop everything.
 
 The transactions, fees, operator moves and rewards are real, and block counts
@@ -99,9 +102,11 @@ back. To stop automation, close the account.
 
 ## How pools are chosen
 
-When Settings has more than one group, you can open **Choose a pool group**
-before signing and pick another named group, which need not be a subset of the
-default one; **Back to Automatic** returns to the default. If there are several
+Preprod Settings has only `core` (checked 11 December 2026), so the app there
+shows no picker; the local devnet has three groups. When Settings has more than
+one group, you can open **Choose a pool group** before signing and pick another
+named group, which need not be a subset of the default one; **Back to
+Automatic** returns to the default. If there are several
 groups and none is the default `core`, you must pick one. If no pool in the
 chosen group is eligible, the app won't open the account.
 
@@ -129,8 +134,8 @@ look stopped. See the [operator policy](spec/vigil.md#operator-policy).
 Vigil takes a fee only when you withdraw rewards: 5% by default, fixed when you
 open the account. The validator caps the rate at 10%. Deposits and moves carry
 no Vigil fee. You pay the network fee for your own transactions; the operator
-pays it for its moves. On 30.409565 ADA of rewards, for example, the fee is
-1.520479 ADA.
+pays it for its moves. On 64.011280 ADA of rewards, for example, the fee is
+3.200564 ADA, leaving 60.810716 ADA before network fees.
 
 A positive fee must be paid in an output of at least about 1 ADA, the ledger
 minimum, so on small withdrawals you pay a larger share: more than 5% below
@@ -171,7 +176,9 @@ key ([owner exit](spec/vigil.md#owner-exit)).
 ## Preprod deployment
 
 The validators are deployed on the Cardano preprod testnet, and an operator
-service checks the accounts every 15 minutes.
+service checks the accounts every 15 minutes. The 1-hour delay below is a
+parameter of the Settings script, fixed at launch and recorded in
+`frontend/src/deployment.json`; it is not stored in the Settings datum.
 
 | | |
 |---|---|
@@ -198,7 +205,8 @@ preprod account:
 
 Group `core` holds twelve preprod pools. Ten pass Vigil's checks; two are
 listed to show what Vigil reacts to: ADACT has made no blocks since epoch 324,
-and RUST1 is above the 90% saturation limit. The account was opened on ADACT.
+and RUST1 is above the 90% saturation limit. The account was opened on ADACT on
+purpose, before Automatic opening existed.
 The operator's next pass moved it to GRADA, the best eligible pool, and wrote
 the reason on chain under metadata label `84445`: code `no_blocks`, with no
 blocks in either of the last two epochs. The pass after that left it in place.

@@ -250,6 +250,31 @@ for every move.
 - `docs/`: the [architecture](architecture.md), the
   [decision records](adr/) and the [friction log](FRICTION.md).
 
+### How the generated path fits together
+
+The project began as `cardano-init` 0.6.1 output (root commit `fcbf173`,
+`--contracts-library --devnet yaci`), and its build and test path is still the
+one in use. `just build` runs `aiken build` in `on-chain/` and copies
+`plutus.json` to `blueprint/plutus.json`. The off-chain build bundles that into
+`off-chain/src/blueprint.generated.ts`, from which `account.ts` loads the
+`account` validator, and the web app uses the off-chain package
+(`vigil-off-chain`). The Settings script is not in the blueprint: it comes
+precompiled, with its launch, propose and apply builders, from
+`@contracts-library/meshjs`. Under `CARDANO_INIT_REQUIRE_DEVNET=1 just test`,
+`off-chain/src/account.integration.test.ts` runs the account lifecycle on a
+devnet, including the pause check described in
+[ADR 0008](adr/0008-devnet-testing-strategy.md).
+
+Run `just build` once before any standalone `just -f off-chain/Justfile …`
+command. Those recipes call `tsx` directly, so on a fresh checkout they fail
+with `ERR_MODULE_NOT_FOUND` until the generated blueprint module exists.
+
+A local endpoint wins everywhere: while a devnet runs, `INDEXER_URL` in the root
+`.env` points the CLI and `just frontend` at it. Otherwise the browser uses the
+preprod deployment in `frontend/src/deployment.json`, while the CLI uses
+`CARDANO_NETWORK`, which the generated root `.env` sets to `preview`. Set
+`CARDANO_NETWORK=preprod` in the shell to use the CLI on preprod.
+
 ### Built with
 
 - [cardano-init](https://github.com/input-output-hk/cardano-init): the project

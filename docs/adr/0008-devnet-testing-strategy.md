@@ -24,6 +24,11 @@ operator rebalance, rejected unauthorised operator actions, pause and unpause,
 real rewards (about 4 epochs), reward withdrawal with the fee, close with the
 2 ADA deposit refund, and partial and full reclaim.
 
+While Settings is paused, the operator's re-delegation (to the same pool) fails
+script evaluation, and the owner's zero-reward withdrawal confirms on chain.
+The positive-reward withdrawal and the operator's move to a different pool
+happen after Settings is resumed.
+
 Preprod is kept for deployment and for testing everything except real reward
 payouts. A zero withdrawal works there with `withdraw --allow-zero`.
 
