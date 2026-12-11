@@ -7,9 +7,10 @@ import { DEFAULT_MIN_STAKE_LOVELACE } from 'vigil-off-chain'
 import type { Account, Pool, PoolGroup, SetupStatus, WalletSession } from './api/types'
 import AppShell, { AppScreen } from './AppShell'
 import { api } from './api'
+import { demeterAuthErrorMessage, RATE_LIMIT_MESSAGE } from './api/provider'
 import { How } from './how'
 import { Landing } from './landing'
-import { AccountPage, ActivityPage, MissingProvider, NoAccount, NotDeployed, OverviewPage, PoolsPage, PoolsTable, RewardsPage, startPool, type Actions } from './screens'
+import { AccountPage, ActivityPage, ConnectPanel, LoadError, MissingProvider, NoAccount, NotDeployed, OverviewPage, PoolsPage, PoolsTable, RewardsPage, startPool, type Actions } from './screens'
 import {
   canOpenTxDialog,
   dialogReqKey,
@@ -109,7 +110,7 @@ function makeAccount(overrides: Partial<Account> = {}): Account {
 }
 
 describe('UI screens and guards', () => {
-  it('renders WrongNetwork instead of account or pools when the wallet network does not match deployment', () => {
+  it.each([[false, 'Preprod'], [true, 'Devnet']] as const)('renders WrongNetwork for devnet = %s', (isDevnet, target) => {
     const account = makeAccount()
     const readyLoad = {
       state: 'ready' as const,
@@ -123,7 +124,7 @@ describe('UI screens and guards', () => {
     for (const pageId of ['overview', 'pools', 'account'] as const) {
       const html = renderToStaticMarkup(
         <AppScreen
-          setup={SETUP_PREPROD}
+          setup={{ ...SETUP_PREPROD, isDevnet }}
           pageId={pageId}
           session={SESSION_MAINNET}
           load={readyLoad}
@@ -135,10 +136,24 @@ describe('UI screens and guards', () => {
           onDisconnect={() => {}}
         />,
       )
-      expect(html).toContain('Switch your wallet to preprod')
-      expect(html).toContain('Lace is on mainnet')
+      expect(html).toContain(`Switch your wallet to ${target}`)
+      expect(html).toContain('Lace is on Mainnet')
       expect(html).not.toContain('In your account')
       expect(html).not.toContain('Core pools')
+    }
+  })
+
+  it.each([demeterAuthErrorMessage('preprod'), RATE_LIMIT_MESSAGE, 'provider raw dmtr_fixture_secret'])('only shows allowlisted recovery guidance: %s', (message) => {
+    const views = [
+      renderToStaticMarkup(<LoadError message={message} onRetry={() => {}} />),
+      renderToStaticMarkup(<ConnectPanel page="overview" groups={null} groupsError={message} onRetryGroups={() => {}} actions={NOOP_ACTIONS} />),
+    ]
+    for (const view of views) {
+      expect(view).toContain('Try again')
+      expect(view).toContain('Your ADA is not affected.')
+      if (message === RATE_LIMIT_MESSAGE) expect(view).toContain(RATE_LIMIT_MESSAGE)
+      else if (message.startsWith('Demeter did not accept')) expect(view).toContain(`${message} Check the key in provider settings.`)
+      else expect(view).not.toContain('dmtr_fixture_secret')
     }
   })
 
@@ -763,6 +778,12 @@ describe('shell chrome', () => {
     })
     expect(container.querySelectorAll('.netbadge')).toHaveLength(1)
     expect(container.querySelector('.mainbar .mainbar-brand + .netbadge')?.textContent).toBe('Preprod')
+  })
+
+  it('names Devnet in both the wrong-network banner and card', async () => {
+    await mount({ setup: { ...SETUP_PREPROD, isDevnet: true }, session: SESSION_MAINNET })
+    expect(container.querySelector('.banner')?.textContent).toContain('Switch it to Devnet.')
+    expect(container.textContent).toContain('Switch your wallet to Devnet')
   })
 
   it('labels a devnet deployment, even without a wallet', async () => {

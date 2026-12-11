@@ -72,7 +72,7 @@ describe('public pages', () => {
     onPreprod()
     const page = parse(renderToStaticMarkup(<How />))
     expect(page.querySelector('.hhero-lead')?.textContent)
-      .toBe('A staking account where a smart contract picks the pool and only your key spends the ADA.')
+      .toBe('A staking account where Vigil picks the pool, a smart contract limits it to your group, and only your key spends the ADA.')
     expect(page.querySelector('.hhero-card .anatomy-legend')?.textContent).toContain('Stake part: Vigil contract')
     expect(page.querySelector('#how li:last-child p')?.textContent)
       .toBe('Vigil watches pool health and return. It can move your stake to another pool in your group.')

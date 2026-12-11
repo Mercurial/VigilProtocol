@@ -9,7 +9,7 @@ import { DevnetPanel } from './DevnetPanel'
 import { ConnectDialog, ProviderDialog, TxDialog } from './dialogs'
 import type { TxCtx } from './dialogs'
 import { canOpenTxDialog, finalizeConfirmedTx } from './txDialogState'
-import { epochAt, epochClockFromTiming, explorerAddressUrl, explorerTxUrl, formatAda, formatAdaBar, networkEpochClock, networkName, shortHash, steadyEpochClock, truncateMiddle, type EpochClock } from './lib/format'
+import { epochAt, epochClockFromTiming, explorerAddressUrl, explorerTxUrl, formatAda, formatAdaBar, networkEpochClock, networkName, shortHash, steadyEpochClock, targetNetworkName, truncateMiddle, type EpochClock } from './lib/format'
 import { EpochBar } from './EpochBar'
 import { Link, usePath } from './router'
 import {
@@ -156,14 +156,14 @@ export function AppScreen({
   if (session === null) {
     return <ConnectPanel page={pageId} groups={publicGroups} groupsError={groupsError} onRetryGroups={onRetryGroups} actions={actions} />
   }
-  if (wrongNetwork) return <WrongNetwork session={session} expectedNetwork={targetNetwork} onDisconnect={onDisconnect} />
+  if (wrongNetwork) return <WrongNetwork session={session} expectedNetwork={targetNetwork} isDevnet={isDevnet} onDisconnect={onDisconnect} />
   if (load.state === 'loading') return <Loading />
   if (load.state === 'error') return <LoadError message={load.message} onRetry={onRetryAccount} />
 
   const { account, delegation, groups, activity } = load.data
   if (!account) {
     return pageId === 'overview'
-      ? <NoAccount session={session} delegation={delegation} groups={groups} actions={actions} epochLengthSec={setup.epochLengthSec} isDevnet={isDevnet} />
+      ? <NoAccount session={session} delegation={delegation} groups={groups} actions={actions} epochLengthSec={setup.epochLengthSec} isDevnet={isDevnet} feeBps={setup.feeBps} />
       : <NeedAccount page={pageId} />
   }
   if (account.status === 'closed' && (pageId === 'overview' || pageId === 'account')) {
@@ -407,9 +407,10 @@ export default function AppShell() {
         group: kind === 'open' ? g : undefined,
         startPool: pool,
         walletPool: ready.delegation.pool,
+        feeBps: setup.feeBps,
       },
     })
-  }, [session, ready])
+  }, [session, ready, setup.feeBps])
 
   const disconnect = async () => {
     await api.disconnect()
@@ -535,7 +536,7 @@ export default function AppShell() {
       <div className="main">
         {wrongNetwork && (
           <div className="banner" role="alert">
-            Wallet is on {networkName(session.network)}. Switch it to {isDevnet ? 'Devnet' : networkName(targetNetwork)}.
+            Wallet is on {networkName(session.network)}. Switch it to {targetNetworkName(targetNetwork, isDevnet)}.
           </div>
         )}
         <header className="mainbar">

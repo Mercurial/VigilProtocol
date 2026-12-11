@@ -224,6 +224,18 @@ export function demeterAuthErrorMessage(network: Network): string {
   return `Demeter did not accept this key for ${network}.`
 }
 
+/** Only fixed, user-facing recovery messages belong on load-error cards. */
+export function providerRecoveryMessage(message: string): string | undefined {
+  for (const network of ['mainnet', 'preprod', 'preview'] as const) {
+    const auth = demeterAuthErrorMessage(network)
+    if (message === auth) return `${auth} Check the key in provider settings.`
+  }
+  if (message === RATE_LIMIT_MESSAGE || message === RATE_LIMIT_BUILD_MESSAGE) return RATE_LIMIT_MESSAGE
+  if (message === DEVNET_UNREACHABLE_MESSAGE) return 'The devnet is not answering. Try again.'
+  if (message === PROVIDER_TROUBLE_MESSAGE) return 'The provider returned data Vigil could not use. Try again.'
+  return undefined
+}
+
 // Redact Demeter API keys sitting in hostnames (`<key>.cardano-<net>.<svc>.demeter.run`)
 // and any bare `dmtr_...` token before text reaches the UI or console.
 const DEMETER_HOST_KEY_RE =

@@ -115,6 +115,7 @@ export function formatDate(iso: string): string {
 export const percent = (fraction: number) => Math.round(fraction * 100)
 
 export const networkName = (n: Network) => n.charAt(0).toUpperCase() + n.slice(1)
+export const targetNetworkName = (network: Network, isDevnet?: boolean) => isDevnet ? 'Devnet' : networkName(network)
 
 function explorerHost(network: Network = 'preprod'): string {
   if (network === 'mainnet') return 'cardanoscan.io'

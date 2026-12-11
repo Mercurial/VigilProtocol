@@ -1234,6 +1234,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     return {
       network: dep.network,
       deployed: isDeploymentConfigured(dep),
+      ...(isDeploymentConfigured(dep) ? { feeBps: dep.feeBps } : {}),
       hasProvider: config !== null,
       providerLabel: config ? providerLabel(config) : null,
       ...(isDevnet

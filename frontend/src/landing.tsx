@@ -188,7 +188,7 @@ function MoveArt() {
 
 function SplitArt() {
   return (
-    <svg className="lv lv-split" viewBox="0 0 480 362" role="img" aria-label="One account address in two parts. Your payment key spends ADA, withdraws rewards and closes the account. The stake part is the Vigil contract. It can only move your stake within your group.">
+    <svg className="lv lv-split" viewBox="0 0 480 362" role="img" aria-label="One account address in two parts. Your payment key spends ADA, withdraws rewards and closes the account. The stake part is the Vigil contract. It lets Vigil move your stake only within your group.">
       <text className="lv-m" x="10" y="34" fontSize={labelSize(13.5)}>Account address</text>
       <g className="lv-half lv-half-you">
         <rect className="lv-half-box" x="30" y="50" width="208" height="56" rx="8" />

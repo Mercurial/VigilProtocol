@@ -2,10 +2,11 @@
 import { useState } from 'react'
 import type { ReactNode } from 'react'
 import type { Account, ActivityItem, Delegation, Network, Pool, PoolGroup, TxKind, WalletSession } from './api/types'
-import { DEPOSIT_LOVELACE, FEE_BPS, MIN_STAKE_LOVELACE, MIN_WALLET_TO_OPEN, feeIsFloor, feeLabel, vigilFee, wholeAdaText } from './lib/fees'
+import { providerRecoveryMessage } from './api/provider'
+import { DEPOSIT_LOVELACE, MIN_STAKE_LOVELACE, MIN_WALLET_TO_OPEN, feeIsFloor, feeLabel, openFeeText, vigilFee, wholeAdaText } from './lib/fees'
 import {
   EPOCHS_PER_YEAR, annualisedReturn, compactAda, explorerAddressUrl, explorerTxUrl, formatAda, formatDate,
-  lastEpochBlocks, marginText, percent, rateText, relativeTime, shortHash,
+  lastEpochBlocks, marginText, networkName, percent, rateText, relativeTime, shortHash, targetNetworkName,
 } from './lib/format'
 import { RewardsChart, Sparkbars, Sparkline } from './charts'
 import { PoolLogo } from './PoolLogo'
@@ -555,7 +556,7 @@ export function RewardsPage({
           <Card title="Fee">
             <ul className="plainlist">
               <li>{account.feeBps / 100}% of the rewards you withdraw, never below {formatAda(account.minFeeLovelace)} ADA.</li>
-              <li>No fee on deposits, ADA withdrawals or moves.</li>
+              <li>No Vigil fee on deposits, ADA withdrawals or moves.</li>
             </ul>
           </Card>
         </div>
@@ -605,6 +606,7 @@ export function AccountPage({ session, account, actions, isDevnet }: { session: 
         </Card>
         <Card title="What Vigil can and cannot do">
           <Permissions />
+          <p className="card-note">A group&apos;s pools can change, after a delay.</p>
         </Card>
         <Notice tone="info" title="Your wallet may not show this ADA">
           Some wallets list only their own stake key. It is still yours.
@@ -689,6 +691,8 @@ export function ConnectPanel({ page, groups, groupsError, onRetryGroups, actions
           ) : groupsError ? (
             <div className="empty">
               <p>Could not load the pools.</p>
+              <RecoveryGuidance message={groupsError} />
+              <p>Your ADA is not affected.</p>
               {onRetryGroups && (
                 <div className="cardactions" style={{ marginTop: 12 }}>
                   <Button size="sm" onClick={onRetryGroups}>Try again</Button>
@@ -782,8 +786,8 @@ export function startPool(group: PoolGroup, walletPool: Pool | null): Pool | und
   return best
 }
 
-export function NoAccount({ session, delegation, groups, actions, isDevnet }: {
-  session: WalletSession; delegation: Delegation; groups: PoolGroup[]; actions: Actions; epochLengthSec?: number; isDevnet?: boolean
+export function NoAccount({ session, delegation, groups, actions, isDevnet, feeBps }: {
+  session: WalletSession; delegation: Delegation; groups: PoolGroup[]; actions: Actions; epochLengthSec?: number; isDevnet?: boolean; feeBps?: number
 }) {
   const [groupId, setGroupId] = useState(groups[0]?.id)
   const group = groups.find((g) => g.id === groupId) ?? groups[0]
@@ -849,7 +853,7 @@ export function NoAccount({ session, delegation, groups, actions, isDevnet }: {
         <Permissions />
         <div className="openbar">
           <p>
-            Refundable <strong>{wholeAdaText(DEPOSIT_LOVELACE)} ADA</strong> deposit. Fee: {FEE_BPS / 100}% of the rewards you withdraw.
+            Refundable <strong>{wholeAdaText(DEPOSIT_LOVELACE)} ADA</strong> deposit. {openFeeText(feeBps)}
           </p>
           <Button variant="primary" size="lg" disabled={!start || tooPoor || actions.busy} onClick={() => { if (group && start) actions.open(group) }}>Open account</Button>
         </div>
@@ -893,12 +897,12 @@ export function MissingProvider({ network, onConfigure }: { network: Network; on
   )
 }
 
-export function WrongNetwork({ session, expectedNetwork = 'preprod', onDisconnect }: { session: WalletSession; expectedNetwork?: Network; onDisconnect: () => void }) {
+export function WrongNetwork({ session, expectedNetwork = 'preprod', isDevnet, onDisconnect }: { session: WalletSession; expectedNetwork?: Network; isDevnet?: boolean; onDisconnect: () => void }) {
   return (
     <div className="narrow">
-      <Card title={`Switch your wallet to ${expectedNetwork}`}>
+      <Card title={`Switch your wallet to ${targetNetworkName(expectedNetwork, isDevnet)}`}>
         <p className="lead">
-          {session.walletName} is on {session.network}.
+          {session.walletName} is on {networkName(session.network)}.
         </p>
         <p className="muted">Then connect again.</p>
         <div className="closed-actions"><Button onClick={onDisconnect}>Disconnect</Button></div>
@@ -907,12 +911,18 @@ export function WrongNetwork({ session, expectedNetwork = 'preprod', onDisconnec
   )
 }
 
-export function LoadError({ title, onRetry }: {
+function RecoveryGuidance({ message }: { message: string }) {
+  const guidance = providerRecoveryMessage(message)
+  return guidance ? <p>{guidance}</p> : null
+}
+
+export function LoadError({ title, message, onRetry }: {
   title?: string; message: string; onRetry: () => void
 }) {
   return (
     <div className="narrow">
       <Card title={title === 'Vigil could not load the pools' ? 'Could not load the pools.' : 'Could not load your account'}>
+        <RecoveryGuidance message={message} />
         <p className="lead">Your ADA is not affected.</p>
         <div className="closed-actions"><Button variant="primary" onClick={onRetry}>Try again</Button></div>
       </Card>

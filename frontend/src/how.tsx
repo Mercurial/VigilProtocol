@@ -70,7 +70,7 @@ export function How() {
           <div className="hhero-text">
             <p className="hhero-kicker"><span className="chip-dot" />{netChip}</p>
             <h1>How Vigil works</h1>
-            <p className="hhero-lead">A staking account where a smart contract picks the pool and only your key spends the ADA.</p>
+            <p className="hhero-lead">A staking account where Vigil picks the pool, a smart contract limits it to your group, and only your key spends the ADA.</p>
             <div className="hhero-actions">
               <Launch large />
             </div>

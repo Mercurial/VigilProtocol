@@ -167,6 +167,12 @@ export function closeQuote(
   }
 }
 
+export function openFeeText(feeBps?: number): string {
+  if (feeBps === undefined) return 'A minimum Vigil fee applies when you withdraw rewards.'
+  if (feeBps === 0) return 'No Vigil fee on rewards.'
+  return `Vigil fee: ${feeBps / 100}% of the rewards you withdraw. A minimum applies.`
+}
+
 export const maxDeposit = (walletLovelace: bigint) => nonNegative(walletLovelace - KEEP_IN_WALLET)
 
 /** Whole ADA as text, for sentences: 2000000n -> "2" */

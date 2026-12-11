@@ -19,7 +19,7 @@ import {
 import type { Account, Network, PendingTx, Pool, PoolGroup, TxKind, WalletInfo, WalletSession } from './api/types'
 import { isDevnetOpenReviewExpired, isEpochRewardChanged, isReviewExpired, isSubmitUncertain, isTxRejected } from './api/types'
 import {
-  KEEP_IN_WALLET, LOVELACE_PER_ADA, MIN_DEPOSIT, MIN_STAKE_LOVELACE, closeQuote, depositQuote, maxDeposit, openQuote, reclaimQuote,
+  KEEP_IN_WALLET, LOVELACE_PER_ADA, MIN_DEPOSIT, MIN_STAKE_LOVELACE, closeQuote, depositQuote, maxDeposit, openFeeText, openQuote, reclaimQuote,
   wholeAdaText, withdrawQuote,
 } from './lib/fees'
 import type { Quote } from './lib/fees'
@@ -371,6 +371,7 @@ export interface TxCtx {
   group?: PoolGroup
   startPool?: Pool
   walletPool?: Pool | null
+  feeBps?: number
 }
 
 const TITLES: Record<TxKind, string> = {
@@ -670,7 +671,7 @@ export function TxDialog({
             <dd><PoolLogo id={p.id} ticker={p.ticker} size={20} /><strong>{p.ticker}</strong> <span className="muted">{p.name}</span> <HealthChip pool={p} /></dd>
           </div>
         </dl>
-        <p className="dialog-lead">Your ADA stays yours. Vigil can only move your stake between these pools.</p>
+        <p className="dialog-lead">Your ADA stays yours. Vigil can only move your stake to a pool in this group.</p>
         <Receipt quote={quote} />
         <TxDetails>
           <p>
@@ -681,6 +682,8 @@ export function TxDialog({
                 : 'Your wallet is not delegated. Vigil picked the eligible pool with the best return.'}
           </p>
           <p>Vigil moves accounts holding at least {wholeAdaText(MIN_STAKE_LOVELACE)} ADA.</p>
+          <p>A group&apos;s pools can change, after a delay.</p>
+          <p>{openFeeText(ctx.feeBps)}</p>
           <Permissions compact />
         </TxDetails>
       </>

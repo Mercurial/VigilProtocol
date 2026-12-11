@@ -379,7 +379,7 @@ export function AddressAnatomy({
           <span className="swatch swatch-stake" />
           {closed
             ? <div><strong>Stake part: Vigil contract, deregistered</strong><span>Vigil controls nothing. This ADA is not staked.</span></div>
-            : <div><strong>Stake part: Vigil contract</strong><span>Chooses the pool inside your group. Nothing else.</span></div>}
+            : <div><strong>Stake part: Vigil contract</strong><span>Lets Vigil move your stake to a pool in your group. Nothing else.</span></div>}
         </div>
       </div>
       {!compact && !plain && (

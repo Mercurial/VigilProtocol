@@ -591,6 +591,7 @@ describe('Provider storage, devnet guards, and setup', () => {
     expect(api.getSetupStatus()).toEqual({
       network: 'preprod',
       deployed: true,
+      feeBps: DEPLOYMENT.feeBps,
       hasProvider: false,
       providerLabel: null,
     })

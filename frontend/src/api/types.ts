@@ -153,6 +153,8 @@ export interface SetupStatus {
   deployed: boolean
   hasProvider: boolean
   providerLabel: string | null
+  /** Fee configured for accounts opened on this deployment. */
+  feeBps?: number
   /** true when connected to a local Yaci devnet */
   isDevnet?: boolean
   /** epoch length in seconds (432,000 on preprod/mainnet, 86,400 on preview, 60 on local devnet) */

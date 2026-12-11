@@ -286,10 +286,12 @@ describe('TxDialog and AppShell DOM wiring (happy-dom)', () => {
       open: vi.fn().mockRejectedValue(new Error(DEVNET_UNREACHABLE_MESSAGE)),
     })
     await act(async () => {
-      root.render(<TxDialog kind="open" ctx={{ session: SESSION, account: null, group: GROUP, startPool: POOL }}
+      root.render(<TxDialog kind="open" ctx={{ session: SESSION, account: null, group: GROUP, startPool: POOL, feeBps: 475 }}
         confirmed={new Set()} onSubmitted={() => {}} onClose={() => {}} onNext={() => {}} />)
     })
     await act(async () => vi.advanceTimersByTimeAsync(0))
+    expect(container.textContent).toContain('Vigil fee: 4.75% of the rewards you withdraw. A minimum applies.')
+    expect(container.textContent).toContain("A group's pools can change, after a delay.")
     const notice = () => container.querySelector('.notice')!
     const buildRetry = notice().querySelector<HTMLButtonElement>('button')!
     expect(buildRetry.textContent).toBe('Try again')
