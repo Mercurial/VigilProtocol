@@ -263,7 +263,7 @@ const PANEL_INCIDENT: Record<IncidentKind, { button: string; result: string }> =
 /** Trigger a simulated devnet incident on a producing pool via the UI controls. */
 async function triggerIncident(page: Page, ticker: string, kind: IncidentKind): Promise<void> {
   const toggle = page.getByRole('button', { name: 'Devnet tools', exact: true })
-  if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click()
+  if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click()
   await expect(toggle).toHaveAttribute('aria-expanded', 'true')
   const panel = page.getByRole('region', { name: 'Devnet tools' })
   const pool = panel.getByRole('radiogroup', { name: 'Pool' }).getByRole('radio', { name: ticker, exact: true })
@@ -274,6 +274,7 @@ async function triggerIncident(page: Page, ticker: string, kind: IncidentKind): 
   await action.click()
   await expect(panel.getByRole('status')).toHaveText(`${ticker} ${result}.`, { timeout: 15_000 })
   await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
 }
 
 test.describe.serial('Vigil local devnet browser end-to-end', () => {
@@ -317,6 +318,7 @@ test.describe.serial('Vigil local devnet browser end-to-end', () => {
     await expect(page.locator('body')).toContainText('Open a Vigil account', { timeout: 30_000 })
     await expect(page.locator('.startnote')).toContainText('Your account would start in NORTH')
     await expect(page.getByRole('button', { name: 'Choose a pool group', exact: true })).toHaveAttribute('aria-expanded', 'false')
+    await expect(page.getByRole('button', { name: 'Devnet tools', exact: true })).toHaveAttribute('aria-expanded', 'false')
     await expect(page.locator('.netbadge')).toHaveText('Devnet')
     await expect(page.getByRole('progressbar', { name: /Epoch \d+/ })).toBeVisible()
     await shot(page, '03-no-account.png')

@@ -37,6 +37,10 @@ let root: Root
 let host: HTMLElement
 const render = (props: Partial<ComponentProps<typeof DevnetPanel>> = {}) =>
   act(() => root.render(<DevnetPanel groups={groups} {...props} />))
+const renderOpen = (props: Partial<ComponentProps<typeof DevnetPanel>> = {}) => {
+  localStorage.setItem(KEY, 'open')
+  render(props)
+}
 const tab = () => byRole(host, 'button', 'Devnet tools')
 const panel = () => byRole(host, 'region', 'Devnet tools')
 const picker = () => byRole(panel(), 'radiogroup', 'Pool')
@@ -59,9 +63,14 @@ afterEach(() => {
 })
 
 describe('Devnet tools', () => {
-  it('opens on the first visit with the named controls and defaults to the current pool, even if it is not producing', () => {
+  it('starts collapsed and shows the named controls and current pool once opened', async () => {
     render({ currentPool: SAND, producingTickers: ['SAND', 'WAVE'] })
+    expect(tab().getAttribute('aria-expanded')).toBe('false')
+    expect(host.querySelector('#devtools-panel')?.hasAttribute('inert')).toBe(true)
+    expect(localStorage.getItem(KEY)).toBeNull()
+    await click(tab())
     expect(tab().getAttribute('aria-expanded')).toBe('true')
+    expect(localStorage.getItem(KEY)).toBe('open')
     expect(tab().getAttribute('aria-controls')).toBe(panel().id)
     expect(panel().id).toBe('devtools-panel')
     expect(radio('SAND').checked).toBe(true)
@@ -77,7 +86,7 @@ describe('Devnet tools', () => {
 
   it('offers incidents only for producing pools, even when the current pool is idle', async () => {
     const onSetPoolState = vi.fn(async () => {})
-    render({ currentPool: SAND, onSetPoolState })
+    renderOpen({ currentPool: SAND, onSetPoolState })
     expect(radio('SAND').checked).toBe(true)
     expect(button('Stop blocks').disabled).toBe(true)
     await click(button('Stop blocks'))
@@ -90,7 +99,7 @@ describe('Devnet tools', () => {
 
   it('adds a current pool outside the loaded groups and follows a late-arriving account until the user chooses', async () => {
     const outside = makePool('OUTSIDE', false)
-    render({ producingTickers: ['SAND', 'WAVE'] })
+    renderOpen({ producingTickers: ['SAND', 'WAVE'] })
     expect(radio('NORTH').checked).toBe(true)
     expect(picker().querySelectorAll('input')).toHaveLength(3)
     render({ currentPool: outside, producingTickers: ['SAND', 'WAVE'] })
@@ -102,7 +111,7 @@ describe('Devnet tools', () => {
 
   it('falls back to all pools with no producing metadata or setup list', () => {
     const fallback = [{ ...groups[0], pools: [WAVE, makePool('SURF')] }]
-    render({ groups: fallback })
+    renderOpen({ groups: fallback })
     expect(radio('WAVE').checked).toBe(true)
     expect(radio('SURF').checked).toBe(false)
   })
@@ -114,18 +123,18 @@ describe('Devnet tools', () => {
     ['Reset', 'healthy', 'reset'],
   ] satisfies [string, SimPoolState, string][])('sends %s with the right pool and displays the result', async (label, state, result) => {
     const onSetPoolState = vi.fn(async () => {})
-    render({ currentPool: NORTH, onSetPoolState })
+    renderOpen({ currentPool: NORTH, onSetPoolState })
     await click(button(label))
     expect(onSetPoolState).toHaveBeenCalledExactlyOnceWith(NORTH.id, state)
     expect(status().textContent).toBe(`NORTH ${result}.`)
-    expect(localStorage.getItem(KEY)).toBe('collapsed')
+    expect(localStorage.getItem(KEY)).toBe('open')
     expect(tab().getAttribute('aria-expanded')).toBe('true')
   })
 
   it('disables actions while pending and shows a failure without exposing request details', async () => {
     let fail!: (error: Error) => void
     const onSetPoolState = () => new Promise<void>((_, reject) => { fail = reject })
-    render({ onSetPoolState })
+    renderOpen({ onSetPoolState })
     await click(button('Stop blocks'))
     expect(panel().getAttribute('aria-busy')).toBe('true')
     for (const label of ['Stop blocks', 'Retire', 'Saturate', 'Reset']) expect(button(label).disabled).toBe(true)
@@ -138,14 +147,14 @@ describe('Devnet tools', () => {
 
   it('reports a wallet top-up in the same status line', async () => {
     const onTopUp = vi.fn(async () => {})
-    render({ onTopUp })
+    renderOpen({ onTopUp })
     await click(button('Top up 10,000 test ADA'))
     expect(onTopUp).toHaveBeenCalledTimes(1)
     expect(status().textContent).toBe('10,000 test ADA added.')
   })
 
   it('closes on Esc, returns focus to the tab and remembers being closed across mounts', async () => {
-    render()
+    renderOpen()
     radio('NORTH').focus()
     act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })) })
     expect(tab().getAttribute('aria-expanded')).toBe('false')
@@ -158,6 +167,12 @@ describe('Devnet tools', () => {
     expect(tab().getAttribute('aria-expanded')).toBe('false')
     await click(tab())
     expect(tab().getAttribute('aria-expanded')).toBe('true')
+    expect(localStorage.getItem(KEY)).toBe('open')
+    act(() => root.render(null))
+    render()
+    expect(tab().getAttribute('aria-expanded')).toBe('true')
+    await click(tab())
+    expect(localStorage.getItem(KEY)).toBe('collapsed')
   })
 
   it('supports the browser helper’s expand → check ticker → click action → read status flow', async () => {

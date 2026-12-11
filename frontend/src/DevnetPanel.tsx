@@ -20,17 +20,17 @@ interface DevnetPanelProps {
   dialogOpen?: boolean
 }
 
-function firstVisit() {
+function rememberedOpen() {
   try {
-    return localStorage.getItem(STORAGE_KEY) === null
+    return localStorage.getItem(STORAGE_KEY) === 'open'
   } catch {
-    return true
+    return false
   }
 }
 
-function rememberUse() {
+function rememberChoice(open: boolean) {
   try {
-    localStorage.setItem(STORAGE_KEY, 'collapsed')
+    localStorage.setItem(STORAGE_KEY, open ? 'open' : 'collapsed')
   } catch {
     // The panel still works when browser storage is unavailable.
   }
@@ -39,7 +39,7 @@ function rememberUse() {
 export function DevnetPanel({
   groups, currentPool, producingTickers, onSetPoolState, onTopUp, dialogOpen,
 }: DevnetPanelProps) {
-  const [open, setOpen] = useState(firstVisit)
+  const [open, setOpen] = useState(rememberedOpen)
   const [choice, setChoice] = useState<string>()
   const [busy, setBusy] = useState<SimPoolState | 'top-up'>()
   const [result, setResult] = useState<{ text: string; error?: boolean }>()
@@ -61,7 +61,7 @@ export function DevnetPanel({
   const incidentPool = selected && canSimulate(selected) ? selected : undefined
 
   function close() {
-    rememberUse()
+    rememberChoice(false)
     setOpen(false)
     tab.current?.focus()
   }
@@ -79,7 +79,6 @@ export function DevnetPanel({
   }, [open, dialogOpen])
 
   async function run(action: NonNullable<typeof busy>, request: () => Promise<void>, text: string) {
-    rememberUse()
     setBusy(action)
     setResult(undefined)
     try {
@@ -95,7 +94,10 @@ export function DevnetPanel({
   return (
     <div className="devtools" data-open={open} inert={dialogOpen}>
       <button ref={tab} type="button" className="devtools-tab" aria-expanded={open} aria-controls="devtools-panel"
-        onClick={() => open ? close() : setOpen(true)}>
+        onClick={() => {
+          if (open) close()
+          else { rememberChoice(true); setOpen(true) }
+        }}>
         Devnet tools
       </button>
       <section id="devtools-panel" role="region" aria-label="Devnet tools" aria-hidden={!open} inert={!open}
