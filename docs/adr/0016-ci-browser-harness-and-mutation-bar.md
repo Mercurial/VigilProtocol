@@ -26,26 +26,28 @@ Verification is split across three layers:
   headless Edge over the Chrome DevTools Protocol with an injected CIP-30
   signing wallet (backed by a local throwaway preprod key) stays outside the
   repository so no preprod keys, browser binary paths, or flaky public-network
-  dependencies enter CI. Results, transaction hashes, and defects found are
-  recorded in pull requests (#20, #22).
+  dependencies enter CI. Results and defects found are recorded in pull request
+  #20. Transaction hashes from those runs are not published.
 - **Mutation bar for unit and DOM tests:** for safety-critical web app logic
   (review-before-sign, three-outcome submit handling, error classification,
-  Demeter validation/redaction/retry), each guard is verified by mutating or
-  removing the code and confirming that Vitest (`frontend/src/api/live.test.ts`,
-  `frontend/src/dialogs.test.tsx`) fails.
+  Demeter validation/redaction/retry), each guard is checked by hand during review: the
+  author or the reviewer changes or removes the code and confirms that a test
+  in `frontend/src/api/live.test.ts` or `frontend/src/dialogs.test.tsx` fails.
+  Not every such change is caught (20 of 24 on #24); the survivors are listed
+  in the pull request's review. No mutation tool runs in CI.
 
 ## Consequences
 
 - **Buys:** Clean verification on x86-64 without the arm64 shim, real-browser
   defects caught on preprod (Koios CORS in #13, premature Confirmed before
-  refresh in #20, submit fallback), and unit tests proven against concrete
-  regressions rather than line counts.
+  refresh in #20, submit fallback), and unit tests checked against concrete
+  mistakes rather than line counts.
 - **Costs:** Preprod browser runs are manual and not gated in CI; CI takes about
   seven to eight minutes per run because `just test` and `just test-frontend-e2e`
   each spin up a devnet.
 - **What CI does not cover:** live preprod endpoints, rendering in a real
   browser engine, and third-party browser wallet extensions (Lace, Eternl,
-  Typhon).
+  Typhon). No wallet extension has been tried by anyone yet.
 
 ## Left out
 

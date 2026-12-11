@@ -193,7 +193,7 @@ and [ADR 0014](adr/0014-post-sign-three-outcomes.md)).
 ```mermaid
 sequenceDiagram
     actor User
-    participant Dialog as TxDialog
+    participant Dialog as Web app (TxDialog, AppShell)
     participant Live as Live API
     participant Wallet as CIP-30 wallet
     participant Provider as Chain provider
@@ -214,17 +214,17 @@ sequenceDiagram
     end
     alt Submitted (matching 64-hex hash, or found by lookup)
         Live-->>Dialog: pending (txHash)
-        Dialog->>Live: awaitConfirmation(txHash, 180s)
+        Dialog->>Live: awaitConfirmation(txHash), waits up to 180 s
         Live->>Provider: poll fetchUTxOs and wallet address UTxOs
         Chain-->>Provider: tx included in block
         Provider-->>Live: confirmed UTxOs
-        Live->>Wallet: refresh session and account (15s cap)
+        Dialog->>Live: refresh session and account (15 s cap)
         Live-->>Dialog: Confirmed
     else Rejected (recognised ledger failure, inputs-spent checked first)
         Live-->>Dialog: rejected (nothing sent, or inputs spent)
     else Unknown (network, timeout, 429/5xx, mismatch, uncertain retry)
         Live->>Provider: single lookup fetchUTxOs(txHash)
-        Live-->>Dialog: unknown (tracked as pending, Confirm disabled 180s)
+        Live-->>Dialog: unknown (tracked as pending, Confirm disabled up to 180 s)
     end
 ```
 

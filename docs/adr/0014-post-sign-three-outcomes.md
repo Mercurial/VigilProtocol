@@ -27,8 +27,8 @@ second signature. There are strictly three outcomes:
   before showing Confirmed.
 - **Rejected:** `isRecognisedLedgerRejection` (`frontend/src/api/provider.ts`)
   matched a ledger predicate failure and no transient 4xx/5xx, timeout, or
-  network error. Only here may the app say nothing was sent — except
-  inputs-spent answers, which first look up `txHash` on chain: found becomes
+  network error. Only here may the app say nothing was sent. Inputs-spent
+  answers are the exception: they first look up `txHash` on chain: found becomes
   Submitted; unseen for a hash already recorded as uncertain this session stays
   Unknown; otherwise the dialog says the transaction was not accepted and asks
   the user to check recent wallet activity without claiming "nothing was sent"
@@ -48,6 +48,11 @@ second signature. There are strictly three outcomes:
   failure. A duplicate deposit remains possible if the user confirms again after
   "not seen on chain" and the first transaction lands later (both stay at the
   user's own account address and remain reclaimable).
+
+- **Not verified:** the error objects that real wallet extensions return from
+  `submitTx`. No wallet extension has been tried yet; the classifier was
+  written against the ledger's failure names and the error shapes of the MeshJS
+  providers and the CIP-30 standard.
 
 ## Left out
 

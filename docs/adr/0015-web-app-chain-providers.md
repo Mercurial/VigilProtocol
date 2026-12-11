@@ -30,8 +30,9 @@ Provider selection and resilience live in `frontend/src/api/provider.ts`,
   shared with off-chain) builds the hostname URL from `deployment.json`'s
   network and rejects invalid DNS labels (1–63 chars of `[A-Za-z0-9_-]`, no
   leading/trailing hyphen). Because the key sits in the hostname,
-  `redactSecrets` strips Demeter hostname keys and `dmtr_…` tokens on every
-  error path, raw axios causes are dropped, the sidebar shows `Demeter` only,
+  `redactSecrets` strips Demeter hostname keys and `dmtr_…` tokens from every
+  error message the app shows (`safeErrorMessage`,
+  `formatBrowserProviderError`), raw axios causes are dropped, the sidebar shows `Demeter` only,
   and reopening the dialog shows the key masked without placing it in the DOM.
   HTTP 401/403 from Demeter maps to `"Demeter did not accept this key for
   <network>."` (wrapping `BlockfrostProvider.fetchAddressUTxOs` so MeshJS does
@@ -40,8 +41,9 @@ Provider selection and resilience live in `frontend/src/api/provider.ts`,
   for `just frontend`; custom Koios URLs and Node/Vitest runs are untouched.
 - **HTTP 429 retries:** reads (`createRetryFetch` and the axios interceptor) and
   evaluation endpoints retry HTTP 429 three times (1 s, 2 s, 4 s backoff,
-  honouring `Retry-After` up to 30 s) before reporting rate limiting ("nothing
-  was sent"). `POST tx/submit` is never retried and follows ADR 0014's Unknown
+  honouring `Retry-After` up to 30 s) before reporting that the provider is
+  limiting requests; only a transaction build adds that nothing was sent.
+  `POST tx/submit` is never retried and follows ADR 0014's Unknown
   outcome.
 
 ## Consequences
@@ -49,7 +51,9 @@ Provider selection and resilience live in `frontend/src/api/provider.ts`,
 - **Buys:** No backend, direct browser access to Demeter, working local Koios
   with no key, and no key leakage in errors or DOM.
 - **Costs:** A static deployment needs Demeter, Blockfrost, a CORS-enabled Koios
-  endpoint, or its own proxy. Rate-limit retries add up to about 7 seconds.
+  endpoint, or its own proxy. Rate-limit retries add about 7 seconds
+  to a request with the default backoff, and up to 90 seconds when the
+  provider's `Retry-After` is honoured.
 - **Not verified:** Demeter has been tested in headless Edge only with a made-up
   key (CORS, 401 handling, and redaction); reads and transactions with a real
   Demeter preprod key have not been run yet.

@@ -6,13 +6,16 @@ Accepted (2026-12-10)
 
 ## Context
 
-The first version of the web app built a transaction in `buildTx` to display
-fees, then built a second transaction when the user clicked Confirm and handed
-that second build to the wallet. A review measured the failure directly: rewards
-moved from 8 ADA to 50 ADA between review and confirm, so the dialog showed 8
-ADA while the wallet signed a 50 ADA withdrawal. The same silent rebuild let an
-action sign a different amount than the dialog had shown when options changed or
-a prior build was still in flight.
+The first version of the web app built one transaction in `buildTx` to show
+its fees and a second one when the user clicked Confirm, and handed the second
+to the wallet (#13). The next version signed the transaction built for the
+review step, but quietly built a new one whenever that transaction was missing
+or out of date (#17). A reviewer measured what that allowed, at the level of
+the live API against a fake chain: with rewards changing from 8 to 50 ADA
+between the review build and the action, the reviewed transaction withdrew 8
+ADA and the signed one 50. The same fallback let an action sign another amount
+than the one reviewed when its options changed or an earlier build was still in
+flight.
 
 ## Decision
 
@@ -53,3 +56,6 @@ that `buildTx` built for the review step, or refuses to sign at all:
 
 - A wallet extension's own transaction summary remains the user's independent
   check on what `signTx` signs and is outside Vigil's control.
+- No wallet extension (Lace, Eternl, Typhon) has been tried yet. The behaviour
+  above was checked with a key wallet on the devnet and with a CIP-30 test
+  wallet injected into a browser on preprod.
