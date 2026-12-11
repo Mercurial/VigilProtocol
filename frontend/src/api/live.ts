@@ -334,26 +334,7 @@ export function rankPools(
   return scored.map((s) => mapPoolMetrics(s.metrics, network))
 }
 
-function syntheticDevnetMetrics(poolId: string, currentEpoch: number): PoolMetrics {
-  const bech32 = canonicalPoolId(poolId)
-  return {
-    id: bech32,
-    ticker: shortPoolId(bech32),
-    name: `Devnet pool ${shortPoolId(bech32)}`,
-    retired: false,
-    retiringEpoch: null,
-    saturation: 0.25,
-    margin: 0.01,
-    fixedCost: 340_000_000n,
-    pledge: 100_000_000n,
-    pledgeMet: true,
-    recent: Array.from({ length: 5 }, (_, i) => ({
-      epoch: Math.max(0, currentEpoch - 1 - i),
-      blocks: 10,
-      delegatorReturn: 0.03,
-    })),
-  }
-}
+const DEVNET_POOL_METRICS_UNAVAILABLE = 'Devnet pool metrics are unavailable. Start the Vigil devnet service and try again.'
 
 async function fetchJsonWithTimeout<T>(
   url: string,
@@ -663,16 +644,10 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
 
   function getPoolSource(config: ProviderConfig): PoolSource | null {
     const dep = activeDeployment()
-    return deps.createPoolSource
-      ? deps.createPoolSource(config, dep.network)
-      : createBrowserPoolSource(
-          config,
-          dep.network,
-          fetchImpl,
-          undefined,
-          deps.rateLimitRetry,
-          resolveDevnetServiceUrl(config),
-        )
+    if (deps.createPoolSource) return deps.createPoolSource(config, dep.network)
+    const svcUrl = resolveDevnetServiceUrl(config)
+    if (config.kind === 'yaci' && !svcUrl) return null
+    return createBrowserPoolSource(config, dep.network, fetchImpl, undefined, deps.rateLimitRetry, svcUrl)
   }
 
   function getMetadataSource(config: ProviderConfig): MetadataLabelSource {
@@ -753,12 +728,11 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
   async function fetchGroupMetrics(
     config: ProviderConfig,
     settings: VigilConfig,
-    currentEpoch: number,
+    fresh = false,
   ): Promise<{ groups: PoolGroup[]; metricsByGroup: Map<string, PoolMetrics[]>; poolIndex: Map<string, Pool> }> {
     const key = `groupMetrics:${JSON.stringify(settings.groups)}`
-    return cached(key, async () => {
+    const load = async () => {
       const dep = activeDeployment()
-      const source = getPoolSource(config)
       const metricsByGroup = new Map<string, PoolMetrics[]>()
       const poolIndex = new Map<string, Pool>()
       const groups: PoolGroup[] = []
@@ -769,10 +743,8 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       const byId = new Map<string, PoolMetrics>()
       if (uniqueIds.length > 0) {
         let fetched: PoolMetrics[]
-        const svcUrl = resolveDevnetServiceUrl(config)
-        const useSimulator = config.kind === 'yaci' && Boolean(svcUrl) && !deps.createPoolSource &&
-          (devnetConfig !== null || Boolean(deps.devnetServiceUrl))
-        if (useSimulator && svcUrl) {
+        const svcUrl = !deps.createPoolSource ? resolveDevnetServiceUrl(config) : null
+        if (svcUrl) {
           try {
             const res = await fetchJsonWithTimeout<SimulatorPoolsResponse>(
               `${svcUrl}/pools`,
@@ -783,18 +755,10 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
             if (!res.ok || !Array.isArray(res.data?.pools)) {
               throw new Error(`Devnet pool simulator /pools failed with HTTP ${res.ok ? 200 : res.status}`)
             }
-            for (const row of res.data.pools) {
-              const cid = canonicalPoolId(row.id)
-              simById.set(cid, row)
-              devnetPoolMeta.set(cid, {
-                ticker: row.ticker,
-                name: row.name,
-                producing: Boolean(row.producing),
-              })
-            }
+            for (const row of res.data.pools) simById.set(canonicalPoolId(row.id), row)
             fetched = uniqueIds.map((id) => {
               const row = simById.get(id)
-              if (!row) return syntheticDevnetMetrics(id, currentEpoch)
+              if (!row) throw new Error('Devnet pool data is incomplete. Try again.')
               return {
                 id,
                 ticker: row.ticker,
@@ -809,17 +773,20 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
                 recent: row.recent,
               }
             })
+            for (const [id, row] of simById) {
+              devnetPoolMeta.set(id, { ticker: row.ticker, name: row.name, producing: Boolean(row.producing) })
+            }
           } catch (err) {
             throw formatBrowserProviderError(err, config, dep.network)
           }
-        } else if (source) {
+        } else {
+          const source = getPoolSource(config)
+          if (!source) throw new Error(DEVNET_POOL_METRICS_UNAVAILABLE)
           try {
             fetched = await source.fetchPools(uniqueIds)
           } catch (err) {
             throw formatBrowserProviderError(err, config, dep.network)
           }
-        } else {
-          fetched = uniqueIds.map((id) => syntheticDevnetMetrics(id, currentEpoch))
         }
         for (const m of fetched) byId.set(canonicalPoolId(m.id), m)
       }
@@ -860,7 +827,8 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       }
 
       return { groups, metricsByGroup, poolIndex }
-    })
+    }
+    return fresh ? load() : cached(key, load)
   }
 
   async function findUserAccount(
@@ -973,6 +941,16 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     if (kind === 'open') {
       if (!opts.groupId || !opts.poolId) {
         throw new Error('Group and pool are required to open an account.')
+      }
+      if (config.kind === 'yaci') {
+        // Recheck devnet incidents before building, but never substitute a different pool in review.
+        const settings = await readSettings(provider, config)
+        const { groups } = await fetchGroupMetrics(config, settings, true)
+        const group = groups.find((g) => g.id === opts.groupId)
+        const poolId = canonicalPoolId(opts.poolId)
+        if (!group?.pools.some((p) => p.id === poolId && p.health === 'healthy')) {
+          throw new Error('This pool is no longer eligible. Close this review and choose a group again.')
+        }
       }
       const address = await wallet.getChangeAddress()
       const { pubKeyHash } = deserializeAddress(address)
@@ -1427,11 +1405,11 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       try {
         return await withDeadline(
           (async () => {
-            const [settings, block] = await Promise.all([
+            const [settings] = await Promise.all([
               readSettings(provider, config),
               readLatestBlock(provider),
             ])
-            const { groups } = await fetchGroupMetrics(config, settings, block.epoch)
+            const { groups } = await fetchGroupMetrics(config, settings)
             return groups
           })(),
           loadTimeoutMs,
@@ -1475,7 +1453,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
               if (st.poolId) {
                 const norm = canonicalPoolId(st.poolId)
                 const settings = await readSettings(provider, config).catch(() => null)
-                const groupData = settings ? await fetchGroupMetrics(config, settings, block.epoch).catch(() => null) : null
+                const groupData = settings ? await fetchGroupMetrics(config, settings).catch(() => null) : null
                 const fromGroup = groupData?.poolIndex.get(norm)
                 if (fromGroup) {
                   pool = fromGroup
@@ -1485,11 +1463,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
                     const [metrics] = await source.fetchPools([st.poolId])
                     pool = metrics ? mapPoolMetrics(metrics, dep.network) : null
                   } else {
-                    const fallback = mapPoolMetrics(syntheticDevnetMetrics(st.poolId, block.epoch), dep.network)
-                    const meta = devnetPoolMeta.get(norm)
-                    pool = meta
-                      ? { ...fallback, ticker: meta.ticker, name: meta.name, producing: meta.producing }
-                      : fallback
+                    throw new Error(DEVNET_POOL_METRICS_UNAVAILABLE)
                   }
                 }
               }
@@ -1527,7 +1501,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
             if (!matched) return null
 
             const [{ groups, metricsByGroup, poolIndex }, protoParams, metaEntries] = await Promise.all([
-              fetchGroupMetrics(config, settings, block.epoch),
+              fetchGroupMetrics(config, settings),
               readProtoParams(provider, block.epoch),
               safeMetadataEntries(config),
             ])
@@ -1623,7 +1597,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       try {
         return await withDeadline(
           cached(`acct:activity:${session.address}`, async () => {
-            const [settings, block] = await Promise.all([
+            const [settings] = await Promise.all([
               readSettings(provider, config),
               readLatestBlock(provider),
             ])
@@ -1631,7 +1605,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
             if (!matched) return []
 
             const [{ poolIndex }, entries] = await Promise.all([
-              fetchGroupMetrics(config, settings, block.epoch),
+              fetchGroupMetrics(config, settings),
               safeMetadataEntries(config),
             ])
             const tickerFor = (poolId: string) => {

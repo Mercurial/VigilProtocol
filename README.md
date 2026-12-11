@@ -67,8 +67,9 @@ Walk-through (about 10 minutes):
    only)**. It creates a local browser key and funds itself with 10,000 test ADA
    from the devnet faucet (use the wallet menu to top up another 10,000 test ADA
    at any time).
-3. Click **Open account** on the `core` group. Vigil only places stake on pools
-   that produce blocks, so the account starts on `NORTH`. Review the 2 ADA
+3. Click **Open account** on the `core` group. Vigil prefers your wallet's
+   current pool if it is eligible in the group; otherwise it picks the
+   highest-return eligible pool (`NORTH` for a fresh wallet). Review the 2 ADA
    refundable deposit and network fee, then confirm.
 4. Click **Deposit ADA** and deposit `5000` ADA (so the 5% withdrawal fee clears
    the ~1.15 ADA ledger minimum output).
@@ -81,7 +82,9 @@ Walk-through (about 10 minutes):
    **Withdraw**, compare the exact 5% treasury fee and network fee in the
    dialog, and confirm.
 7. Under **Make something happen to your pool**, click **Stop producing blocks**
-   on `NORTH`. Within about 15 seconds the operator submits a real on-chain
+   on `NORTH`. This masks the last two completed epochs' block counts in the
+   devnet metrics; the node keeps running and no blocks are deleted. Within
+   about 15 seconds the operator submits a real on-chain
    re-delegation to `TIDE`, writes the reason under metadata label `84445`, and
    **Overview** and **Activity** update automatically; real rewards then arrive
    from `TIDE`.
@@ -95,7 +98,7 @@ Walk-through (about 10 minutes):
 Plutus V3 `account` validator, ContractsLibrary Settings UTxO, all 32 registered
 pools, every transaction and fee, label `84445` metadata, operator
 re-delegations, staking rewards from `NORTH`, `TIDE`, `REEF`, and `GULL`, and
-block counts for every pool come directly from the devnet chain and indexer. The
+baseline block counts for every pool come from the devnet chain and indexer. The
 other 28 pools do not run nodes, so their real block counts are zero and Vigil's
 normal `no_blocks` rule keeps stake off them. Because Yaci Store exposes no
 pool-metrics endpoints, only saturation, return estimates, and user-triggered

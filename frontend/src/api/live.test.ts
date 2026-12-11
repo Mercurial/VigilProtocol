@@ -31,7 +31,9 @@ import {
   type PoolMetrics,
   type PoolSource,
   scorePool,
+  type SerializedSimPool,
   settingsRefFor,
+  type SimulatorPoolsResponse,
   VIGIL_METADATA_LABEL,
   type VigilConfig,
   type VigilProvider,
@@ -397,6 +399,7 @@ async function setupFakeChain(options: {
     api,
     fetcher,
     provider,
+    walletBridge,
     ownerPkh,
     walletAddress,
     settingsRef,
@@ -590,6 +593,76 @@ describe('Provider storage, devnet guards, and setup', () => {
       providerLabel: null,
     })
     await expect(api.getGroups()).rejects.toThrow(/No chain provider configured/i)
+  })
+})
+
+describe.runIf(hasBundledBlueprint())('devnet pool snapshots and open eligibility (offline)', () => {
+  const keel: SerializedSimPool = {
+    id: POOL_A, hash: POOL_A_HASH, ticker: 'KEEL', name: 'Keel Stake',
+    producing: false, simState: 'healthy', retired: false, retiringEpoch: null,
+    saturation: 0.4, margin: 0.02, fixedCost: '170000000', pledge: '100000000000',
+    pledgeMet: true, recent: recent(0, 0),
+  }
+  const reef: SerializedSimPool = {
+    ...keel, id: POOL_B, hash: POOL_B_HASH, ticker: 'REEF', name: 'Reef Pool', producing: true, recent: recent(0.031),
+  }
+  const stoppedReef: SerializedSimPool = {
+    ...reef, simState: 'stopped',
+    recent: reef.recent.map((row, i) => i < 2 ? { ...row, blocks: 0, delegatorReturn: 0 } : row),
+  }
+  const gull: SerializedSimPool = {
+    ...reef, id: POOL_C, hash: POOL_C_HASH, ticker: 'GULL', name: 'Gull Pool', recent: recent(0.029),
+  }
+
+  async function setupSimulatedApi(readPools?: () => SerializedSimPool[]) {
+    const env = await setupFakeChain({ groups: { green: [POOL_A_HASH, POOL_B_HASH, POOL_C_HASH] } })
+    const api = createLiveApi({
+      deployment: DEPLOYMENT,
+      getProviderConfig: () => ({ kind: 'yaci', url: 'http://127.0.0.1/api/v1' }),
+      networkInput: 'preprod',
+      devnetServiceUrl: readPools ? 'http://127.0.0.1/simulator' : null,
+      createProvider: () => env.provider,
+      walletBridge: env.walletBridge,
+      storage: env.storage,
+      fetch: async (url) => {
+        if (!readPools) throw new Error('Unexpected request without a simulator')
+        expect(url).toBe('http://127.0.0.1/simulator/pools')
+        const snapshot: SimulatorPoolsResponse = { epoch: 330, simulated: true, pools: readPools() }
+        return new Response(JSON.stringify(snapshot))
+      },
+    })
+    return { api, counts: env.counts }
+  }
+
+  it('rejects a successful partial snapshot rather than recommending missing KEEL over GULL', async () => {
+    let pools = [stoppedReef, gull]
+    const { api } = await setupSimulatedApi(() => pools)
+    // No groups are published from this response, so the missing pool cannot be a default or next in line.
+    await expect(api.getGroups()).rejects.toThrow('Devnet pool data is incomplete')
+
+    pools = [keel, stoppedReef, gull]
+    const [green] = await api.getGroups()
+    expect(green!.pools[0]?.ticker).toBe('GULL')
+    expect(green!.pools.filter((p) => p.health === 'healthy').map((p) => p.ticker)).toEqual(['GULL'])
+  })
+
+  it('does not fabricate eligible pools when no devnet metrics service is configured', async () => {
+    const { api } = await setupSimulatedApi()
+    await expect(api.getGroups()).rejects.toThrow('Devnet pool metrics are unavailable')
+  })
+
+  it('checks live devnet eligibility before building an open review without substituting another pool', async () => {
+    let pools = [keel, reef, gull]
+    const { api, counts } = await setupSimulatedApi(() => pools)
+    await api.connect('lace')
+    const [green] = await api.getGroups()
+    expect(green!.pools[0]?.ticker).toBe('REEF')
+
+    pools = [keel, stoppedReef, gull]
+    await expect(api.buildTx('open', { groupId: 'green', poolId: reef.id })).rejects.toThrow('This pool is no longer eligible')
+    await expect(api.open('green', reef.id)).rejects.toMatchObject({ name: REVIEW_EXPIRED })
+    await expect(api.open('green', gull.id)).rejects.toMatchObject({ name: REVIEW_EXPIRED })
+    expect(counts().signCalls).toBe(0)
   })
 })
 

@@ -190,7 +190,12 @@ export default function AppShell() {
     if (!quiet) setLoad({ state: 'loading' })
     try {
       const [delegation, groups, account, activity] = await Promise.all([
-        api.getDelegation(s), api.getGroups(), api.getAccount(s), api.getActivity(s),
+        api.getDelegation(s),
+        api.getGroups().catch((e) => {
+          setGroupsLoad({ state: 'error', message: safeErrorMessage(e) })
+          throw e
+        }),
+        api.getAccount(s), api.getActivity(s),
       ])
       setGroupsLoad({ state: 'ready', groups })
       setLoad({ state: 'ready', data: { delegation, groups, account, activity } })
@@ -355,13 +360,15 @@ export default function AppShell() {
 
   const openTx = useCallback((kind: TxKind, group?: PoolGroup) => {
     if (!canOpenTxDialog(kind, session, ready) || !session || !ready) return
-    const g = group ?? ready.groups[0]
+    const g = group ? ready.groups.find((candidate) => candidate.id === group.id) : ready.groups[0]
+    const pool = kind === 'open' && g ? startPool(g, ready.delegation.pool) : undefined
+    if (kind === 'open' && !pool) return
     setDialog({
       kind, key: ++counter.current,
       ctx: {
         session, account: ready.account,
         group: kind === 'open' ? g : undefined,
-        startPool: kind === 'open' ? startPool(g, ready.delegation.pool) : undefined,
+        startPool: pool,
         walletPool: ready.delegation.pool,
       },
     })

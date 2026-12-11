@@ -893,7 +893,7 @@ export function Closed({ session, account, actions, isDevnet }: { session: Walle
 /* ---------- connected, no account ---------- */
 
 /** The account starts in the wallet's own pool when that is an eligible member of the group; otherwise in the highest-return eligible pool. */
-export function startPool(group: PoolGroup, walletPool: Pool | null): Pool {
+export function startPool(group: PoolGroup, walletPool: Pool | null): Pool | undefined {
   const own = walletPool ? group.pools.find((p) => p.id === walletPool.id && p.health === 'healthy') : undefined
   if (own) return own
   let best: Pool | undefined
@@ -907,7 +907,7 @@ export function startPool(group: PoolGroup, walletPool: Pool | null): Pool {
       bestReturn = score
     }
   }
-  return best ?? group.pools[0]
+  return best
 }
 
 export function NoAccount({ session, delegation, groups, actions, epochLengthSec }: {
@@ -917,7 +917,7 @@ export function NoAccount({ session, delegation, groups, actions, epochLengthSec
   const group = groups.find((g) => g.id === groupId) ?? groups[0]
   const pool = delegation.pool
   const tooPoor = session.lovelace < MIN_WALLET_TO_OPEN
-  const start = startPool(group, pool)
+  const start = group && startPool(group, pool)
   const epochLen = epochLengthSec ?? delegation.epochTiming?.epochLengthSec ?? DEFAULT_EPOCH_LENGTH_SEC
   return (
     <div className="row row-5-7">
@@ -955,22 +955,26 @@ export function NoAccount({ session, delegation, groups, actions, epochLengthSec
           {groups.map((g) => {
             const first = startPool(g, pool)
             return (
-              <label key={g.id} className={`group${g.id === group.id ? ' is-selected' : ''}`}>
-                <input type="radio" name="group" checked={g.id === group.id} onChange={() => setGroupId(g.id)} />
+              <label key={g.id} className={`group${g.id === group?.id ? ' is-selected' : ''}`}>
+                <input type="radio" name="group" checked={g.id === group?.id} onChange={() => setGroupId(g.id)} />
                 <span className="group-main">
                   <strong>{g.name}</strong>
                   <span>{g.rule}</span>
                 </span>
                 <span className="group-meta">
                   <span>{g.pools.length} pools</span>
-                  <span>starts in <PoolLogo id={first.id} ticker={first.ticker} size={20} />{first.ticker}</span>
+                  <span>{first ? <>starts in <PoolLogo id={first.id} ticker={first.ticker} size={20} />{first.ticker}</> : 'No eligible pool'}</span>
                 </span>
               </label>
             )
           })}
         </fieldset>
         <p className="startnote">
-          Your account would start in <strong>{start.ticker}</strong>{start.id === pool?.id ? ', the pool your wallet already uses' : `, the first pool in ${group.name}`}.
+          {group && start ? (
+            <>Your account would start in <strong>{start.ticker}</strong>{start.id === pool?.id ? ', the pool your wallet already uses' : `, the highest-return eligible pool in ${group.name}`}.</>
+          ) : group ? (
+            <>No eligible pool in <strong>{group.name}</strong>. Choose another group or wait for a pool to become eligible.</>
+          ) : 'No pool groups are available.'}
         </p>
         <Permissions />
         <div className="openbar">
@@ -979,7 +983,7 @@ export function NoAccount({ session, delegation, groups, actions, epochLengthSec
             The fee is {FEE_BPS / 100}% of rewards, taken only when you withdraw them.
             Vigil&apos;s operator moves accounts with at least {wholeAdaText(MIN_STAKE_LOVELACE)} ADA.
           </p>
-          <Button variant="primary" size="lg" disabled={tooPoor || actions.busy} onClick={() => actions.open(group)}>Open account</Button>
+          <Button variant="primary" size="lg" disabled={!start || tooPoor || actions.busy} onClick={() => { if (group && start) actions.open(group) }}>Open account</Button>
         </div>
         {tooPoor && (
           <Notice tone="warn" title="Not enough ADA in this wallet">

@@ -38,7 +38,7 @@ to run Vigil end to end locally:
   tip (within two blocks), Yaci Store lag is at most two blocks, and `node-1`'s
   chain contains at least one block from each of the four pools in each of the
   last two completed epochs so every producing pool starts genuinely eligible
-  with real block counts (zero before a pool starts forging, never simulated).
+  with real block counts (zero before a pool starts forging).
 - **Devnet service:** `vigil devnet-service` (`off-chain/src/devnetService.ts`)
   binds to `127.0.0.1` with no CORS headers (reached by the app only through the
   Vite `/devnet-api` proxy), tracks deduplicated per-height real block counts
@@ -47,16 +47,19 @@ to run Vigil end to end locally:
   and no return figure), serves deterministic saturation, return estimates, and
   incident toggles (`POST /pools/:id/state` for `healthy`, `saturated`,
   `retiring`, `stopped`, refused with HTTP 400 for pools without a node) only
-  for the four producing pools (`off-chain/src/simulator.ts`), logs a warning if
-  `node-1`'s tip falls more than three blocks behind any producer, exposes
-  serialized `POST /topup`, and runs the real operator pass every 15 seconds.
-  New accounts open on the highest-return eligible pool (`NORTH` in `core` and
-  `solo`, `REEF` in `green`); if every producing pool in a group is flagged, the
-  operator stays (`no_eligible_pool`) rather than placing stake on a
-  non-producing pool. The devnet operator shortens the return-driven cool-down
-  from 3 epochs to 1 epoch (`cooldownEpochs: 1`, exposed via `GET /config` and
-  shown in the UI) so return-driven moves fit a short local session; incident
-  moves never wait for cool-down on any network.
+  for the four producing pools (`off-chain/src/simulator.ts`). **Stop blocks**
+  masks the last two completed epochs' counts as zero in devnet metrics; it
+  neither shuts down the node nor deletes any blocks. The service logs a
+  warning if `node-1`'s tip falls more than three blocks behind any producer,
+  exposes serialized `POST /topup`, and runs the real operator pass every 15 seconds.
+  New accounts open on the wallet's current pool if it is eligible in the
+  selected group; otherwise they open on the highest-return eligible pool
+  (`NORTH` in `core` and `solo`, `REEF` in `green` at startup). If no pool in a
+  group is eligible, the app blocks opening in that group and the operator
+  stays (`no_eligible_pool`). The devnet operator shortens the return-driven
+  cool-down from 3 epochs to 1 epoch (`cooldownEpochs: 1`, shown in the UI and
+  exposed via `GET /config`) so return-driven moves fit a short local session;
+  incident moves never wait for cool-down on any network.
 - **Built-in devnet wallet and removal of sample-data mode:** `mock.ts`,
   `mode.ts`, the scenario switcher, and `?dialog=` forced states are removed. On
   a local loopback Yaci devnet only (`localhost`, `127.0.0.1`, `[::1]`, or the
@@ -82,8 +85,8 @@ to run Vigil end to end locally:
   until all four producers have forged across two completed active epochs, and
   about 1.4 GB RAM for five `cardano-node` processes plus Yaci Store. Saturation,
   return estimates, and incident toggles for the four producing pools are
-  simulated because Yaci Store exposes no pool-metrics endpoints; block counts
-  for all 32 pools come from the chain.
+  simulated because Yaci Store exposes no pool-metrics endpoints; baseline
+  block counts for all 32 pools come from the chain.
 - **Rules out:** Browsing the app without either running `just dev` locally or
   configuring a preprod provider.
 
@@ -94,7 +97,7 @@ for the 28 pools without nodes and ranked `KELP` first in `core`, so new
 accounts opened on a pool that could never pay rewards. That special case
 (`LEAD_SIMULATED_TICKERS`) and all fabricated production metrics for
 non-producing pools were removed: a pool that pays nothing must never be chosen,
-and block production figures are real for every pool on the devnet.
+and baseline block production figures are real for every pool on the devnet.
 
 ## Alternatives considered
 

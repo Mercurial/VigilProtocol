@@ -579,8 +579,8 @@ export function TxDialog({
           {same
             ? `${p.ticker} is the pool your wallet already uses, and it is healthy, so nothing changes today.`
             : ctx.walletPool
-              ? `Your wallet's pool ${ctx.walletPool.ticker} is not a healthy pool in this group, so the account starts in ${p.ticker}, the first pool in Vigil's order.`
-              : `Your wallet is not delegated, so the account starts in ${p.ticker}, the first pool in Vigil's order.`}
+              ? `Your wallet's pool ${ctx.walletPool.ticker} is not a healthy pool in this group, so the account starts in ${p.ticker}, the highest-return eligible pool.`
+              : `Your wallet is not delegated, so the account starts in ${p.ticker}, the highest-return eligible pool.`}
         </p>
         <Permissions compact />
         <Receipt quote={quote} />

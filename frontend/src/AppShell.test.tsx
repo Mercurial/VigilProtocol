@@ -1,11 +1,14 @@
+// @vitest-environment happy-dom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { DEFAULT_MIN_STAKE_LOVELACE } from 'vigil-off-chain'
 import type { Account, Pool, PoolGroup, SetupStatus, WalletSession } from './api/types'
 import { AppScreen } from './AppShell'
 import { How } from './how'
 import { Landing } from './landing'
-import { AccountPage, ActivityPage, MissingProvider, NotDeployed, OverviewPage, PoolsPage, PoolsTable, startPool, type Actions } from './screens'
+import { AccountPage, ActivityPage, MissingProvider, NoAccount, NotDeployed, OverviewPage, PoolsPage, PoolsTable, startPool, type Actions } from './screens'
 import {
   canOpenTxDialog,
   dialogReqKey,
@@ -418,6 +421,61 @@ describe('UI screens and guards', () => {
     expect(devnetPools).toContain('Simulate')
   })
 
+  it('blocks opening in stopped and empty groups, but lets another group open and the stopped group recover', async () => {
+    const north: Pool = { ...POOL_GRADA, id: 'north', ticker: 'NORTH', health: 'ineligible', producing: true, simState: 'stopped' }
+    const tide: Pool = { ...north, id: 'tide', ticker: 'TIDE' }
+    const solo: PoolGroup = { ...GROUP, id: 'solo', name: 'Solo', pools: [north, tide] }
+    const green: PoolGroup = { ...GROUP, id: 'green', name: 'Green' }
+    const empty: PoolGroup = { ...GROUP, id: 'empty', name: 'Empty', pools: [] }
+    const recoveredSolo: PoolGroup = { ...solo, pools: [{ ...north, health: 'healthy', simState: 'healthy' }, tide] }
+    const actions = { ...NOOP_ACTIONS, open: vi.fn() }
+    const delegation = { pool: null, currentEpoch: 275, checkedAt: new Date().toISOString() }
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    const render = (groups: PoolGroup[]) => act(async () => {
+      root.render(<NoAccount session={SESSION_PREPROD} delegation={delegation} groups={groups} actions={actions} />)
+    })
+    const select = (index: number) => act(async () => {
+      container.querySelectorAll<HTMLInputElement>('input[name="group"]')[index]!.click()
+    })
+    const open = () => container.querySelector<HTMLButtonElement>('.openbar button')!
+    try {
+      await render([solo, green, empty])
+      expect(container.querySelector('.startnote')!.textContent).toContain('No eligible pool in Solo')
+      expect(open().disabled).toBe(true)
+      await act(async () => { open().click() })
+      expect(actions.open).not.toHaveBeenCalled()
+
+      await select(1)
+      expect(open().disabled).toBe(false)
+      await act(async () => { open().click() })
+      expect(actions.open).toHaveBeenLastCalledWith(green)
+
+      await select(2)
+      expect(container.querySelector('.startnote')!.textContent).toContain('No eligible pool in Empty')
+      expect(open().disabled).toBe(true)
+      await select(0)
+      expect(open().disabled).toBe(true)
+
+      await render([recoveredSolo, green, empty])
+      expect(container.querySelector('.startnote')!.textContent).toContain('Your account would start in NORTH')
+      expect(open().disabled).toBe(false)
+      await act(async () => { open().click() })
+      expect(actions.open).toHaveBeenLastCalledWith(recoveredSolo)
+      expect(actions.open).toHaveBeenCalledTimes(2)
+
+      await render([])
+      expect(container.querySelector('.startnote')!.textContent).toContain('No pool groups are available')
+      expect(open().disabled).toBe(true)
+    } finally {
+      await act(async () => { root.unmount() })
+      container.remove()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('picks the best eligible pool in startPool and hides devnet incident controls for non-producing pools', () => {
     const nonProducingKelp: Pool = {
       id: 'pool1kelp00000000000000000000000000000000000000000000000',
@@ -467,10 +525,13 @@ describe('UI screens and guards', () => {
     // Even when KELP appears first and pools are unsorted, startPool chooses NORTH (core/solo) and REEF (green).
     const coreGroup: PoolGroup = { ...GROUP, id: 'core', pools: [nonProducingKelp, tide, north] }
     const greenGroup: PoolGroup = { ...GROUP, id: 'green', name: 'Green', pools: [nonProducingKelp, reef] }
-    expect(startPool(coreGroup, null).ticker).toBe('NORTH')
-    expect(startPool(coreGroup, nonProducingKelp).ticker).toBe('NORTH')
-    expect(startPool(coreGroup, tide).ticker).toBe('TIDE')
-    expect(startPool(greenGroup, null).ticker).toBe('REEF')
+    expect(startPool(coreGroup, null)?.ticker).toBe('NORTH')
+    expect(startPool(coreGroup, nonProducingKelp)?.ticker).toBe('NORTH')
+    expect(startPool(coreGroup, tide)?.ticker).toBe('TIDE')
+    const stoppedTide: Pool = { ...tide, health: 'ineligible', simState: 'stopped' }
+    expect(startPool({ ...coreGroup, pools: [stoppedTide, north] }, tide)).toBe(north)
+    expect(startPool({ ...coreGroup, pools: [stoppedTide] }, tide)).toBeUndefined()
+    expect(startPool(greenGroup, null)?.ticker).toBe('REEF')
 
     // PoolsTable offers incident controls only for producing pools and renders a dash (not 0.00%) for KELP.
     const tableHtml = renderToStaticMarkup(
