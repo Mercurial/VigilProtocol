@@ -168,6 +168,22 @@ describe('Frontend liveApi end-to-end on Yaci devnet', () => {
         deployment,
         getProviderConfig: () => ({ kind: 'yaci', url: indexerUrl }),
         networkInput: network,
+        // Plain Yaci has no Vigil metrics service. Keep eligibility deterministic in this transaction test.
+        createPoolSource: () => ({
+          fetchPools: async (ids) => ids.filter((id) => id === poolBech32).map((id) => ({
+            id,
+            ticker: 'YACI',
+            name: 'Yaci devnet pool',
+            retired: false,
+            retiringEpoch: null,
+            saturation: 0.25,
+            margin: 0.01,
+            fixedCost: 340_000_000n,
+            pledge: 0n,
+            pledgeMet: true,
+            recent: [{ epoch: 2, blocks: 1, delegatorReturn: 0.03 }, { epoch: 1, blocks: 1, delegatorReturn: 0.03 }],
+          })),
+        }),
         walletBridge: mnemonicWalletBridge(owner, provider),
         storage: memoryStorage(),
         confirmIntervalMs: 1_500,

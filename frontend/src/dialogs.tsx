@@ -1,6 +1,6 @@
 // The connect dialog, provider settings dialog, and the transaction dialog every action goes through:
 // review -> sign in wallet -> waiting for the network -> confirmed.
-import { useEffect, useReducer, useState } from 'react'
+import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { api } from './api'
 import {
@@ -10,19 +10,20 @@ import {
   KOIOS_PUBLIC_URLS,
   loadStoredProvider,
   type ProviderConfig,
+  RECLAIM_BALANCE_CHANGED_MESSAGE,
   REVIEW_EXPIRED_MESSAGE,
   safeErrorMessage,
   saveStoredProvider,
   validateDemeterKey,
 } from './api/provider'
 import type { Account, Network, PendingTx, Pool, PoolGroup, TxKind, WalletInfo, WalletSession } from './api/types'
-import { isEpochRewardChanged, isReviewExpired, isSubmitUncertain, isTxRejected } from './api/types'
+import { isDevnetOpenReviewExpired, isEpochRewardChanged, isReviewExpired, isSubmitUncertain, isTxRejected } from './api/types'
 import {
-  KEEP_IN_WALLET, LOVELACE_PER_ADA, MIN_DEPOSIT, MIN_STAKE_LOVELACE, closeQuote, depositQuote, maxDeposit, openQuote, reclaimQuote,
+  KEEP_IN_WALLET, LOVELACE_PER_ADA, MIN_DEPOSIT, MIN_STAKE_LOVELACE, closeQuote, depositQuote, maxDeposit, openFeeText, openQuote, reclaimQuote,
   wholeAdaText, withdrawQuote,
 } from './lib/fees'
 import type { Quote } from './lib/fees'
-import { adaInputValue, DEFAULT_EPOCH_LENGTH_SEC, explorerTxUrl, formatAda, formatAdaTrim, formatEpochRange, parseAda, percent, shortHash, truncateMiddle } from './lib/format'
+import { adaInputValue, explorerTxUrl, formatAda, formatAdaTrim, formatPoolCount, parseAda, shortHash, truncateMiddle } from './lib/format'
 import {
   dialogReqKey,
   initTxDialogState,
@@ -32,9 +33,10 @@ import {
   type TxStep,
 } from './txDialogState'
 import {
-  Ada, AddressAnatomy, Button, Dialog, ExtLink, HealthChip, IconCheck, Notice, Permissions, Receipt, Skeleton, Spinner, Stepper,
+  Ada, AddressAnatomy, Button, Dialog, ExtLink, HealthChip, IconCheck, Notice, Permissions, Receipt, Skeleton, Spinner, Stepper, TxDetails,
 } from './ui'
 import { PoolLogo } from './PoolLogo'
+import { isAutomaticGroup } from './lib/poolChoices'
 
 /* ---------- provider settings (live mode) ---------- */
 
@@ -78,11 +80,11 @@ export function ProviderDialog({
     if (kind === 'blockfrost') {
       const id = projectId.trim()
       if (!id) {
-        setError('Enter a Blockfrost project id.')
+        setError('Enter a Blockfrost project ID.')
         return
       }
       if (!id.startsWith(network)) {
-        setError(`Blockfrost project id must start with "${network}".`)
+        setError(`Use a project ID starting with ${network}.`)
         return
       }
       saveStoredProvider({ kind: 'blockfrost', projectId: id })
@@ -115,8 +117,7 @@ export function ProviderDialog({
       }
     >
       <p className="dialog-note">
-        Vigil has no backend. Your browser reads chain data and submits signed transactions through a provider you choose.
-        Keys are stored only in this browser&apos;s local storage and are never sent anywhere else.
+        Keys stay in this browser and go only to your provider.
       </p>
       <div className="tabs" role="tablist" aria-label="Provider type">
         <button
@@ -153,39 +154,30 @@ export function ProviderDialog({
           <div className="field">
             <div className="field-top">
               <label htmlFor="demeter-api-key">Demeter API key</label>
-              <span className="field-hint">{savedDemeterKey ? `Saved (masked) · ${network}` : network}</span>
+              {savedDemeterKey && <span className="field-hint">Saved</span>}
             </div>
             <div className="field-box">
               <input
                 id="demeter-api-key"
                 type="password"
                 autoComplete="off"
-                placeholder={
-                  savedDemeterKey
-                    ? '••••••••••••'
-                    : 'dmtr_blockfrost1...'
-                }
+                placeholder={savedDemeterKey ? '••••••••••••' : undefined}
                 value={demeterKey}
                 onChange={(e) => setDemeterKey(e.target.value)}
               />
             </div>
           </div>
-          <p className="dialog-note">
-            Create a Cardano {network} Blockfrost port in a Demeter project and paste its API key. The Flexible option needs no card.
-          </p>
         </>
       ) : kind === 'blockfrost' ? (
         <div className="field">
           <div className="field-top">
-            <label htmlFor="bf-project-id">Blockfrost project id</label>
-            <span className="field-hint">{network}</span>
+            <label htmlFor="bf-project-id">Blockfrost project ID</label>
           </div>
           <div className="field-box">
             <input
               id="bf-project-id"
               type="password"
               autoComplete="off"
-              placeholder={`${network}...`}
               value={projectId}
               onChange={(e) => setProjectId(e.target.value)}
             />
@@ -195,15 +187,13 @@ export function ProviderDialog({
         <>
           <div className="field">
             <div className="field-top">
-              <label htmlFor="koios-token">Koios bearer token (optional)</label>
-              <span className="field-hint">Public tier works without one</span>
+              <label htmlFor="koios-token">Koios token · optional</label>
             </div>
             <div className="field-box">
               <input
                 id="koios-token"
                 type="password"
                 autoComplete="off"
-                placeholder="Optional JWT token"
                 value={koiosToken}
                 onChange={(e) => setKoiosToken(e.target.value)}
               />
@@ -211,8 +201,7 @@ export function ProviderDialog({
           </div>
           <div className="field">
             <div className="field-top">
-              <label htmlFor="koios-url">Koios URL (optional)</label>
-              <span className="field-hint">Defaults to public Koios</span>
+              <label htmlFor="koios-url">Koios URL · optional</label>
             </div>
             <div className="field-box">
               <input
@@ -235,6 +224,27 @@ export function ProviderDialog({
 
 /* ---------- connect ---------- */
 
+const BUILT_IN_WALLET = 'vigil-devnet'
+/** How long the "Connected" state stays on screen before the dialog hands over. */
+const CONNECTED_HOLD_MS = 900
+/** After this long the working line admits it is still waiting. */
+const SLOW_CONNECT_MS = 8000
+
+/** The label carries a parenthetical for assistive tech and tests; the row shows the name only. */
+const shortWalletName = (name: string): string => name.split(' (')[0]!
+
+function WalletMark({ builtIn, name }: { builtIn: boolean; name: string }) {
+  if (!builtIn) return <span className="wallet-mark" aria-hidden="true">{name[0]}</span>
+  return (
+    <span className="wallet-mark is-built-in" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M3.5 6.5v8a1.5 1.5 0 0 0 1.5 1.5h10a1.5 1.5 0 0 0 1.5-1.5v-6A1.5 1.5 0 0 0 15 7H5a1.5 1.5 0 0 1-1.5-1.5A1.5 1.5 0 0 1 5 4h9.5" />
+        <path d="M13.4 11.5h.1" strokeWidth="2" />
+      </svg>
+    </span>
+  )
+}
+
 export function ConnectDialog({
   network = 'preprod',
   isDevnet = false,
@@ -248,58 +258,105 @@ export function ConnectDialog({
 }) {
   const [wallets, setWallets] = useState<WalletInfo[] | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [slow, setSlow] = useState(false)
+  const [done, setDone] = useState<WalletSession | null>(null)
+  const [failed, setFailed] = useState<{ id: string; message: string } | null>(null)
+  const handOver = useRef<{ timer: ReturnType<typeof setTimeout>; fire: () => void } | null>(null)
   useEffect(() => {
     let live = true
     void api.detectWallets().then((w) => {
       if (!live) return
       // Never render the built-in devnet wallet off the local devnet.
-      setWallets(isDevnet ? w : w.filter((item) => item.id !== 'vigil-devnet'))
+      setWallets(isDevnet ? w : w.filter((item) => item.id !== BUILT_IN_WALLET))
     })
     return () => { live = false }
   }, [isDevnet])
+  useEffect(() => {
+    if (busy === null || done) return
+    const t = setTimeout(() => setSlow(true), SLOW_CONNECT_MS)
+    return () => { clearTimeout(t); setSlow(false) }
+  }, [busy, done])
+  // A session that connected is never dropped: closing the dialog during the hold hands it over at once.
+  useEffect(() => () => {
+    if (!handOver.current) return
+    clearTimeout(handOver.current.timer)
+    handOver.current.fire()
+  }, [])
   const connect = async (id: string) => {
+    if (busy !== null) return
     setBusy(id)
-    setError(null)
+    setFailed(null)
     try {
-      onConnected(await api.connect(id))
+      const session = await api.connect(id)
+      const fire = () => { handOver.current = null; onConnected(session) }
+      handOver.current = { timer: setTimeout(fire, CONNECTED_HOLD_MS), fire }
+      setDone(session)
     } catch (e) {
-      setError(safeErrorMessage(e))
+      setFailed({ id, message: safeErrorMessage(e) })
       setBusy(null)
     }
   }
+  const busyWallet = wallets?.find((w) => w.id === busy)
+  const working = !busyWallet || done ? ''
+    : busyWallet.id !== BUILT_IN_WALLET ? `Approve in ${busyWallet.name}`
+      : slow ? 'Still adding test ADA' : 'Adding test ADA'
   return (
     <Dialog title="Connect a wallet" onClose={onClose}>
-      {wallets === null && <div className="wallets">{[0, 1, 2].map((i) => <div className="wallet-row" key={i}><Skeleton w={120} h={16} /></div>)}</div>}
+      {wallets === null && (
+        <div className="wallets" aria-hidden="true">
+          {[0, 1].map((i) => <div className="wallet-row" key={i}><Skeleton w={40} h={40} /><Skeleton w={120} h={16} /></div>)}
+        </div>
+      )}
       {wallets?.length === 0 && (
-        <Notice tone="warn" title="No Cardano wallet found in this browser">
-          Install Lace, Eternl or Typhon, set it to the {network} network, then reload this page.
+        <Notice tone="warn" title="No wallet found">
+          Install Lace, Eternl or Typhon, set it to {network}, then reload.
         </Notice>
       )}
       {wallets && wallets.length > 0 && (
         <div className="wallets">
           {wallets.map((w) => {
-            const isBuiltIn = w.id === 'vigil-devnet'
+            const builtIn = w.id === BUILT_IN_WALLET
+            const isBusy = busy === w.id
+            const isDone = isBusy && done !== null
+            const sub = isDone ? <Ada lovelace={done.lovelace} short />
+              : isBusy ? working
+                : builtIn ? 'Test keys, kept in this browser' : null
             return (
-              <button type="button" className="wallet-row" key={w.id} disabled={busy !== null} onClick={() => void connect(w.id)}>
-                <span className="wallet-initial" aria-hidden="true">{w.name[0]}</span>
-                <span className="wallet-name">{w.name}</span>
-                <span className="wallet-state">
-                  {busy === w.id
-                    ? <><Spinner size={14} />{isBuiltIn ? 'Preparing wallet' : `Approve in ${w.name}`}</>
-                    : isBuiltIn ? 'Built-in' : 'Detected'}
+              <button
+                type="button"
+                className={`wallet-row${isDone ? ' is-done' : isBusy ? ' is-busy' : ''}`}
+                key={w.id}
+                aria-label={w.name}
+                aria-describedby={`${sub ? `wallet-${w.id}-sub ` : ''}wallet-${w.id}-state`}
+                aria-busy={isBusy && !isDone ? true : undefined}
+                aria-disabled={isBusy ? true : undefined}
+                disabled={busy !== null && !isBusy}
+                onClick={() => void connect(w.id)}
+              >
+                <WalletMark builtIn={builtIn} name={w.name} />
+                <span className="wallet-text">
+                  <span className="wallet-name">{shortWalletName(w.name)}</span>
+                  {sub && <span className="wallet-sub" id={`wallet-${w.id}-sub`}>{sub}</span>}
+                </span>
+                <span className="wallet-state" id={`wallet-${w.id}-state`}>
+                  {isDone ? <span className="chip chip-ok"><IconCheck size={12} />Connected</span>
+                    : isBusy ? <Spinner size={16} />
+                      : <span className="chip chip-neutral">{builtIn ? 'Built-in' : 'Detected'}</span>}
                 </span>
               </button>
             )
           })}
         </div>
       )}
-      {error && <Notice tone="bad" title="Could not connect">{error}</Notice>}
-      <p className="dialog-note">
-        {isDevnet
-          ? 'The built-in devnet wallet uses local test keys in this browser and funds itself with 10,000 test ADA from the local devnet faucet.'
-          : 'Connecting shares your address and balance with this page. Every transaction still needs your approval in the wallet.'}
-      </p>
+      <span className="sr-only" role="status">{done ? 'Connected' : working}</span>
+      {failed && (
+        <FailureNotice
+          title="Could not connect"
+          action={<button type="button" className="btn btn-sm" onClick={() => void connect(failed.id)}>Try again</button>}
+          message={failed.message}
+        />
+      )}
+      {!isDevnet && <p className="dialog-note">You approve spending in your wallet.</p>}
     </Dialog>
   )
 }
@@ -314,14 +371,14 @@ export interface TxCtx {
   /** open only */
   group?: PoolGroup
   startPool?: Pool
-  walletPool?: Pool | null
+  feeBps?: number
 }
 
 const TITLES: Record<TxKind, string> = {
   open: 'Open a Vigil account',
   deposit: 'Deposit ADA',
   withdraw: 'Withdraw rewards',
-  reclaim: 'Move ADA out',
+  reclaim: 'Withdraw ADA',
   close: 'Close account',
 }
 
@@ -347,6 +404,18 @@ function AmountField({ label, value, onChange, hint, error, chip, onChip, autoFo
   )
 }
 
+function FailureNotice({ title, action, message }: { title: string; action?: ReactNode; message: string }) {
+  const command = message.match(/Start it with `just dev`, then try again\.|Run `just build` first\./)?.[0]
+  return (
+    <>
+      <Notice tone="bad" title={title} action={action}>
+        {command ? message.replace(command, '').replace(/ {2,}/g, ' ').trim() : message}
+      </Notice>
+      {command && <TxDetails><p>{command}</p></TxDetails>}
+    </>
+  )
+}
+
 function TxState({ icon, title, children }: { icon: ReactNode; title: string; children: ReactNode }) {
   return (
     <div className="txstate">
@@ -364,13 +433,13 @@ export function TxDialog({
   ctx,
   liveAccount,
   isDevnet,
-  epochLengthSec,
   confirmed,
   timedOut = EMPTY_HASH_SET,
   onSubmitted,
   onRefreshAccount,
   onClose,
   onNext,
+  depositFollowup,
 }: {
   kind: TxKind
   ctx: TxCtx
@@ -386,37 +455,44 @@ export function TxDialog({
   onRefreshAccount?: () => Promise<void> | void
   onClose: () => void
   onNext: (kind: TxKind) => void
+  depositFollowup?: 'loading' | { error: string }
 }) {
   const { session } = ctx
+  const builtIn = session.walletId === BUILT_IN_WALLET
   const [lockedAccount, setLockedAccount] = useState<Account | null>(null)
   const [state, dispatch] = useReducer(txDialogReducer, undefined, () => initTxDialogState())
   const account = (state.signing || state.tx || state.checkingTx ? lockedAccount : null) ?? liveAccount ?? ctx.account
-  const effectiveEpochLen = epochLengthSec ?? account?.epochLengthSec ?? DEFAULT_EPOCH_LENGTH_SEC
   const closed = account?.status === 'closed'
   const [text, setText] = useState(() => (kind === 'reclaim' && account && closed ? adaInputValue(account.lovelace) : ''))
 
+  const [maxSelected, setMaxSelected] = useState(kind === 'reclaim' && closed)
   const needsAmount = kind === 'deposit' || kind === 'reclaim'
-  const parsed = needsAmount ? parseAda(text) : null
   const most = kind === 'deposit' ? maxDeposit(session.lovelace) : account?.lovelace ?? 0n
+  const parsed = maxSelected ? (most > 0n ? most : null) : needsAmount ? parseAda(text) : null
   let amountError: string | null = null
-  if (needsAmount && text.trim() !== '') {
-    if (parsed === null) amountError = 'Enter an amount in ADA with up to 6 decimals, for example 250.5.'
+  if (needsAmount && !maxSelected && text.trim() !== '') {
+    if (parsed === null) amountError = 'Enter an amount, for example 250.5.'
     else if (kind === 'deposit' && parsed < MIN_DEPOSIT) amountError = `Minimum deposit is ${wholeAdaText(MIN_DEPOSIT)} ADA.`
     else if (kind === 'deposit' && parsed > most)
-      amountError = `Your wallet has ${formatAda(session.lovelace)} ADA. Keep ${wholeAdaText(KEEP_IN_WALLET)} ADA there for fees: the most you can deposit is ${formatAda(most)} ADA.`
+      amountError = `You can deposit up to ${formatAda(most)} ADA. ${wholeAdaText(KEEP_IN_WALLET)} ADA stays for fees.`
     else if (kind === 'reclaim' && parsed === 0n) amountError = 'Enter an amount above zero.'
     else if (kind === 'reclaim' && parsed > most) amountError = `Your account holds ${formatAda(most)} ADA.`
     else if (kind === 'reclaim' && most - parsed > 0n && most - parsed < LOVELACE_PER_ADA)
-      amountError = 'An address cannot hold less than about 1 ADA. Move everything, or leave at least 1 ADA.'
+      amountError = 'Leave at least 1 ADA, or withdraw everything.'
   }
   const amount = needsAmount && parsed !== null && !amountError ? parsed : null
-  const accountLovelace = account?.lovelace ?? null
+  const reclaimAll = kind === 'reclaim' && amount !== null && (maxSelected || amount === most)
+  const depositAccountAddress = kind === 'deposit' ? ctx.account?.address : undefined
+  const { address, network, walletId } = session
+  const depositTarget = useMemo(() => depositAccountAddress ? { accountAddress: depositAccountAddress, walletId, network, address } : undefined,
+    [depositAccountAddress, walletId, network, address])
   const groupId = ctx.group?.id
   const startPoolId = ctx.startPool?.id
   const accountRev = account
     ? `${account.status}:${account.lovelace}:${account.rewardsLovelace}:${account.currentEpoch}`
     : ''
   const reqKey = dialogReqKey({ kind, amount, groupId, startPoolId, accountRev, buildRev: state.buildRev })
+  const openExpired = state.notice === 'openExpired'
   const submitted = state.tx !== null
   const checking = state.checkingTx !== null
   const waitingTx = state.checkingTx ?? state.tx
@@ -435,7 +511,7 @@ export function TxDialog({
   // with unchanged values never triggers a needless rebuild, while any decline/error bumps `buildRev`.
   // While checking an unknown-outcome tx, no rebuild runs and Confirm stays disabled.
   useEffect(() => {
-    if (submitted || checking || state.refreshing) return
+    if (submitted || checking || state.refreshing || openExpired) return
     if (needsAmount && amount === null) return
     let live = true
     dispatch({ type: 'build_started', key: reqKey })
@@ -453,10 +529,10 @@ export function TxDialog({
         const opts =
           kind === 'open'
             ? { groupId, poolId: startPoolId }
-            : kind === 'reclaim' && accountLovelace !== null && amount !== null
-              ? { lovelace: amount === accountLovelace ? ('all' as const) : amount }
+            : kind === 'reclaim' && amount !== null
+              ? { lovelace: reclaimAll ? ('all' as const) : amount }
               : amount !== null
-                ? { lovelace: amount }
+                ? { lovelace: amount, ...(depositTarget ? { depositTarget } : {}) }
                 : undefined
         try {
           const built = await api.buildTx(kind, opts)
@@ -467,23 +543,25 @@ export function TxDialog({
       })()
     }, needsAmount ? 350 : 0)
     return () => { live = false; clearTimeout(timer) }
-  }, [kind, needsAmount, amount, accountLovelace, groupId, startPoolId, reqKey, submitted, checking, state.refreshing, uncertainTx, onSubmitted])
+  }, [kind, needsAmount, amount, reclaimAll, groupId, startPoolId, reqKey, submitted, checking, state.refreshing, openExpired, uncertainTx, onSubmitted, depositTarget])
 
   const readyToBuild = !needsAmount || amount !== null
   const { built, buildError } = selectDialogBuild(state, reqKey, readyToBuild)
   const nf = built?.networkFeeLovelace ?? null
   const builtFee = built?.vigilFeeLovelace
   const builtRewards = built?.withdrawnLovelace
+  const reclaimed = built?.reclaimAmounts
+  const reviewedReclaim = reclaimed?.grossLovelace ?? amount
 
   let quote: Quote
   if (kind === 'open' || !account) quote = openQuote(nf)
   else if (kind === 'deposit') quote = depositQuote(account, amount, nf)
   else if (kind === 'withdraw') quote = withdrawQuote(account, nf, builtFee, builtRewards)
-  else if (kind === 'reclaim') quote = reclaimQuote(account, amount, nf)
+  else if (kind === 'reclaim') quote = reclaimQuote(account, reviewedReclaim, nf, reclaimAll)
   else quote = closeQuote(account, nf, builtFee, builtRewards)
 
   const rewards = builtRewards ?? account?.rewardsLovelace ?? 0n
-  const nothingArrives = kind === 'withdraw' && quote.totalLovelace === 0n
+  const nothingArrives = kind === 'withdraw' && quote.totalLovelace !== null && quote.totalLovelace <= 0n
   const ready = isDialogConfirmReady({ state, reqKey, kind, needsAmount, amount, rewards, nothingArrives })
 
   const activeTx = state.tx ?? state.checkingTx
@@ -498,14 +576,18 @@ export function TxDialog({
   const seen = activeTx?.lovelace ?? (kind === 'deposit' ? amount : quote.totalLovelace) ?? 0n
 
   const submit = async () => {
+    if (reclaimAll) setMaxSelected(true)
     setLockedAccount(account)
     dispatch({ type: 'submit_start' })
     try {
       let res
       if (kind === 'open') res = await api.open(ctx.group!.id, ctx.startPool!.id)
-      else if (kind === 'deposit') res = await api.deposit(amount!)
+      else if (kind === 'deposit') res = depositTarget ? await api.deposit(amount!, depositTarget) : await api.deposit(amount!)
       else if (kind === 'withdraw') res = await api.withdraw()
-      else if (kind === 'reclaim') res = await api.reclaim(amount === account!.lovelace ? 'all' : amount!)
+      else if (kind === 'reclaim') {
+        const requested = reclaimAll ? 'all' : amount!
+        res = reclaimed ? await api.reclaim(requested, reclaimed) : await api.reclaim(requested)
+      }
       else res = await api.close()
       const sent: PendingTx = {
         kind, txHash: res.txHash,
@@ -534,12 +616,20 @@ export function TxDialog({
       setLockedAccount(null)
       if (isTxRejected(e)) {
         dispatch({ type: 'submit_rejected' })
+      } else if (depositTarget && isReviewExpired(e)) {
+        dispatch({ type: 'submit_open_expired', error: safeErrorMessage(e) })
+      } else if (isDevnetOpenReviewExpired(e)) {
+        dispatch({ type: 'submit_open_expired', error: e.message })
+        try {
+          await onRefreshAccount?.()
+        } catch {
+          // Refresh is best effort; the user still has to close this review.
+        }
       } else if (isReviewExpired(e) || isEpochRewardChanged(e)) {
         const willRefresh = Boolean(onRefreshAccount)
-        dispatch({
-          type: isReviewExpired(e) ? 'submit_expired' : 'submit_epoch_changed',
-          willRefresh,
-        })
+        dispatch(isReviewExpired(e)
+          ? { type: 'submit_expired', willRefresh, balanceChanged: safeErrorMessage(e) === RECLAIM_BALANCE_CHANGED_MESSAGE }
+          : { type: 'submit_epoch_changed', willRefresh })
         if (onRefreshAccount) {
           try {
             await onRefreshAccount()
@@ -553,59 +643,57 @@ export function TxDialog({
     }
   }
 
-  const title = kind === 'reclaim' && closed ? 'Move ADA to your wallet' : TITLES[kind]
+  const title = TITLES[kind]
   const primaryLabel =
     kind === 'open' ? 'Open account'
     : kind === 'deposit' ? (amount ? `Deposit ${formatAdaTrim(amount)} ADA` : 'Deposit')
     : kind === 'withdraw' ? 'Withdraw rewards'
-    : kind === 'reclaim' ? (amount ? `Move ${formatAdaTrim(amount)} ADA to your wallet` : 'Move to your wallet')
+    : kind === 'reclaim' ? (reviewedReclaim ? `Withdraw ${formatAdaTrim(reviewedReclaim)} ADA` : 'Withdraw')
     : 'Close account'
 
   /* ----- review bodies ----- */
   let review: ReactNode = null
   if (kind === 'open' && ctx.group && ctx.startPool) {
     const g = ctx.group, p = ctx.startPool
-    const same = ctx.walletPool?.id === p.id
+    const automatic = isAutomaticGroup(g)
     review = (
       <>
         <dl className="kv">
-          <div><dt>Pool group</dt><dd>{g.name} <span className="muted">({g.pools.length} pools)</span></dd></div>
-          <div>
+          <div><dt>Pools</dt><dd>{automatic ? 'Automatic' : <>{g.name} <span className="muted">· {formatPoolCount(g.pools.length)}</span></>}</dd></div>
+          <div className="tx-start-pool">
             <dt>Starts in</dt>
-            <dd><PoolLogo id={p.id} ticker={p.ticker} size={20} /><strong>{p.ticker}</strong> <span className="muted">{p.name}</span> <HealthChip pool={p} /></dd>
+            <dd><PoolLogo id={p.id} ticker={p.ticker} size={20} /><strong>{p.ticker}</strong> <span className="muted tx-start-pool-name">{p.name}</span> <HealthChip pool={p} /></dd>
           </div>
         </dl>
-        <p className="dialog-note">
-          {same
-            ? `${p.ticker} is the pool your wallet already uses, and it is healthy, so nothing changes today.`
-            : ctx.walletPool
-              ? `Your wallet's pool ${ctx.walletPool.ticker} is not a healthy pool in this group, so the account starts in ${p.ticker}, the first pool in Vigil's order.`
-              : `Your wallet is not delegated, so the account starts in ${p.ticker}, the first pool in Vigil's order.`}
-        </p>
-        <Permissions compact />
+        <p className="dialog-lead">Your ADA stays yours. Vigil can only move your stake to a pool in this group.</p>
         <Receipt quote={quote} />
-        <p className="dialog-note">
-          Opening moves none of your ADA. You choose how much to deposit in the next step (Vigil&apos;s operator moves accounts with at least {wholeAdaText(MIN_STAKE_LOVELACE)} ADA), and you get the {wholeAdaText(openQuote(0n).lines[0].lovelace!)} ADA deposit back when you close.
-        </p>
+        <TxDetails>
+          {automatic && <p>Pool group: {g.name} · {formatPoolCount(g.pools.length)}, Vigil&apos;s default group.</p>}
+          <p>Vigil picked the eligible pool with the best estimated return. Estimates are not a promise of rewards.</p>
+          <p>Vigil moves accounts holding at least {wholeAdaText(MIN_STAKE_LOVELACE)} ADA.</p>
+          <p>A group&apos;s pools can change, after a delay.</p>
+          <p>{openFeeText(ctx.feeBps)}</p>
+          <Permissions compact />
+        </TxDetails>
       </>
     )
   } else if (kind === 'deposit' && account) {
     review = (
       <>
         <AmountField label="Amount" value={text} onChange={setText} error={amountError} autoFocus
-          hint={<>In your wallet: <Ada lovelace={session.lovelace} /></>}
+          hint={<>In wallet: <Ada lovelace={session.lovelace} /></>}
           chip="Max" onChip={() => setText(adaInputValue(most))} />
+        {amount !== null && account.lovelace + amount < MIN_STAKE_LOVELACE && (
+          <p className="dialog-note">Below {wholeAdaText(MIN_STAKE_LOVELACE)} ADA, Vigil does not move the account.</p>
+        )}
         <Receipt quote={quote} idle={amount === null} />
-        <p className="dialog-note">
-          Vigil&apos;s operator moves accounts with at least {wholeAdaText(MIN_STAKE_LOVELACE)} ADA. Smaller balances still earn with their current pool.
-        </p>
-        <div className="dialog-block">
-          <h4>Where it goes</h4>
-          <AddressAnatomy address={account.address} network={session.network} compact />
-        </div>
-        <Notice tone="info" title="Your wallet may not show this ADA">
-          Some wallets only list ADA at their own stake key. It is still yours: this page and any explorer show it, and only your wallet can move it.
-        </Notice>
+        <TxDetails>
+          <div className="dialog-block">
+            <h4>Where it goes</h4>
+            <AddressAnatomy address={account.address} network={session.network} compact />
+          </div>
+          <p>Your wallet may not list this ADA. It is at your account address.</p>
+        </TxDetails>
       </>
     )
   } else if (kind === 'withdraw' && account) {
@@ -613,63 +701,50 @@ export function TxDialog({
       <>
         <Receipt quote={quote} />
         {rewards === 0n ? (
-          <Notice tone="info" title="No rewards yet">The first rewards arrive 3 to 4 epochs after your first deposit.</Notice>
-        ) : nothingArrives ? (
-          <Notice tone="warn" title="These rewards are smaller than the cost of withdrawing">
-            A non-zero fee must meet the ledger minimum output ({formatAda(account.minFeeLovelace)} ADA), so nothing would arrive. Rewards left here keep earning. Waiting costs nothing.
-          </Notice>
-        ) : (
-          <p className="dialog-note">
-            The fee is {account.feeBps / 100}% of withdrawn rewards, rounded up, raised to the ledger minimum ({formatAda(account.minFeeLovelace)} ADA) if smaller.
-            Withdrawing nothing is free. Rewards left here keep earning.
-          </p>
+          <Notice tone="info" title="No rewards yet">The first arrive 3 to 4 epochs after a deposit.</Notice>
+        ) : nothingArrives && (
+          <Notice tone="warn" title="Nothing would arrive">The fees are larger than these rewards.</Notice>
         )}
+        <TxDetails>
+          <p>{account.feeBps / 100}% of withdrawn rewards. Never below {formatAda(account.minFeeLovelace)} ADA, the smallest payment Cardano allows.</p>
+        </TxDetails>
       </>
     )
   } else if (kind === 'reclaim' && account) {
-    const everything = amount !== null && amount === account.lovelace
     review = (
       <>
-        <AmountField label="Amount" value={text} onChange={setText} error={amountError} autoFocus={!closed}
-          hint={<>In your account: <Ada lovelace={account.lovelace} /></>}
-          chip="Everything" onChip={() => setText(adaInputValue(most))} />
+        <AmountField label="Amount" value={reclaimAll ? adaInputValue(reviewedReclaim ?? most) : text}
+          onChange={(value) => { setMaxSelected(false); setText(value) }} error={amountError} autoFocus={!closed}
+          hint={<>In account: <Ada lovelace={(reclaimAll ? reclaimed?.grossLovelace : undefined) ?? account.lovelace} /></>}
+          chip="Max" onChip={() => { setMaxSelected(true); setText(adaInputValue(most)) }} />
         <Receipt quote={quote} idle={amount === null} />
-        <p className="dialog-note">
-          {closed && everything
-            ? 'This sends all ADA from your old account address to your wallet, paying the network fee from the moved ADA. Vigil is not involved: your wallet signs alone.'
-            : closed
-              ? 'Moving a partial amount needs some ADA in your wallet for the network fee. Vigil is not involved: your wallet signs alone.'
-              : everything
-                ? 'Moving everything pays the network fee from the moved ADA. Your account stays open and empty; rewards already earned stay withdrawable. To get the deposit back, close the account.'
-                : 'Moving a partial amount needs some ADA in your wallet for the network fee. Your wallet signs this alone. ADA you move out stops earning through Vigil; the rest carries on.'}
-        </p>
+        {(closed || reclaimAll) && (
+          <TxDetails><p>{closed ? 'Your wallet signs alone.' : 'Account stays open. Rewards remain.'}</p></TxDetails>
+        )}
       </>
     )
   } else if (kind === 'close' && account) {
-    const stays = account.lovelace
     review = (
       <>
         <ol className="twostep">
           <li className="is-now">
             <span className="twostep-n">1</span>
             <div>
-              <strong>Close the account <span className="tag">this transaction</span></strong>
-              <span>{rewards > 0n ? 'Your rewards are withdrawn with the fee, your' : 'Your'} {wholeAdaText(account.depositLovelace)} ADA deposit comes back, and Vigil loses control of the stake part.</span>
+              <strong>Close the account <span className="tag">now</span></strong>
             </div>
           </li>
           <li>
             <span className="twostep-n">2</span>
             <div>
-              <strong>Move your ADA out <span className="tag tag-quiet">next transaction</span></strong>
-              <span>
-                {stays > 0n
-                  ? <><Ada lovelace={stays} /> stays at your account address until you move it. Only your wallet can do that, and it earns nothing while it waits.</>
-                  : 'Your account holds no ADA, so there is nothing left to move.'}
-              </span>
+              <strong>Withdraw your ADA <span className="tag tag-quiet">next</span></strong>
             </div>
           </li>
         </ol>
         <Receipt quote={quote} />
+        {account.lovelace > 0n && <p className="dialog-note">This ADA stops earning. Withdraw it next.</p>}
+        <TxDetails>
+          <p>Vigil stops managing your stake.</p>
+        </TxDetails>
       </>
     )
   }
@@ -678,47 +753,51 @@ export function TxDialog({
   let done: ReactNode = null
   let next: ReactNode = null
   if (kind === 'open') {
-    done = <p>Your stake part is delegated to <strong>{ctx.startPool?.ticker}</strong>{ctx.startPool ? `, ${percent(ctx.startPool.saturation)}% saturated` : ''}. Nothing has been deposited yet.</p>
-    next = <Button variant="primary" size="lg" block onClick={() => onNext('deposit')}>Deposit ADA</Button>
+    done = <p>Delegated to <strong>{ctx.startPool?.ticker}</strong>.</p>
+    next = <Button variant="primary" size="lg" block busy={depositFollowup === 'loading'} onClick={() => onNext('deposit')}>
+      {depositFollowup === 'loading' ? 'Checking account' : depositFollowup ? 'Try again' : 'Deposit ADA'}
+    </Button>
   } else if (kind === 'deposit') {
-    done = <p><Ada lovelace={seen} /> is in your account. It starts earning after 3 to 4 epochs ({formatEpochRange(3, 4, effectiveEpochLen)}).</p>
+    done = <p><Ada lovelace={seen} /> is in your account. Rewards start in 3 to 4 epochs.</p>
   } else if (kind === 'withdraw') {
-    done = <p><Ada lovelace={seen} /> is on its way to your wallet. Your deposit keeps earning.</p>
+    done = <p><Ada lovelace={seen} /> sent to your wallet.</p>
   } else if (kind === 'reclaim') {
-    done = <p><Ada lovelace={seen} /> is back in your wallet.</p>
+    done = <p>Net to your wallet: <Ada lovelace={seen} sign={seen < 0n ? '−' : undefined} />.</p>
   } else if (account) {
     done = (
       <>
-        <p><Ada lovelace={seen} /> came back to your wallet. Vigil no longer controls anything.</p>
+        {seen < 0n
+          ? <p>Net to your wallet: <Ada lovelace={seen} sign="−" />.</p>
+          : <p><Ada lovelace={seen} /> returned to your wallet.</p>}
         {account.lovelace > 0n && (
-          <Notice tone="warn" title={`${formatAda(account.lovelace)} ADA is still at your account address`}>
-            It is yours and only your wallet can move it, but it earns nothing there.
-          </Notice>
+          <Notice tone="warn" title={`${formatAda(account.lovelace)} ADA is still at your account address`} />
         )}
       </>
     )
     if (account.lovelace > 0n)
-      next = <Button variant="primary" size="lg" block onClick={() => onNext('reclaim')}>Move {formatAda(account.lovelace)} ADA to your wallet</Button>
+      next = <Button variant="primary" size="lg" block onClick={() => onNext('reclaim')}>Withdraw {formatAda(account.lovelace)} ADA</Button>
   }
   const doneTitle: Record<TxKind, string> = {
     open: 'Your Vigil account is open',
     deposit: 'Deposit confirmed',
     withdraw: 'Rewards withdrawn',
-    reclaim: 'ADA moved to your wallet',
+    reclaim: 'ADA withdrawn',
     close: 'Your account is closed',
   }
 
   const stepIndex = { review: 0, signing: 1, pending: 2, confirmed: 3 }[step]
   const footer =
-    step === 'review' ? (
+    openExpired ? (
+      <Button variant="primary" size="lg" block onClick={onClose}>Close review</Button>
+    ) : step === 'review' ? (
       <>
         <Button variant="primary" size="lg" block disabled={!ready} onClick={() => void submit()}>{primaryLabel}</Button>
-        {ready && <p className="foot-note">You will confirm in {session.walletName}. Nothing is sent before that.</p>}
+        {builtIn && <p className="dialog-note dialog-signing-note">Devnet wallet signs without a prompt.</p>}
       </>
     ) : step === 'signing' ? (
-      <Button variant="primary" size="lg" block busy>Waiting for {session.walletName}</Button>
+      <Button variant="primary" size="lg" block busy>{builtIn ? 'Signing' : `Waiting for ${session.walletName}`}</Button>
     ) : step === 'pending' ? (
-      <Button size="lg" block onClick={onClose}>Close and keep waiting</Button>
+      <Button size="lg" block onClick={onClose}>Close</Button>
     ) : (
       <>
         {next}
@@ -731,66 +810,64 @@ export function TxDialog({
       <Stepper active={stepIndex} />
       {step === 'review' && (
         <>
-          {state.notice === 'rejected' && <Notice tone="warn" title="You declined in your wallet">Nothing was sent. You can try again or close this.</Notice>}
+          {state.notice === 'rejected' && <Notice tone="warn" title="Declined in your wallet">Nothing was sent.</Notice>}
+          {state.notice === 'balanceChanged' && <Notice tone="warn" title={RECLAIM_BALANCE_CHANGED_MESSAGE} />}
           {state.notice === 'expired' && (
             <Notice tone="warn" title={REVIEW_EXPIRED_MESSAGE}>
-              Review the updated amounts below before signing again.
+              Check the new amounts.
             </Notice>
           )}
           {state.notice === 'epochChanged' && (
             <Notice tone="warn" title={EPOCH_REWARD_CHANGED_MESSAGE}>
-              Review the updated amounts below before signing again.
+              Check the new amounts.
             </Notice>
           )}
           {buildError && (
-            <Notice tone="bad" title="Could not build transaction"
-              action={<Button size="sm" onClick={() => dispatch({ type: 'retry_build' })}>Try again</Button>}>
-              {buildError}
-            </Notice>
+            <FailureNotice title="Could not build the transaction" message={buildError}
+              action={<Button size="sm" onClick={() => dispatch({ type: 'retry_build' })}>Try again</Button>} />
           )}
           {state.notice === 'uncertain' && (
             <Notice tone="warn" title="The transaction may have been sent"
               action={state.checkingTx ? <Spinner size={14} /> : undefined}>
               {state.checkingTx ? (
                 <>
-                  Checking the network for this transaction. Do not sign another one while we look.{' '}
-                  <ExtLink href={explorerTxUrl(state.checkingTx.txHash, session.network)}>
-                    <span className="mono">{shortHash(state.checkingTx.txHash)}</span>
-                  </ExtLink>
+                  Checking the network. Do not sign again yet.{' '}
+                  {isDevnet ? <span className="mono">{shortHash(state.checkingTx.txHash)}</span>
+                    : <ExtLink href={explorerTxUrl(state.checkingTx.txHash, session.network)}>
+                      <span className="mono">{shortHash(state.checkingTx.txHash)}</span>
+                    </ExtLink>}
                 </>
-              ) : (
-                state.error
-              )}
+              ) : 'Check your wallet before signing again.'}
             </Notice>
           )}
           {state.notice === 'uncertainNotFound' && state.uncertainTx && (
             <Notice tone="warn" title="Transaction not seen on chain">
-              This transaction was not seen on chain, but it may still arrive. Check the explorer before signing again.{' '}
-              <ExtLink href={explorerTxUrl(state.uncertainTx.txHash, session.network)}>
-                <span className="mono">{shortHash(state.uncertainTx.txHash)}</span>
-              </ExtLink>
+              {isDevnet ? 'It may still arrive. Wait before signing again.' : 'It may still arrive. Check the explorer before signing again.'}{' '}
+              {isDevnet ? <span className="mono">{shortHash(state.uncertainTx.txHash)}</span>
+                : <ExtLink href={explorerTxUrl(state.uncertainTx.txHash, session.network)}>
+                  <span className="mono">{shortHash(state.uncertainTx.txHash)}</span>
+                </ExtLink>}
             </Notice>
           )}
-          {state.notice !== 'uncertain' && state.notice !== 'uncertainNotFound' && state.error && (
-            <Notice
-              tone="bad"
+          {openExpired && <Notice tone="warn" title={kind === 'open' ? 'Open review expired' : 'Deposit review expired'}>{state.error}</Notice>}
+          {!openExpired && state.notice !== 'uncertain' && state.notice !== 'uncertainNotFound' && state.error && (
+            <FailureNotice
               title={state.error === FUNDS_CHANGED_MESSAGE ? 'Transaction not accepted' : 'The transaction could not be sent'}
-            >
-              {state.error === FUNDS_CHANGED_MESSAGE ? state.error : `${state.error} Your ADA is not affected.`}
-            </Notice>
+              message={state.error === FUNDS_CHANGED_MESSAGE ? state.error : `${state.error} Your ADA is not affected.`}
+            />
           )}
-          {review}
+          {!openExpired && review}
         </>
       )}
       {step === 'signing' && (
-        <TxState icon={<Spinner size={28} />} title={`Confirm in ${session.walletName}`}>
-          <p>Check that your wallet shows the same amounts. Nothing is sent until you approve there.</p>
+        <TxState icon={<Spinner size={28} />} title={builtIn ? 'Signing with Devnet wallet' : `Confirm in ${session.walletName}`}>
+          {!builtIn && <p>Nothing is sent until you approve.</p>}
           <Receipt quote={quote} />
         </TxState>
       )}
       {step === 'pending' && state.tx && (
-        <TxState icon={<Spinner size={28} />} title="Submitted. Waiting for the network.">
-          <p>This usually takes under a minute. You can close this window; the transaction carries on.</p>
+        <TxState icon={<Spinner size={28} />} title="Waiting for the network">
+          <p>You can close this. The transaction carries on.</p>
           <p className="txhash">Transaction {isDevnet
             ? <span className="mono">{shortHash(state.tx.txHash)}</span>
             : <ExtLink href={explorerTxUrl(state.tx.txHash, session.network)}><span className="mono">{shortHash(state.tx.txHash)}</span></ExtLink>}</p>
@@ -799,6 +876,9 @@ export function TxDialog({
       {step === 'confirmed' && activeTx && (
         <TxState icon={<span className="okmark"><IconCheck size={22} /></span>} title={doneTitle[kind]}>
           {done}
+          {kind === 'open' && depositFollowup && depositFollowup !== 'loading' && (
+            <Notice tone="warn" title={depositFollowup.error} />
+          )}
           <p className="txhash">Transaction {isDevnet
             ? <span className="mono">{truncateMiddle(activeTx.txHash, 8, 8)}</span>
             : <ExtLink href={explorerTxUrl(activeTx.txHash, session.network)}><span className="mono">{truncateMiddle(activeTx.txHash, 8, 8)}</span></ExtLink>}</p>

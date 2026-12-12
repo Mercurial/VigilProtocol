@@ -199,13 +199,16 @@ export function Dialog({ title, onClose, children, footer, wide }: {
   title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean
 }) {
   const ref = useRef<HTMLDivElement>(null)
+  // Read before mounting the dialog's children: an autoFocus input can move focus during commit.
+  const [opener] = useState(() => typeof document === 'undefined' ? null : document.activeElement)
   useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null
-    ref.current?.focus()
+    const dialog = ref.current
+    dialog?.focus()
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
       if (e.key !== 'Tab' || !ref.current) return
-      const items = ref.current.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input, select, [tabindex="0"]')
+      const items = [...ref.current.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input, select, details > summary, [tabindex="0"]')]
+        .filter((item) => !item.closest('details:not([open])') || item.matches('details:not([open]) > summary'))
       if (items.length === 0) return
       const first = items[0], last = items[items.length - 1]
       if (e.shiftKey && (document.activeElement === first || document.activeElement === ref.current)) { e.preventDefault(); last.focus() }
@@ -216,7 +219,22 @@ export function Dialog({ title, onClose, children, footer, wide }: {
     return () => {
       document.removeEventListener('keydown', onKey)
       document.body.classList.remove('has-dialog')
-      previous?.focus?.()
+      queueMicrotask(() => {
+        // Let the closing commit remove the modal and its inert state. Do not steal focus from a replacement dialog.
+        if (dialog?.isConnected || document.querySelector('[role="dialog"][aria-modal="true"]')) return
+        if (opener instanceof HTMLElement && opener.isConnected && opener !== document.body &&
+            !opener.matches(':disabled') && !opener.closest('[inert], [hidden]')) {
+          opener.focus({ preventScroll: true })
+          if (document.activeElement === opener) return
+        }
+        for (const selector of ['main h1, .mainbar-title', 'main']) {
+          const fallback = document.querySelector<HTMLElement>(selector)
+          if (!fallback || fallback.closest('[inert], [hidden]')) continue
+          if (!fallback.hasAttribute('tabindex')) fallback.tabIndex = -1
+          fallback.focus({ preventScroll: true })
+          if (document.activeElement === fallback) return
+        }
+      })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -234,7 +252,7 @@ export function Dialog({ title, onClose, children, footer, wide }: {
   )
 }
 
-const STEPS = ['Review', 'Sign in wallet', 'Confirmed']
+const STEPS = ['Review', 'Sign', 'Done']
 /** active: 0 review, 1 signing, 2 waiting for the network, 3 confirmed */
 export function Stepper({ active }: { active: number }) {
   return (
@@ -266,7 +284,7 @@ export function Receipt({ quote, idle }: { quote: Quote; idle?: boolean }) {
       ))}
       <div className="receipt-row receipt-total">
         <dt>{quote.totalLabel}</dt>
-        <dd>{quote.totalLovelace === null ? blank ?? <Skeleton w={120} h={18} /> : <Ada lovelace={quote.totalLovelace} />}</dd>
+        <dd>{quote.totalLovelace === null ? blank ?? <Skeleton w={120} h={18} /> : <Ada lovelace={quote.totalLovelace} sign={quote.totalLovelace < 0n ? '−' : undefined} />}</dd>
       </div>
       {quote.after && (
         <div className="receipt-row receipt-after">
@@ -298,7 +316,7 @@ export function Toasts({ items, onDismiss }: { items: ToastItem[]; onDismiss: (i
 
 /* ---------- custody: what Vigil can and cannot do ---------- */
 
-export const VIGIL_CAN = ['Re-delegate your stake to another pool in the group you chose.']
+export const VIGIL_CAN = ['Move your stake to another pool in your group']
 export const VIGIL_CANNOT = [
   'Move or spend your ADA',
   'Withdraw your rewards',
@@ -306,7 +324,7 @@ export const VIGIL_CANNOT = [
   'Close your account',
   'Delegate outside your group',
 ]
-export const YOU_CAN = ['Move your ADA out', 'Withdraw rewards', 'Close the account and get the deposit back']
+export const YOU_CAN = ['Withdraw your ADA', 'Withdraw rewards', 'Close the account and get the deposit back']
 
 export function Permissions({ compact }: { compact?: boolean }) {
   return (
@@ -324,7 +342,7 @@ export function Permissions({ compact }: { compact?: boolean }) {
         <ul>{YOU_CAN.map((t) => <li key={t}><span className="perm-mark perm-you"><IconCheck size={12} /></span>{t}</li>)}</ul>
       </div>
       <p className="perms-note">
-        <IconLock size={14} />These limits are enforced by the account script on chain, not by a promise. Withdrawing rewards is authorised by your key through the script; the operator can never withdraw.
+        <IconLock size={14} />Enforced on chain by the account's smart contract, not by a promise.
       </p>
     </div>
   )
@@ -377,8 +395,8 @@ export function AddressAnatomy({
         <div className="anatomy-key">
           <span className="swatch swatch-stake" />
           {closed
-            ? <div><strong>Stake part: Vigil script, deregistered</strong><span>Vigil controls nothing. This ADA is not staked.</span></div>
-            : <div><strong>Stake part: Vigil script</strong><span>Chooses the pool inside your group. Nothing else.</span></div>}
+            ? <div><strong>Stake part: Vigil contract, deregistered</strong><span>Vigil controls nothing. This ADA is not staked.</span></div>
+            : <div><strong>Stake part: Vigil contract</strong><span>Lets Vigil move your stake to a pool in your group. Nothing else.</span></div>}
         </div>
       </div>
       {!compact && !plain && (
@@ -388,5 +406,19 @@ export function AddressAnatomy({
         </div>
       )}
     </div>
+  )
+}
+
+export function TxDetails({ title = 'Details', children }: { title?: string; children: ReactNode }) {
+  return (
+    <details className="tx-details">
+      <summary>
+        <svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+          <path d="m4.5 2.5 3.5 3.5-3.5 3.5" />
+        </svg>
+        {title}
+      </summary>
+      <div className="tx-details-content">{children}</div>
+    </details>
   )
 }

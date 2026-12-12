@@ -31,7 +31,7 @@ import {
 // Local devnet service: one small Node HTTP process (no framework) combining:
 //   - Pool simulator HTTP API (`GET /health`, `GET /config`, `GET /pools`,
 //     `POST /pools/:id/state`, `POST /topup`)
-//   - Real block tracker polling Yaci Store for the 4 producing pools
+//   - Real block tracker polling Yaci Store for all registered pools
 //   - Operator loop calling `runOperatorPass` on a short interval
 
 export type DevnetServiceOptions = {

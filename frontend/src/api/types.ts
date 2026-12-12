@@ -128,18 +128,33 @@ export interface TxResult {
   txHash: string
 }
 
+export interface ReclaimAmounts {
+  grossLovelace: bigint
+  netLovelace: bigint
+}
+
 export interface BuiltTx {
   networkFeeLovelace: bigint
   /** Exact Vigil fee output lovelace from the built tx (for withdraw / close). */
   vigilFeeLovelace?: bigint
   /** Exact rewards withdrawn by the built tx (for withdraw / close). */
   withdrawnLovelace?: bigint
+  reclaimAmounts?: ReclaimAmounts
+}
+
+export interface DepositTarget {
+  walletId: string
+  network: Network
+  address: string
+  accountAddress: string
 }
 
 export interface BuildTxOptions {
   lovelace?: bigint | 'all'
   groupId?: string
   poolId?: string
+  /** Bind the review to the wallet and destination shown in the dialog. */
+  depositTarget?: DepositTarget
 }
 
 export interface SetupStatus {
@@ -147,6 +162,8 @@ export interface SetupStatus {
   deployed: boolean
   hasProvider: boolean
   providerLabel: string | null
+  /** Fee configured for accounts opened on this deployment. */
+  feeBps?: number
   /** true when connected to a local Yaci devnet */
   isDevnet?: boolean
   /** epoch length in seconds (432,000 on preprod/mainnet, 86,400 on preview, 60 on local devnet) */
@@ -189,6 +206,13 @@ export function isReviewExpired(e: unknown): boolean {
   return e instanceof Error && e.name === REVIEW_EXPIRED
 }
 
+export const DEVNET_OPEN_REVIEW_EXPIRED = 'DevnetOpenReviewExpired'
+
+/** True when a devnet Open review needs a new pool selection rather than an automatic rebuild. */
+export function isDevnetOpenReviewExpired(e: unknown): e is Error {
+  return e instanceof Error && e.name === DEVNET_OPEN_REVIEW_EXPIRED
+}
+
 export const SUBMIT_UNCERTAIN = 'SubmitUncertain'
 
 export interface SubmitUncertainError extends Error {
@@ -215,8 +239,8 @@ export interface VigilApi {
   getSetupStatus(): SetupStatus
   detectWallets(): Promise<WalletInfo[]>
   connect(walletId: string): Promise<WalletSession>
-  /** The wallet session restored on page load, or null. */
-  getSession(): Promise<WalletSession | null>
+  /** Null if disconnected; rejects if the active wallet cannot be read. Set restore=false to only recheck that handle. */
+  getSession(options?: { restore?: boolean }): Promise<WalletSession | null>
   /** A transaction submitted earlier that is not yet confirmed, or null. */
   getPendingTx(): Promise<PendingTx | null>
   disconnect(): Promise<void>
@@ -228,10 +252,10 @@ export interface VigilApi {
   /** Builds the transaction without signing it, so the exact fees can be shown. */
   buildTx(kind: TxKind, options?: bigint | BuildTxOptions): Promise<BuiltTx>
   open(groupId: string, poolId: string): Promise<TxResult>
-  deposit(lovelace: bigint): Promise<TxResult>
+  deposit(lovelace: bigint, target?: DepositTarget): Promise<TxResult>
   withdraw(): Promise<TxResult>
   /** Sends ADA from the account address back to the wallet. */
-  reclaim(lovelace: bigint | 'all'): Promise<TxResult>
+  reclaim(lovelace: bigint | 'all', reviewed?: ReclaimAmounts): Promise<TxResult>
   close(): Promise<TxResult>
   awaitConfirmation(txHash: string): Promise<void>
   /** Single non-polling lookup for whether a transaction hash is already visible on chain. */

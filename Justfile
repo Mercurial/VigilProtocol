@@ -53,7 +53,7 @@ frontend: build-on-chain build-off-chain
     @echo '{{BOLD + CYAN}}▶ frontend · serving · Vite{{NORMAL}}'
     @just -f frontend/Justfile dev
 
-# Run the full local Vigil stack: devnet (4 producing + 28 simulated pools), operator service, and web app.
+# Run the full local Vigil stack: devnet (32 registered pools, 4 producing), operator service, and web app.
 dev: build-on-chain build-off-chain
     @echo '{{BOLD + CYAN}}▶ vigil · local devnet + operator + web app{{NORMAL}}'
     @sh devnet/scripts/dev.sh

@@ -400,6 +400,38 @@ describe("devnetService block sync and HTTP headers", () => {
     });
     expect(optRes.status).toBe(404);
     expect(optRes.headers.get("access-control-allow-origin")).toBeNull();
+
+    // GET /pools marks which pools produce; POST /pools/:id/state refuses incidents on non-producing pools.
+    const poolsRes = await fetch(`${svc.url}/pools`);
+    expect(poolsRes.status).toBe(200);
+    const poolsBody = (await poolsRes.json()) as {
+      pools: Array<{ id: string; ticker: string; producing: boolean; saturation: number }>;
+    };
+    expect(poolsBody.pools.filter((p) => p.producing).map((p) => p.ticker)).toEqual([
+      "NORTH",
+      "TIDE",
+      "REEF",
+      "GULL",
+    ]);
+    const kelp = poolsBody.pools.find((p) => p.ticker === "KELP")!;
+    expect(kelp.producing).toBe(false);
+    expect(kelp.saturation).toBe(0);
+
+    const refuseKelp = await fetch(`${svc.url}/pools/${encodeURIComponent(kelp.id)}/state`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ state: "stopped" }),
+    });
+    expect(refuseKelp.status).toBe(400);
+    const refuseBody = (await refuseKelp.json()) as { error?: string };
+    expect(refuseBody.error).toMatch(/KELP.*does not run a block-producing node/);
+
+    const okNorth = await fetch(`${svc.url}/pools/NORTH/state`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ state: "stopped" }),
+    });
+    expect(okNorth.status).toBe(200);
   });
 
   it("replaces a stuck operator pass after the stale threshold and recovers after a thrown pass", async () => {

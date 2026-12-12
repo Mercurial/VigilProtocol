@@ -6,37 +6,35 @@ Accepted (2026-12-10)
 
 ## Context
 
-Vigil is developed in a public GitHub repository so that anyone can read the
-specification, on-chain validator, off-chain code, and tests. Making source
-readable does not require granting an open-source licence to copy, deploy, or
-commercialise the protocol before licensing decisions are finalised. The
-repository also builds on open-source third-party components (`cardano-init`,
-`ContractsLibrary`, Aiken stdlib, MeshJS, Yaci DevKit) whose own licences must
-remain clear and intact.
+Vigil is developed in a public GitHub repository so anyone can read the
+specification, validator, off-chain code and tests. Making the source readable
+does not require granting an open-source licence to copy, deploy or
+commercialise the protocol before licensing is decided. The project also builds
+on open-source components (`cardano-init`, `ContractsLibrary`, Aiken stdlib,
+MeshJS, Yaci DevKit) whose own licences must stay clear and intact.
 
 ## Decision
 
 The repository is public under an all-rights-reserved notice in `LICENSE`
 (`LicenseRef-All-Rights-Reserved` in `on-chain/aiken.toml`,
-`SEE LICENSE IN ../LICENSE` in `off-chain/package.json`). Reading the code and
-building and running it locally to review or evaluate it are permitted; no
-licence to copy, modify, distribute, or deploy the original work is granted
-without prior written permission. Third-party dependencies keep their own
-licences.
+`SEE LICENSE IN ../LICENSE` in `off-chain/package.json`). Anyone may read the
+code and build and run it locally to review or evaluate it. No licence to copy,
+modify, distribute or deploy the original work is granted without prior written
+permission. Third-party dependencies keep their own licences.
 
 ## Consequences
 
-- **Buys:** Full public inspectability of the smart contract, specification, and
-  tests while retaining copyright control over original protocol code.
-- **Costs:** External contributors and third-party deployers cannot fork,
-  modify, or deploy the code without written permission.
-- **Rules out:** Treating the repository as open source or accepting unlicensed
-  downstream redistribution until a different licence is explicitly chosen.
+The contract, specification and tests are fully open to inspection, while the
+original protocol code stays under copyright control.
+
+Outside contributors and deployers cannot fork, modify or deploy the code
+without written permission, and the repository is not open source until a
+different licence is chosen.
 
 ## Alternatives considered
 
-- **Permissive open-source licence (MIT / Apache-2.0):** Rejected for now so
-  original protocol code is not opened for unrestricted forks or deployments
-  before licensing terms are decided.
-- **Private repository:** Rejected because users and developers need to read
-  and verify the validator and specification directly.
+- A permissive open-source licence (MIT or Apache-2.0). Rejected for now, so
+  the original code is not open to unrestricted forks or deployments before
+  licensing terms are decided.
+- A private repository. Rejected: users and developers need to read and check
+  the validator and specification directly.

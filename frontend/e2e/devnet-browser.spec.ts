@@ -74,6 +74,17 @@ async function fetchAccount(stakeAddress: string): Promise<IndexerAccount | null
   }
 }
 
+// Only the one-shot reads use this; reward and rebalance reads already poll.
+async function fetchAccountWithTimeoutRetry(stakeAddress: string, stage: string): Promise<IndexerAccount | null> {
+  try {
+    return await fetchAccount(stakeAddress)
+  } catch (error) {
+    if (!(error instanceof DOMException) || error.name !== 'TimeoutError') throw error
+    console.warn(`[devnet browser] ${stage}: indexer account GET timed out; retrying once`)
+    return fetchAccount(stakeAddress)
+  }
+}
+
 async function fetchAddressLovelace(address: string): Promise<bigint> {
   const res = await fetch(`${INDEXER_URL}/addresses/${address}/utxos`, {
     headers: { Accept: 'application/json' },
@@ -207,7 +218,7 @@ async function confirmDialogAndGetTxHash(
     await primary.click()
 
     const doneHeading = page.locator('.dialog h3', { hasText: expectedDoneTitle })
-    const refreshedNotice = page.locator('.dialog .notice', { hasText: /updated amounts|changed/i })
+    const refreshedNotice = page.locator('.dialog .notice', { hasText: /The figures were out of date|Your rewards changed/i })
 
     const outcome = await Promise.race([
       doneHeading.waitFor({ state: 'visible', timeout: 120_000 }).then(() => 'confirmed' as const),
@@ -251,9 +262,34 @@ function sumLovelace(items: Array<{ amount: Array<{ unit: string; quantity: stri
   )
 }
 
+type IncidentKind = 'healthy' | 'saturated' | 'retiring' | 'stopped'
+
+const PANEL_INCIDENT: Record<IncidentKind, { button: string; result: string }> = {
+  healthy: { button: 'Reset', result: 'reset' },
+  saturated: { button: 'Saturate', result: 'saturated' },
+  retiring: { button: 'Retire', result: 'retiring' },
+  stopped: { button: 'Stop blocks', result: 'shows no blocks' },
+}
+
+/** Trigger a simulated devnet incident on a producing pool via the UI controls. */
+async function triggerIncident(page: Page, ticker: string, kind: IncidentKind): Promise<void> {
+  const toggle = page.getByRole('button', { name: 'Devnet tools', exact: true })
+  if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  const panel = page.getByRole('region', { name: 'Devnet tools' })
+  const pool = panel.getByRole('radiogroup', { name: 'Pool' }).getByRole('radio', { name: ticker, exact: true })
+  await pool.check()
+  const { button, result } = PANEL_INCIDENT[kind]
+  const action = panel.getByRole('button', { name: button, exact: true })
+  await expect(action).toBeEnabled({ timeout: 15_000 })
+  await action.click()
+  await expect(panel.getByRole('status')).toHaveText(`${ticker} ${result}.`, { timeout: 15_000 })
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+}
+
 test.describe.serial('Vigil local devnet browser end-to-end', () => {
   let config: DevnetConfig
-  let kelpId: string
   let northId: string
   let tideId: string
 
@@ -262,15 +298,13 @@ test.describe.serial('Vigil local devnet browser end-to-end', () => {
     expect(config.pools.length).toBe(32)
     expect(config.deployment.feeBps).toBe(500)
     expect(config.deployment.treasury).toMatch(/^addr_test1/)
-    kelpId = config.pools.find((p) => p.ticker === 'KELP')!.id
     northId = config.pools.find((p) => p.ticker === 'NORTH')!.id
     tideId = config.pools.find((p) => p.ticker === 'TIDE')!.id
-    expect(kelpId).toMatch(/^pool1/)
     expect(northId).toMatch(/^pool1/)
     expect(tideId).toMatch(/^pool1/)
   })
 
-  test('full lifecycle: connect, open, deposit 5,000 ADA, incident -> NORTH, real rewards, withdraw with exact 5% fee, close, reclaim', async ({
+  test('full lifecycle: connect, open on NORTH, deposit 5,000 ADA, real rewards without incident, withdraw with exact 5% fee, close, reclaim', async ({
     page,
   }) => {
     const mon = attachMonitors(page)
@@ -293,12 +327,17 @@ test.describe.serial('Vigil local devnet browser end-to-end', () => {
 
     await expect(page.locator('.walletbtn-bal')).toContainText('10,000', { timeout: 60_000 })
     await expect(page.locator('body')).toContainText('Open a Vigil account', { timeout: 30_000 })
-    await expect(page.locator('body')).toContainText('starts in KELP')
-    await expect(page.locator('.netbadge')).toContainText(/Devnet · epoch \d+/)
+    await expect(page.locator('.startnote')).toContainText('Your account would start in NORTH')
+    await expect(page.getByRole('button', { name: 'Choose a pool group', exact: true })).toHaveAttribute('aria-expanded', 'false')
+    await expect(page.getByRole('button', { name: 'Devnet tools', exact: true })).toHaveAttribute('aria-expanded', 'false')
+    await expect(page.locator('.netbadge')).toHaveText('Devnet')
+    await expect(page.getByRole('progressbar', { name: /Epoch \d+/ })).toBeVisible()
     await shot(page, '03-no-account.png')
 
-    // 3. Open account in core (starts in KELP)
+    // 3. Open account in core (starts directly on NORTH, the best producing pool)
     await page.getByRole('button', { name: 'Open account' }).click()
+    await expect(page.locator('.dialog .kv > div', { has: page.getByText('Starts in', { exact: true }) })).toContainText('NORTH', { timeout: 30_000 })
+    await expect(page.locator('.dialog .kv > div', { has: page.getByText('Pools', { exact: true }) }).locator('dd')).toHaveText('Automatic')
     await expect(page.locator('.dialog-foot button.btn-primary')).toBeEnabled({ timeout: 30_000 })
     await shot(page, '04-open-review.png')
     const openRes = await confirmDialogAndGetTxHash(page, mon.submittedHashes, 'Your Vigil account is open')
@@ -312,9 +351,10 @@ test.describe.serial('Vigil local devnet browser end-to-end', () => {
     await expect(page.locator('.dialog-foot button.btn-primary')).toBeEnabled({ timeout: 30_000 })
     await shot(page, '05-deposit-review.png')
     const depRes = await confirmDialogAndGetTxHash(page, mon.submittedHashes, 'Deposit confirmed')
+    const depositedAt = Date.now()
     await page.getByRole('button', { name: 'Done' }).click()
 
-    // Read full account & stake addresses from Account page, then verify open + deposit on chain
+    // Read full account & stake addresses from Account page, then verify open (on NORTH) + deposit on chain
     const { accountAddress, stakeAddress } = await readAccountAddresses(page)
     const depTx = await fetchJson<IndexerTx>(`${INDEXER_URL}/txs/${depRes.txHash}`)
     const depUtxos = await fetchJson<IndexerTxUtxos>(`${INDEXER_URL}/txs/${depRes.txHash}/utxos`)
@@ -325,65 +365,33 @@ test.describe.serial('Vigil local devnet browser end-to-end', () => {
     expect(depositedOutput).toBe(5_000_000_000n)
     expect(await fetchAddressLovelace(accountAddress)).toBe(5_000_000_000n)
 
-    const accAfterOpen = await fetchAccount(stakeAddress)
+    const accAfterOpen = await fetchAccountWithTimeoutRetry(stakeAddress, 'initial NORTH delegation')
     expect(accAfterOpen?.active).toBe(true)
-    expect(accAfterOpen?.pool_id).toBe(kelpId)
+    expect(accAfterOpen?.pool_id).toBe(northId)
 
-    // 4. Overview with 5,000 ADA on KELP + incident controls
+    // 4. Overview with 5,000 ADA staked on NORTH
     await page.locator('.sidenav a', { hasText: 'Overview' }).click()
-    await expect(page.locator('.stat-ticker')).toHaveText('KELP')
-    await expect(page.locator('body')).toContainText('Make something happen to your pool')
-    await shot(page, '06-overview-kelp.png')
+    await expect(page.locator('.stat-ticker')).toHaveText('NORTH')
+    await shot(page, '06-overview-north.png')
 
-    // 5. Pools page shows simulated notice, 4 reward-paying chips, and 16 core pools
+    // 5. Pools page: 16 core pools, 4 producing pools first, KELP marked not producing with dash return and no Simulate controls
     await page.locator('.sidenav a', { hasText: 'Pools' }).click()
-    await expect(page.locator('body')).toContainText('Devnet: pool numbers are simulated')
     await expect(page.locator('tbody tr')).toHaveCount(16)
-    await expect(page.locator('body', { hasText: 'Pays rewards on this devnet' })).toBeVisible()
-    expect(await page.getByText('Pays rewards on this devnet').count()).toBe(4)
+    await expect(page.locator('.tablenote .simtag')).toHaveText('Simulated')
+    await expect(page.locator('.pools tbody tr[data-producing="true"]')).toHaveCount(4)
+    const firstFourTickers = await page.locator('tbody tr .pool-ticker').evaluateAll((els) =>
+      els.slice(0, 4).map((el) => el.textContent?.trim() ?? ''),
+    )
+    expect(firstFourTickers).toEqual(['NORTH', 'TIDE', 'REEF', 'GULL'])
+    const kelpRow = page.locator('tbody tr', { hasText: 'KELP' })
+    await expect(kelpRow).toContainText('No blocks')
+    await expect(kelpRow.locator('.col-status .sr-only')).toHaveText('2 of last 2 epochs without blocks')
+    await expect(kelpRow.locator('.col-return')).toHaveText('–')
+    await expect(kelpRow.locator('.col-return')).not.toContainText('%')
+    await expect(kelpRow.getByRole('tablist')).toHaveCount(0)
     await shot(page, '07-pools.png')
 
-    // 6. Trigger "Stop producing blocks" on KELP from Overview and wait for operator to move to NORTH
-    await page.locator('.sidenav a', { hasText: 'Overview' }).click()
-    await expect(page.getByRole('button', { name: 'Stop producing blocks' })).toBeEnabled()
-    await page.getByRole('button', { name: 'Stop producing blocks' }).click()
-
-    await waitFor(
-      'operator rebalance KELP -> NORTH on chain',
-      async () => {
-        const a = await fetchAccount(stakeAddress)
-        return a?.pool_id === northId ? a : null
-      },
-      75_000,
-      2_000,
-    )
-    const northMovedAt = Date.now()
-    // Auto-refresh updates Overview without manual page reload
-    await expect(page.locator('.stat-ticker')).toHaveText('NORTH', { timeout: 25_000 })
-    await expect(page.locator('body')).toContainText('KELP')
-    await shot(page, '08-overview-after-move.png')
-
-    // 7. Activity page + label 84445 metadata on chain
-    await page.locator('.sidenav a', { hasText: 'Activity' }).click()
-    await expect(page.locator('.activity li').first()).toContainText('KELP')
-    await expect(page.locator('.activity li').first()).toContainText('NORTH')
-    await expect(page.locator('.activity li').first()).toContainText(/no blocks/i)
-    await shot(page, '09-activity.png')
-
-    const metaEntries = await fetchVigilMetadataEntries({ kind: 'yaci', url: INDEXER_URL })
-    const rebalanceRecord = metaEntries
-      .map((m) => {
-        try {
-          return decodeVigilMetadata(m.metadata)
-        } catch {
-          return null
-        }
-      })
-      .find((r) => r !== null && r.type === 'rebalance' && r.fromPool === kelpId && r.toPool === northId)
-    expect(rebalanceRecord).toBeDefined()
-    expect(rebalanceRecord?.type === 'rebalance' && rebalanceRecord.reason.code).toBe('no_blocks')
-
-    // 8. Wait for real rewards from NORTH (>= 25 ADA so 5% fee exceeds the ~1.15 ADA ledger floor)
+    // 6. Wait for real rewards from NORTH without triggering any incident (>= 25 ADA so 5% fee clears the ~1.15 ADA floor)
     const rewarded = await waitFor(
       'real rewards from NORTH (>= 25 ADA)',
       async () => {
@@ -394,33 +402,26 @@ test.describe.serial('Vigil local devnet browser end-to-end', () => {
       330_000,
       3_000,
     )
-    const northRewardSec = ((Date.now() - northMovedAt) / 1_000).toFixed(1)
+    const northRewardSec = ((Date.now() - depositedAt) / 1_000).toFixed(1)
     console.log(
-      `[timing] KELP -> NORTH move to first reward (>=25 ADA): ${northRewardSec}s ` +
+      `[timing] NORTH deposit to first reward (>=25 ADA): ${northRewardSec}s ` +
         `(${(Number(rewarded.withdrawable_amount) / 1e6).toFixed(6)} ADA)`,
     )
+    expect(rewarded.pool_id).toBe(northId)
     expect(BigInt(rewarded.withdrawable_amount)).toBeGreaterThanOrEqual(25_000_000n)
 
-    // Visit Rewards page to verify live rewards (either per-epoch NORTH row or fallback summary)
+    // 7. Visit Rewards page and withdraw away from an epoch boundary so exact rewards stay stable during review -> submit
     await page.locator('.sidenav a', { hasText: 'Rewards' }).click()
-    const withdrawBtn = page.getByRole('button', { name: 'Withdraw' }).first()
+    const withdrawBtn = page.getByRole('button', { name: 'Withdraw rewards' }).first()
     await expect(withdrawBtn).toBeEnabled({ timeout: 25_000 })
     await expect(page.locator('body')).toContainText('Vigil fee (5%)')
-    await expect(page.locator('body')).toContainText(/NORTH|Total withdrawable rewards are shown above/)
-    await shot(page, '10-rewards.png')
+    await expect(page.locator('body')).toContainText(/NORTH|No per-epoch history yet\./)
+    await shot(page, '08-rewards-north.png')
 
-    // Capture Overview with live rewards available and the KELP -> NORTH move in Recent activity
-    // (bounded wait for any toast to dismiss; never fails the test if a toast stays visible).
-    await page.locator('.sidenav a', { hasText: 'Overview' }).click()
-    await page.locator('.toast').first().waitFor({ state: 'detached', timeout: 8_000 }).catch(() => {})
-    await shot(page, '10b-overview-rewards.png')
-
-    // Return to Rewards and withdraw away from an epoch boundary so exact rewards stay stable during review -> submit
-    await page.locator('.sidenav a', { hasText: 'Rewards' }).click()
     await waitAwayFromEpochBoundary(config.epochLengthSec, 12)
     await withdrawBtn.click()
     await expect(page.locator('.dialog-foot button.btn-primary')).toBeEnabled({ timeout: 30_000 })
-    await shot(page, '11-withdraw-review.png')
+    await shot(page, '09-withdraw-review.png')
     const wdRes = await confirmDialogAndGetTxHash(page, mon.submittedHashes, 'Rewards withdrawn')
     await page.getByRole('button', { name: 'Done' }).click()
 
@@ -455,10 +456,10 @@ test.describe.serial('Vigil local devnet browser end-to-end', () => {
     expect(treasuryPaid).toBe(expectedOnChain5PctFee)
     expect(treasuryOutputs.some((o) => Boolean(o.inline_datum))).toBe(true)
 
-    // 9. Account page -> Close account
+    // 8. Account page -> Close account
     await page.locator('.sidenav a', { hasText: 'Account' }).click()
     await expect(page.locator('.anatomy-addr')).toBeVisible()
-    await shot(page, '12-account.png')
+    await shot(page, '10-account.png')
 
     await waitAwayFromEpochBoundary(config.epochLengthSec, 12)
     await page.getByRole('button', { name: 'Close account' }).click()
@@ -466,18 +467,18 @@ test.describe.serial('Vigil local devnet browser end-to-end', () => {
 
     const closeTx = await fetchJson<IndexerTx>(`${INDEXER_URL}/txs/${closeRes.txHash}`)
     expect(BigInt(closeTx.fees)).toBe(receiptValue(closeRes.receipt, /Network fee/i))
-    const accAfterClose = await fetchAccount(stakeAddress)
+    const accAfterClose = await fetchAccountWithTimeoutRetry(stakeAddress, 'account after close')
     expect(accAfterClose === null || accAfterClose.active === false).toBe(true)
 
-    // 10. Move all 5,000 ADA back to wallet from Close Confirmed dialog
+    // 9. Move all 5,000 ADA back to wallet from Close Confirmed dialog
     const accountBeforeReclaim = await fetchAddressLovelace(accountAddress)
     const walletBeforeReclaim = await fetchAddressLovelace(ownerWalletAddress)
     expect(accountBeforeReclaim).toBe(5_000_000_000n)
 
-    await page.getByRole('button', { name: /Move .* ADA to your wallet/ }).click()
+    await page.getByRole('button', { name: /^Withdraw .* ADA$/ }).click()
     await expect(page.locator('.dialog-foot button.btn-primary')).toBeEnabled({ timeout: 30_000 })
-    await shot(page, '13-reclaim-review.png')
-    const recRes = await confirmDialogAndGetTxHash(page, mon.submittedHashes, 'ADA moved to your wallet')
+    await shot(page, '11-reclaim-review.png')
+    const recRes = await confirmDialogAndGetTxHash(page, mon.submittedHashes, 'ADA withdrawn')
     await page.getByRole('button', { name: 'Done' }).click()
 
     const recTx = await fetchJson<IndexerTx>(`${INDEXER_URL}/txs/${recRes.txHash}`)
@@ -485,34 +486,28 @@ test.describe.serial('Vigil local devnet browser end-to-end', () => {
     expect(await fetchAddressLovelace(accountAddress)).toBe(0n)
     const walletAfterReclaim = await fetchAddressLovelace(ownerWalletAddress)
     expect(walletAfterReclaim - walletBeforeReclaim).toBe(accountBeforeReclaim - BigInt(recTx.fees))
-    await expect(page.locator('body')).toContainText('You have no Vigil account', { timeout: 25_000 })
-    await shot(page, '14-after-close-reclaim.png')
+    await expect(page.locator('body')).toContainText('No Vigil account yet', { timeout: 25_000 })
+    await shot(page, '12-after-close-reclaim.png')
 
     mon.assertHealthy()
   })
 
-  test('second incident: retiring NORTH moves account to TIDE and earns real rewards from TIDE', async ({ browser }) => {
+  test('incident recovery: stopping NORTH moves account to TIDE and earns real rewards from TIDE', async ({ browser }) => {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
     const page = await context.newPage()
     const mon = attachMonitors(page)
 
     try {
-      // Ensure KELP is stopped so a new core account starts directly in NORTH.
-      const stopRes = await fetch(`${SERVICE_URL}/pools/${encodeURIComponent(kelpId)}/state`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ state: 'stopped' }),
-      })
-      expect(stopRes.ok).toBe(true)
-
       await page.goto('/app')
       await page.getByRole('button', { name: 'Connect wallet' }).first().click()
       await page.getByRole('button', { name: /Devnet wallet \(test keys, this machine only\)/ }).click()
       await expect(page.locator('.walletbtn-bal')).toContainText('10,000', { timeout: 60_000 })
-      await expect(page.locator('body')).toContainText('starts in NORTH', { timeout: 30_000 })
+      await expect(page.locator('.startnote')).toContainText('Your account would start in NORTH', { timeout: 30_000 })
 
       // Open account on NORTH and deposit 5,000 ADA
       await page.getByRole('button', { name: 'Open account' }).click()
+      await expect(page.locator('.dialog .kv > div', { has: page.getByText('Starts in', { exact: true }) })).toContainText('NORTH', { timeout: 30_000 })
+      await expect(page.locator('.dialog .kv > div', { has: page.getByText('Pools', { exact: true }) }).locator('dd')).toHaveText('Automatic')
       await confirmDialogAndGetTxHash(page, mon.submittedHashes, 'Your Vigil account is open')
 
       await page.getByRole('button', { name: 'Deposit ADA' }).click()
@@ -521,13 +516,13 @@ test.describe.serial('Vigil local devnet browser end-to-end', () => {
       await page.getByRole('button', { name: 'Done' }).click()
 
       const { stakeAddress, stakeHash: tideStakeHash } = await readAccountAddresses(page)
-      const accOnNorth = await fetchAccount(stakeAddress)
+      const accOnNorth = await fetchAccountWithTimeoutRetry(stakeAddress, 'incident scenario initial NORTH delegation')
       expect(accOnNorth?.pool_id).toBe(northId)
 
-      // Announce retirement on NORTH from Overview -> operator moves account to TIDE
+      // Stop NORTH via the single incident helper -> operator moves account to TIDE
       await page.locator('.sidenav a', { hasText: 'Overview' }).click()
       await expect(page.locator('.stat-ticker')).toHaveText('NORTH')
-      await page.getByRole('button', { name: 'Announce retirement' }).click()
+      await triggerIncident(page, 'NORTH', 'stopped')
 
       await waitFor(
         'operator rebalance NORTH -> TIDE on chain',
@@ -540,11 +535,20 @@ test.describe.serial('Vigil local devnet browser end-to-end', () => {
       )
       const tideMovedAt = Date.now()
       await expect(page.locator('.stat-ticker')).toHaveText('TIDE', { timeout: 25_000 })
+      await expect(page.locator('body')).toContainText('NORTH')
+      await shot(page, '13-overview-after-move.png')
+
+      // Activity records the NORTH -> TIDE no_blocks move
+      await page.locator('.sidenav a', { hasText: 'Activity' }).click()
+      await expect(page.locator('.activity li').first()).toContainText('NORTH')
+      await expect(page.locator('.activity li').first()).toContainText('TIDE')
+      await expect(page.locator('.activity li').first()).toContainText(/no blocks/i)
+      await shot(page, '14-activity-north-to-tide.png')
 
       const tideDeadline = tideMovedAt + 330_000
       const remainingMs = () => Math.max(1_000, tideDeadline - Date.now())
 
-      // Read the exact chain epoch in which the NORTH -> TIDE rebalance landed.
+      // Read the exact chain epoch in which the NORTH -> TIDE rebalance landed and assert label 84445 metadata.
       const tideMoveRecord = await waitFor(
         'NORTH -> TIDE rebalance metadata on chain',
         async () => {
@@ -569,6 +573,7 @@ test.describe.serial('Vigil local devnet browser end-to-end', () => {
         30_000,
         1_000,
       )
+      expect(tideMoveRecord.dec.type === 'rebalance' && tideMoveRecord.dec.reason.code).toBe('no_blocks')
       const tideMoveTx = await fetchJson<IndexerTx>(`${INDEXER_URL}/txs/${tideMoveRecord.txHash}`)
       const tideMoveBlock = await fetchJson<{ epoch: number }>(`${INDEXER_URL}/blocks/${tideMoveTx.block_height}`)
       const moveEpoch = tideMoveBlock.epoch
@@ -618,11 +623,14 @@ test.describe.serial('Vigil local devnet browser end-to-end', () => {
       expect(tideRewarded.account.pool_id).toBe(tideId)
       expect(tideDelta).toBeGreaterThan(0n)
 
-      // Activity records the NORTH -> TIDE retirement move
-      await page.locator('.sidenav a', { hasText: 'Activity' }).click()
+      // Capture Overview showing TIDE, rewards available, and the NORTH -> TIDE move under Recent activity (no toast)
+      await page.locator('.sidenav a', { hasText: 'Overview' }).click()
+      await expect(page.locator('.stat-ticker')).toHaveText('TIDE')
+      await expect(page.getByRole('button', { name: 'Withdraw rewards' }).first()).toBeEnabled({ timeout: 30_000 })
       await expect(page.locator('.activity li').first()).toContainText('NORTH')
       await expect(page.locator('.activity li').first()).toContainText('TIDE')
-      await expect(page.locator('.activity li').first()).toContainText(/retir/i)
+      await page.locator('.toast').first().waitFor({ state: 'detached', timeout: 8_000 }).catch(() => {})
+      await shot(page, '15-overview-after-move-rewards.png')
 
       mon.assertHealthy()
     } finally {

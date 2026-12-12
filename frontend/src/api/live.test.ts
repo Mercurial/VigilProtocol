@@ -31,7 +31,9 @@ import {
   type PoolMetrics,
   type PoolSource,
   scorePool,
+  type SerializedSimPool,
   settingsRefFor,
+  type SimulatorPoolsResponse,
   VIGIL_METADATA_LABEL,
   type VigilConfig,
   type VigilProvider,
@@ -41,7 +43,7 @@ import { defaultDeployment, isDeploymentConfigured, type VigilDeployment } from 
 import { getLightNetworkInfo } from './devnetEnv'
 import { formatIgnoredIndexerWarning, resolveViteDevnetConfig } from './devnetProxyConfig'
 import { createDevnetWallet, DEVNET_WALLET_ID, DEVNET_WALLET_LABEL } from './devnetWallet'
-import { type ConnectedWallet, createLiveApi, groupRuleText, mapPoolMetrics, type WalletBridge } from './live'
+import { type ConnectedWallet, createLiveApi, groupRuleText, mapPoolMetrics, rankPools, type WalletBridge } from './live'
 import {
   clearStoredProvider,
   createBrowserMetadataSource,
@@ -52,6 +54,7 @@ import {
   DEVNET_UNREACHABLE_MESSAGE,
   EPOCH_REWARD_CHANGED_MESSAGE,
   extractErrorDetail,
+  fetchVerifiedAccountUtxos,
   formatBrowserProviderError,
   FUNDS_CHANGED_MESSAGE,
   isLocalDevnetProvider,
@@ -67,6 +70,8 @@ import {
   providerLabel,
   RATE_LIMIT_BUILD_MESSAGE,
   RATE_LIMIT_MESSAGE,
+  readAddressLovelace,
+  RECLAIM_BALANCE_CHANGED_MESSAGE,
   redactSecrets,
   REVIEW_EXPIRED_MESSAGE,
   safeErrorMessage,
@@ -75,6 +80,7 @@ import {
   validateDemeterKey,
 } from './provider'
 import {
+  DEVNET_OPEN_REVIEW_EXPIRED,
   EPOCH_REWARD_CHANGED,
   isEpochRewardChanged,
   isReviewExpired,
@@ -397,6 +403,7 @@ async function setupFakeChain(options: {
     api,
     fetcher,
     provider,
+    walletBridge,
     ownerPkh,
     walletAddress,
     settingsRef,
@@ -586,10 +593,165 @@ describe('Provider storage, devnet guards, and setup', () => {
     expect(api.getSetupStatus()).toEqual({
       network: 'preprod',
       deployed: true,
+      feeBps: DEPLOYMENT.feeBps,
       hasProvider: false,
       providerLabel: null,
     })
     await expect(api.getGroups()).rejects.toThrow(/No chain provider configured/i)
+  })
+})
+
+describe.runIf(hasBundledBlueprint())('devnet pool snapshots and open eligibility (offline)', () => {
+  const keel: SerializedSimPool = {
+    id: POOL_A, hash: POOL_A_HASH, ticker: 'KEEL', name: 'Keel Stake',
+    producing: false, simState: 'healthy', retired: false, retiringEpoch: null,
+    saturation: 0.4, margin: 0.02, fixedCost: '170000000', pledge: '100000000000',
+    pledgeMet: true, recent: recent(0, 0),
+  }
+  const reef: SerializedSimPool = {
+    ...keel, id: POOL_B, hash: POOL_B_HASH, ticker: 'REEF', name: 'Reef Pool', producing: true, recent: recent(0.031),
+  }
+  const stoppedReef: SerializedSimPool = {
+    ...reef, simState: 'stopped',
+    recent: reef.recent.map((row, i) => i < 2 ? { ...row, blocks: 0, delegatorReturn: 0 } : row),
+  }
+  const gull: SerializedSimPool = {
+    ...reef, id: POOL_C, hash: POOL_C_HASH, ticker: 'GULL', name: 'Gull Pool', recent: recent(0.029),
+  }
+
+  async function setupSimulatedApi(readPools?: () => SerializedSimPool[] | Promise<SerializedSimPool[]>) {
+    let walletUtxoReads = 0
+    const env = await setupFakeChain({
+      groups: { green: [POOL_A_HASH, POOL_B_HASH, POOL_C_HASH] },
+      onWalletUtxos: async () => { walletUtxoReads++ },
+    })
+    const api = createLiveApi({
+      deployment: DEPLOYMENT,
+      getProviderConfig: () => ({ kind: 'yaci', url: 'http://127.0.0.1/api/v1' }),
+      networkInput: 'preprod',
+      devnetServiceUrl: readPools ? 'http://127.0.0.1/simulator' : null,
+      createProvider: () => env.provider,
+      walletBridge: env.walletBridge,
+      storage: env.storage,
+      fetch: async (url) => {
+        if (!readPools) throw new Error('Unexpected request without a simulator')
+        expect(url).toBe('http://127.0.0.1/simulator/pools')
+        const snapshot: SimulatorPoolsResponse = { epoch: 330, simulated: true, pools: await readPools() }
+        return new Response(JSON.stringify(snapshot))
+      },
+    })
+    return {
+      api,
+      counts: () => ({
+        ...env.counts(),
+        walletUtxoReads,
+        submitCalls: env.walletSubmitCalls.length + env.providerSubmitCalls.length,
+      }),
+    }
+  }
+
+  it('rejects a successful partial snapshot rather than recommending missing KEEL over GULL', async () => {
+    let pools = [stoppedReef, gull]
+    const { api } = await setupSimulatedApi(() => pools)
+    // No groups are published from this response, so the missing pool cannot be a default or next in line.
+    await expect(api.getGroups()).rejects.toThrow('Devnet pool data is incomplete')
+
+    pools = [keel, stoppedReef, gull]
+    const [green] = await api.getGroups()
+    expect(green!.pools[0]?.ticker).toBe('GULL')
+    expect(green!.pools.filter((p) => p.health === 'healthy').map((p) => p.ticker)).toEqual(['GULL'])
+  })
+
+  it('does not fabricate eligible pools when no devnet metrics service is configured', async () => {
+    const { api } = await setupSimulatedApi()
+    await expect(api.getGroups()).rejects.toThrow('Devnet pool metrics are unavailable')
+  })
+
+  it('checks live devnet eligibility before building an open review without substituting another pool', async () => {
+    let pools = [keel, reef, gull]
+    const { api, counts } = await setupSimulatedApi(() => pools)
+    await api.connect('lace')
+    const [green] = await api.getGroups()
+    expect(green!.pools[0]?.ticker).toBe('REEF')
+
+    pools = [keel, stoppedReef, gull]
+    await expect(api.buildTx('open', { groupId: 'green', poolId: reef.id })).rejects.toThrow('This pool is no longer eligible')
+    await expect(api.open('green', reef.id)).rejects.toMatchObject({ name: REVIEW_EXPIRED })
+    await expect(api.open('green', gull.id)).rejects.toMatchObject({ name: REVIEW_EXPIRED })
+    expect(counts().signCalls).toBe(0)
+  })
+
+  it.each([
+    { change: 'stops the reviewed pool', next: [keel, stoppedReef, gull], detail: 'no longer eligible' },
+    { change: 'omits a Settings member', next: [reef, gull], detail: 'could not verify' },
+  ])('expires a successfully built Open review when the next snapshot $change', async ({ next, detail }) => {
+    let pools = [keel, reef, gull]
+    const { api, counts } = await setupSimulatedApi(() => pools)
+    await api.connect('lace')
+    // Include a cached healthy response to ensure confirmation explicitly bypasses it.
+    await api.getGroups()
+    const quote = await api.buildTx('open', { groupId: 'green', poolId: reef.id })
+    expect(quote.networkFeeLovelace).toBeGreaterThan(0n)
+
+    pools = next
+    await expect(api.open('green', reef.id)).rejects.toMatchObject({
+      name: DEVNET_OPEN_REVIEW_EXPIRED,
+      message: expect.stringContaining(detail),
+    })
+    expect(counts()).toMatchObject({ signCalls: 0, submitCalls: 0 })
+
+    // Recovery cannot make the expired review usable again or substitute GULL for it.
+    pools = [keel, reef, gull]
+    await expect(api.open('green', reef.id)).rejects.toMatchObject({ name: REVIEW_EXPIRED })
+    await expect(api.open('green', gull.id)).rejects.toMatchObject({ name: REVIEW_EXPIRED })
+    expect(counts()).toMatchObject({ signCalls: 0, submitCalls: 0 })
+  })
+
+  it('rechecks and signs an eligible reviewed pool without rebuilding the transaction', async () => {
+    let reads = 0
+    const { api, counts } = await setupSimulatedApi(() => {
+      reads++
+      return [keel, reef, gull]
+    })
+    await api.connect('lace')
+    // GULL remains eligible even though REEF has a higher return. Only the reviewed pool matters.
+    await api.buildTx('open', { groupId: 'green', poolId: gull.id })
+    const readsAtReview = reads
+    const utxosAtReview = counts().walletUtxoReads
+    expect(utxosAtReview).toBeGreaterThan(0)
+    await expect(api.open('green', gull.id)).resolves.toMatchObject({ txHash: expect.stringMatching(/^[a-f0-9]{64}$/) })
+    expect(reads).toBe(readsAtReview + 1)
+    expect(counts()).toMatchObject({ signCalls: 1, submitCalls: 1, walletUtxoReads: utxosAtReview })
+  })
+
+  it.each(['cache invalidation', 'same-key replacement'])('does not sign when %s races the eligibility check', async (change) => {
+    let checking!: () => void
+    const started = new Promise<void>((resolve) => { checking = resolve })
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    let holdNextRead = false
+    const { api, counts } = await setupSimulatedApi(async () => {
+      if (holdNextRead) {
+        holdNextRead = false
+        checking()
+        await gate
+      }
+      return [keel, reef, gull]
+    })
+    const opts = { groupId: 'green', poolId: reef.id }
+    await api.connect('lace')
+    await api.buildTx('open', opts)
+    holdNextRead = true
+    const confirming = api.open(opts.groupId, opts.poolId)
+    await Promise.race([started, confirming.then(() => { throw new Error('Signed before checking eligibility') })])
+    try {
+      if (change === 'cache invalidation') api.invalidateCache?.()
+      else await api.buildTx('open', opts)
+    } finally {
+      release()
+    }
+    await expect(confirming).rejects.toMatchObject({ name: REVIEW_EXPIRED })
+    expect(counts()).toMatchObject({ signCalls: 0, submitCalls: 0 })
   })
 })
 
@@ -650,6 +812,102 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
     expect(closedAcc!.lovelace).toBe(10_000_000_000n)
   })
 
+  it('can recheck a wallet without restoring a stored CIP-30 connection', async () => {
+    const env = await setupFakeChain({})
+    env.storage.setItem('vigil.wallet.v1', JSON.stringify({ id: 'lace', name: 'Lace' }))
+    let enableCalls = 0
+    const enable = env.walletBridge.enable.bind(env.walletBridge)
+    env.walletBridge.enable = async (id) => { ++enableCalls; return enable(id) }
+    expect(await env.api.getSession({ restore: false })).toBeNull()
+    expect(enableCalls).toBe(0)
+  })
+
+  it('retains the restored devnet handle when the balance fails after initial funding', async () => {
+    const env = await setupFakeChain({})
+    env.storage.setItem('vigil.wallet.v1', JSON.stringify({ id: DEVNET_WALLET_ID }))
+    let reads = 0
+    let topUps = 0
+    const addresses = new Set<string>()
+    env.provider.fetchAddressUTxOs = async (address) => {
+      addresses.add(address)
+      ++reads
+      if (reads === 1) return [] // Verified empty, followed by one successful faucet request.
+      if (reads === 3 || reads === 4) throw new Error('TimeoutError')
+      return [{
+        input: { txHash: '44'.repeat(32), outputIndex: 0 },
+        output: { address, amount: [{ unit: 'lovelace', quantity: '10000000000' }] },
+      }]
+    }
+    const api = createLiveApi({
+      deployment: DEPLOYMENT, storage: env.storage, devnetServiceUrl: '/devnet-api',
+      getProviderConfig: () => ({ kind: 'yaci', url: 'http://127.0.0.1/api/v1' }),
+      createProvider: () => env.provider,
+      fetch: async () => { ++topUps; return new Response('', { status: 200 }) },
+    })
+    await expect(api.getSession()).rejects.toThrow('TimeoutError')
+    await expect(api.getSession()).rejects.toThrow('TimeoutError') // Remount with active handle.
+    await expect(api.getSession({ restore: false })).resolves.toMatchObject({ walletId: DEVNET_WALLET_ID, lovelace: 10_000_000_000n })
+    expect(reads).toBe(5)
+    expect(addresses.size).toBe(1)
+    expect(topUps).toBe(1)
+    expect(env.submittedTxs).toHaveLength(0)
+  })
+
+  it('never supplies an empty balance when the verified account UTxO read fails', async () => {
+    const env = await setupFakeChain({})
+    const session = await env.api.connect('lace')
+    const account = deriveAccount({
+      ownerKeyHash: env.ownerPkh, settingsPolicy: env.settingsRef.policyId,
+      settingsTokenName: SETTINGS_TOKEN_NAME, group: 'core', feeBps: DEPLOYMENT.feeBps, treasury: TREASURY,
+    }, 0)
+    env.accountInfos.set(account.rewardAddress, {
+      active: true, poolId: POOL_A, balance: '0', rewards: '0', withdrawals: '0',
+    })
+    const read = env.provider.fetchAddressUTxOs.bind(env.provider)
+    let failing = true
+    env.provider.fetchAddressUTxOs = async (address, asset) => {
+      if (failing && address === account.baseAddress) throw new Error('Checking balance timed out')
+      return read(address, asset)
+    }
+    await expect(env.api.getAccount(session)).rejects.toThrow()
+    failing = false
+    const fresh = await env.api.getAccount(session)
+    expect(fresh).toMatchObject({ address: account.baseAddress, status: 'open', lovelace: 0n })
+  })
+
+  it.each(['address', 'network', 'unexpected network ID'])('blocks both deposit attempts after a %s change under the same wallet ID', async (change) => {
+    const options = { walletNetworkId: 0 }
+    const env = await setupFakeChain(options)
+    let enableCalls = 0
+    let currentAddress = env.walletAddress
+    const enable = env.walletBridge.enable.bind(env.walletBridge)
+    env.walletBridge.enable = async (id) => {
+      ++enableCalls
+      return { ...(await enable(id)), getChangeAddress: async () => currentAddress }
+    }
+    const session = await env.api.connect('lace')
+    const account = deriveAccount({
+      ownerKeyHash: env.ownerPkh, settingsPolicy: env.settingsRef.policyId,
+      settingsTokenName: SETTINGS_TOKEN_NAME, group: 'core', feeBps: DEPLOYMENT.feeBps, treasury: TREASURY,
+    }, 0)
+    env.accountInfos.set(account.rewardAddress, {
+      active: true, poolId: POOL_A, balance: '0', rewards: '0', withdrawals: '0',
+    })
+    const lovelace = 10_000_000n
+    const depositTarget = { ...session, accountAddress: account.baseAddress }
+    await env.api.getAccount(session) // Populate the previously matched account.
+    await expect(env.api.buildTx('deposit', { lovelace, depositTarget: { ...depositTarget, accountAddress: session.address } }))
+      .rejects.toThrow(/verify the deposit account/)
+    await env.api.buildTx('deposit', { lovelace, depositTarget })
+    if (change === 'address') currentAddress = TREASURY
+    else options.walletNetworkId = change === 'network' ? 1 : 2
+    await expect(env.api.deposit(lovelace, depositTarget)).rejects.toThrow(/wallet changed/)
+    await expect(env.api.buildTx('deposit', { lovelace, depositTarget })).rejects.toThrow(/wallet changed/)
+    expect(enableCalls).toBe(1)
+    expect(env.counts().signCalls).toBe(0)
+    expect(env.submittedTxs).toHaveLength(0)
+  })
+
   it('computes exact fee previews against vigil-off-chain (including ledger minimum raise and full vs partial reclaim)', async () => {
     const env = await setupFakeChain({})
     const session = await env.api.connect('lace')
@@ -689,23 +947,124 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
     )
     expect(vigilFee(60_000_000n, 500, account.minFeeLovelace)).toBe(calculateFee(60_000_000n, 500))
 
-    // Built withdraw tx matches computed exact fee output and network fee.
+    // The offline submitter records CBOR without consuming UTxOs, so each review sees the same inputs.
+    const walletUtxos = await env.fetcher.fetchAddressUTxOs(env.walletAddress)
+    const readFlow = () => {
+      const body = cst.Transaction.fromCbor(cst.HexBlob(env.submittedTxs.at(-1)!)).toCore().body
+      const walletIn = body.inputs.reduce((sum, input) => {
+        const utxo = walletUtxos.find((u) => u.input.txHash === input.txId && u.input.outputIndex === input.index)
+        return sum + BigInt(utxo?.output.amount.find((a) => a.unit === 'lovelace')?.quantity ?? '0')
+      }, 0n)
+      const paidTo = (address: string) => body.outputs.filter((o) => o.address === address)
+        .reduce((sum, o) => sum + o.value.coins, 0n)
+      const rewards = (body.withdrawals ?? []).reduce((sum, w) => sum + w.quantity, 0n)
+      return { body, walletIn, paidTo, rewards, net: paidTo(env.walletAddress) - walletIn }
+    }
+
     const builtWd = await env.api.buildTx('withdraw')
+    await env.api.withdraw()
+    const wd = readFlow()
     expect(builtWd.networkFeeLovelace).toBeGreaterThan(0n)
+    expect(builtWd.networkFeeLovelace).toBe(wd.body.fee)
     expect(builtWd.vigilFeeLovelace).toBe(account.minFeeLovelace)
-
-    const wdQuote = withdrawQuote(account, builtWd.networkFeeLovelace, builtWd.vigilFeeLovelace)
+    expect(wd.paidTo(TREASURY)).toBe(account.minFeeLovelace)
+    expect(builtWd.withdrawnLovelace).toBe(8_000_000n)
+    expect(builtWd.withdrawnLovelace).toBe(wd.rewards)
+    const wdQuote = withdrawQuote(account, builtWd.networkFeeLovelace, builtWd.vigilFeeLovelace, builtWd.withdrawnLovelace)
+    expect(wdQuote.lines[0]?.lovelace).toBe(wd.rewards)
     expect(wdQuote.feeLovelace).toBe(account.minFeeLovelace)
-    expect(wdQuote.totalLovelace).toBe(8_000_000n - account.minFeeLovelace - builtWd.networkFeeLovelace)
+    expect(wdQuote.totalLovelace).toBe(8_000_000n - account.minFeeLovelace - wd.body.fee)
+    expect(wdQuote.totalLovelace).toBe(wd.net)
 
-    const clQuote = closeQuote(account, 280_000n, builtWd.vigilFeeLovelace)
+    const partAmount = 3_000_000_000n
+    const builtPart = await env.api.buildTx('reclaim', partAmount)
+    await env.api.reclaim(partAmount)
+    const part = readFlow()
+    const partRec = reclaimQuote(account, partAmount, builtPart.networkFeeLovelace)
+    const leftInAccount = part.paidTo(coreDerived.baseAddress)
+    expect(leftInAccount).toBe(account.lovelace - partAmount)
+    expect(partRec.lines[0]?.lovelace).toBe(account.lovelace - leftInAccount)
+    expect(part.body.outputs.some((o) => o.address === env.walletAddress && o.value.coins === partAmount)).toBe(true)
+    expect(part.walletIn).toBeGreaterThan(0n)
+    expect(builtPart.networkFeeLovelace).toBe(part.body.fee)
+    expect(partRec.totalLovelace).toBe(partAmount - part.body.fee)
+    expect(partRec.totalLovelace).toBe(part.net)
+    expect(builtPart.reclaimAmounts).toEqual({ grossLovelace: partAmount, netLovelace: part.net })
+    expect((await env.api.getPendingTx())?.lovelace).toBe(part.net)
+
+    const builtFull = await env.api.buildTx('reclaim', { lovelace: 'all' })
+    await env.api.reclaim('all')
+    const full = readFlow()
+    const fullRec = reclaimQuote(account, account.lovelace, builtFull.networkFeeLovelace)
+    expect(full.paidTo(coreDerived.baseAddress)).toBe(0n)
+    expect(full.walletIn).toBe(0n)
+    expect(builtFull.networkFeeLovelace).toBe(full.body.fee)
+    expect(fullRec.lines[0]?.lovelace).toBe(full.paidTo(env.walletAddress) + full.body.fee)
+    expect(full.paidTo(env.walletAddress)).toBe(account.lovelace - full.body.fee)
+    expect(fullRec.totalLovelace).toBe(full.net)
+    expect(builtFull.reclaimAmounts).toEqual({ grossLovelace: account.lovelace, netLovelace: full.net })
+    expect((await env.api.getPendingTx())?.lovelace).toBe(full.net)
+
+    const builtClose = await env.api.buildTx('close')
+    await env.api.close()
+    const close = readFlow()
+    const clQuote = closeQuote(account, builtClose.networkFeeLovelace, builtClose.vigilFeeLovelace, builtClose.withdrawnLovelace)
+    expect(builtClose.networkFeeLovelace).toBe(close.body.fee)
+    expect(builtClose.withdrawnLovelace).toBe(8_000_000n)
+    expect(clQuote.lines[0]?.lovelace).toBe(close.rewards)
     expect(clQuote.feeLovelace).toBe(account.minFeeLovelace)
+    expect(close.paidTo(TREASURY)).toBe(account.minFeeLovelace)
+    expect(clQuote.lines.find((l) => l.label === 'Deposit refunded')?.lovelace).toBe(account.depositLovelace)
+    expect(clQuote.totalLovelace).toBe(close.rewards + account.depositLovelace - account.minFeeLovelace - close.body.fee)
+    expect(clQuote.totalLovelace).toBe(close.net)
 
-    // Full reclaim deducts network fee from moved ADA; partial reclaim delivers exact requested amount.
-    const fullRec = reclaimQuote(account, account.lovelace, 170_000n)
-    expect(fullRec.totalLovelace).toBe(account.lovelace - 170_000n)
-    const partRec = reclaimQuote(account, 3_000_000_000n, 170_000n)
-    expect(partRec.totalLovelace).toBe(3_000_000_000n)
+    // Pre-net records remain trackable, but their old gross request cannot be labelled net.
+    const oldTxHash = '45'.repeat(32)
+    env.storage.setItem('vigil.pending.v1', JSON.stringify({ kind: 'reclaim', txHash: oldTxHash, lovelace: partAmount.toString() }))
+    expect(await env.api.getPendingTx()).toEqual({ kind: 'reclaim', txHash: oldTxHash, lovelace: undefined })
+  })
+
+  it.each([true, false])('rejects a Max review when the set of account inputs changes (arrival = %s)', async (arrives) => {
+    const env = await setupFakeChain({})
+    const session = await env.api.connect('lace')
+    const derived = deriveAccount({ ownerKeyHash: env.ownerPkh, settingsPolicy: env.settingsRef.policyId,
+      settingsTokenName: SETTINGS_TOKEN_NAME, group: 'core', feeBps: DEPLOYMENT.feeBps, treasury: TREASURY }, 0)
+    env.accountInfos.set(derived.rewardAddress, { active: true, poolId: POOL_A, balance: '10000000', rewards: '0', withdrawals: '0' })
+    const input = (index: number, quantity: string): UTxO => ({
+      input: { txHash: '46'.repeat(32), outputIndex: index },
+      output: { address: derived.baseAddress, amount: [{ unit: 'lovelace', quantity }] },
+    })
+    const first = input(0, '6000000')
+    const second = input(1, '4000000')
+    const extra = input(2, '5000000')
+    let accountInputs = [first, second]
+    const originalFetch = env.fetcher.fetchAddressUTxOs.bind(env.fetcher)
+    env.fetcher.fetchAddressUTxOs = async (...args) => args[0] === derived.baseAddress
+      ? accountInputs : originalFetch(...args)
+    await env.api.getAccount(session)
+    const firstReview = await env.api.buildTx('reclaim', { lovelace: 'all' })
+    expect(firstReview.reclaimAmounts?.grossLovelace).toBe(10_000_000n)
+
+    accountInputs = arrives ? [first, second, extra] : [first]
+    await expect(env.api.reclaim('all', firstReview.reclaimAmounts)).rejects.toMatchObject({
+      name: REVIEW_EXPIRED, message: RECLAIM_BALANCE_CHANGED_MESSAGE,
+    })
+    expect(env.counts().signCalls).toBe(0)
+    expect(env.submittedTxs).toHaveLength(0)
+
+    env.api.invalidateCache?.()
+    await env.api.getAccount(session)
+    const fresh = await env.api.buildTx('reclaim', { lovelace: 'all' })
+    const grossLovelace = arrives ? 15_000_000n : 6_000_000n
+    const netLovelace = grossLovelace - fresh.networkFeeLovelace
+    expect(fresh.reclaimAmounts).toEqual({ grossLovelace, netLovelace })
+    await env.api.reclaim('all', fresh.reclaimAmounts)
+    expect(env.counts().signCalls).toBe(1)
+    const signed = cst.Transaction.fromCbor(cst.HexBlob(env.submittedTxs[0]!)).toCore().body
+    expect(signed.inputs).toHaveLength(accountInputs.length)
+    expect(signed.outputs).toHaveLength(1)
+    expect(signed.outputs[0]?.value.coins).toBe(netLovelace)
+    expect((await env.api.getPendingTx())?.lovelace).toBe(netLovelace)
   })
 
   it('builds activity from label 84445 rebalance metadata for this account only and formats reasons via optimizer', async () => {
@@ -2146,11 +2505,11 @@ describe('Demeter provider, redaction, 401/403 auth, and HTTP 429 rate-limit han
       `https://${key}.cardano-preprod.blockfrost-m1.demeter.run/api/v0`,
     )
     expect(validateDemeterKey('')).toMatch(/Enter a Demeter API key/)
-    expect(validateDemeterKey('https://example.demeter.run')).toMatch(/valid Demeter API key/)
-    expect(validateDemeterKey('bad.key')).toMatch(/valid Demeter API key/)
-    expect(validateDemeterKey('-leading')).toMatch(/valid Demeter API key/)
-    expect(validateDemeterKey('trailing-')).toMatch(/valid Demeter API key/)
-    expect(validateDemeterKey('a'.repeat(64))).toMatch(/valid Demeter API key/)
+    expect(validateDemeterKey('https://example.demeter.run')).toMatch(/Paste the API key from your Demeter port/)
+    expect(validateDemeterKey('bad.key')).toMatch(/Paste the API key from your Demeter port/)
+    expect(validateDemeterKey('-leading')).toMatch(/Paste the API key from your Demeter port/)
+    expect(validateDemeterKey('trailing-')).toMatch(/Paste the API key from your Demeter port/)
+    expect(validateDemeterKey('a'.repeat(64))).toMatch(/Paste the API key from your Demeter port/)
     expect(validateDemeterKey(`  ${key}  `)).toBeNull()
 
     const storage = makeMemoryStorage()
@@ -2264,6 +2623,76 @@ describe('Demeter provider, redaction, 401/403 auth, and HTTP 429 rate-limit han
       return out
     }
     expect(collectReachableStrings(safeOut).join('\n')).not.toContain(dmtrKey)
+  })
+
+  it('does not mistake Mesh Yaci address transport failures for a verified empty balance', async () => {
+    const provider = createChainProvider({ kind: 'yaci', url: 'https://yaci.example.invalid/api/v1' }, 'preprod')
+    const axios = (provider as unknown as { _axiosInstance: { get: (url: string) => Promise<unknown> } })._axiosInstance
+    axios.get = async () => { throw new Error('TimeoutError') }
+    const address = 'addr_test1qqexample'
+    await expect(fetchVerifiedAccountUtxos(provider, address)).rejects.toThrow('TimeoutError')
+    axios.get = async () => ({ status: 200, data: [] })
+    await expect(fetchVerifiedAccountUtxos(provider, address)).resolves.toEqual([])
+    const missing = Object.assign(new Error('HTTP 404'), { response: { status: 404 } })
+    axios.get = async () => { throw missing }
+    await expect(readAddressLovelace(provider, address)).resolves.toBe(0n)
+    axios.get = async (url) => {
+      if (url.endsWith('?page=1')) return { status: 200, data: [{ amount: [{ unit: 'lovelace', quantity: '10' }] }] }
+      throw missing
+    }
+    await expect(readAddressLovelace(provider, address)).rejects.toBe(missing)
+  })
+
+  it('rejects nonempty address responses Mesh cannot decode, and outputs missing lovelace', async () => {
+    const address = 'addr_test1qqexample'
+    const yaci = createChainProvider({ kind: 'yaci', url: 'https://yaci.example.invalid/api/v1' }, 'preprod')
+    const koios = createChainProvider({ kind: 'koios' }, 'preprod')
+    const bf = createChainProvider({ kind: 'blockfrost-url', url: 'https://bf.example.invalid' }, 'preprod')
+    const http = (p: VigilProvider) => (p as unknown as { _axiosInstance: {
+      get: (url: string) => Promise<unknown>; post: () => Promise<unknown>
+    } })._axiosInstance
+    http(yaci).get = async (url) => ({ status: 200, data: url.endsWith('?page=1') ? [{ amount: null }] : [] })
+    http(koios).post = async () => ({ status: 200, data: [{ utxo_set: [{ value: '10', asset_list: null }] }] })
+    http(bf).get = async (url) => {
+      if (url.startsWith('scripts/')) throw new Error('Script lookup failed')
+      const row = { reference_script_hash: 'aa'.repeat(28), amount: [{ unit: 'lovelace', quantity: '10' }] }
+      return { status: 200, data: url.endsWith('?page=1') ? [row] : [] }
+    }
+    for (const provider of [yaci, koios, bf]) {
+      await expect(readAddressLovelace(provider, address)).rejects.toThrow()
+    }
+    http(yaci).get = async (url) => ({ status: 200, data: url.endsWith('?page=1') ? [{ amount: [] }] : [] })
+    await expect(readAddressLovelace(yaci, address)).rejects.toThrow(PROVIDER_TROUBLE_MESSAGE)
+    http(koios).post = async () => ({ status: 200, data: [{ utxo_set: [] }] })
+    await expect(readAddressLovelace(koios, address)).resolves.toBe(0n)
+  })
+
+  it('does not show zero or request faucet funds on a failed devnet wallet balance read', async () => {
+    const config = { kind: 'yaci' as const, url: 'http://127.0.0.1/api/v1' }
+    const provider = createChainProvider(config, 'preprod')
+    const axios = (provider as unknown as { _axiosInstance: { get: (url: string) => Promise<unknown> } })._axiosInstance
+    let topUps = 0
+    const options = {
+      config, provider, devnetServiceUrl: '/devnet-api',
+      fetch: async () => { ++topUps; return new Response('', { status: 500 }) },
+    }
+    const timeout = async () => { throw new Error('TimeoutError') }
+    axios.get = timeout
+    await expect(createDevnetWallet(options)).rejects.toThrow('TimeoutError')
+    const funded = async (url: string) => ({
+      status: 200, data: url.endsWith('?page=1') ? [{ amount: [{ unit: 'lovelace', quantity: 50_000_000 }] }] : [],
+    })
+    axios.get = funded
+    const { wallet } = await createDevnetWallet(options)
+    axios.get = timeout
+    await expect(wallet.getLovelace()).rejects.toThrow('TimeoutError')
+    axios.get = async () => ({ status: 200, data: [] })
+    await expect(wallet.getLovelace()).resolves.toBe('0')
+    const pages: string[] = []
+    axios.get = async (url) => { pages.push(url); return funded(url) }
+    await expect(wallet.getLovelace()).resolves.toBe('50000000')
+    expect(pages).toHaveLength(2) // The funded page and its terminal empty page, once each.
+    expect(topUps).toBe(0)
   })
 
   it('maps Demeter 401 and 403 to the Demeter key message without leaking the key (including fetchAddressUTxOs)', async () => {
@@ -2821,7 +3250,7 @@ describe('Demeter provider, redaction, 401/403 auth, and HTTP 429 rate-limit han
       ).message,
     ).toBe(DEVNET_UNREACHABLE_MESSAGE)
     expect(DEVNET_UNREACHABLE_MESSAGE).toContain('just dev')
-    expect(DEVNET_UNREACHABLE_MESSAGE).toContain('try again in a few seconds')
+    expect(DEVNET_UNREACHABLE_MESSAGE).toContain('then try again')
 
     const env = await setupFakeChain({})
     const walletStore = makeMemoryStorage()
@@ -2866,7 +3295,7 @@ describe('Demeter provider, redaction, 401/403 auth, and HTTP 429 rate-limit han
     expect(new Set([groupRuleText('core'), groupRuleText('solo'), groupRuleText('green')]).size).toBe(3)
   })
 
-  it('treats a Yaci-only HTTP 500 on wallet stake delegation lookup as inactive, while still throwing off Yaci', async () => {
+  it('keeps a failed wallet stake lookup unknown instead of treating Yaci HTTP 500 as inactive', async () => {
     const base = await setupFakeChain({})
     const stubWallet: ConnectedWallet = {
       getNetworkId: async () => 0,
@@ -2900,8 +3329,7 @@ describe('Demeter provider, redaction, 401/403 auth, and HTTP 429 rate-limit han
       storage: makeMemoryStorage(),
     })
     const yaciSession = await yaciApi.connect('lace')
-    const del = await yaciApi.getDelegation(yaciSession)
-    expect(del.pool).toBeNull()
+    await expect(yaciApi.getDelegation(yaciSession)).rejects.toThrow(/devnet is not answering/)
 
     const bfApi = createLiveApi({
       deployment: DEPLOYMENT,
@@ -2954,5 +3382,77 @@ describe('Demeter provider, redaction, 401/403 auth, and HTTP 429 rate-limit han
     }
     expect(account!.advice.reason).toContain('Move to BETA:')
     expect(account!.advice.reason).not.toContain(POOL_B)
+  })
+
+  it('omits return figure for pools with zero blocks in the last two epochs and ranks producing pools first', () => {
+    const deadPool = makePool({
+      id: POOL_A,
+      ticker: 'KELP',
+      name: 'Kelp Staking',
+      saturation: 0,
+      recent: [
+        { epoch: 9, blocks: 0, delegatorReturn: 0 },
+        { epoch: 8, blocks: 0, delegatorReturn: 0 },
+        { epoch: 7, blocks: 0, delegatorReturn: 0 },
+      ],
+    })
+    const stoppedProducer = makePool({
+      id: POOL_B,
+      ticker: 'NORTH',
+      name: 'North Star Pool',
+      saturation: 0.4,
+      recent: [
+        { epoch: 9, blocks: 0, delegatorReturn: 0 },
+        { epoch: 8, blocks: 0, delegatorReturn: 0 },
+        { epoch: 7, blocks: 4, delegatorReturn: 0.0342 },
+      ],
+    })
+    const healthyProducer = makePool({
+      id: POOL_C,
+      ticker: 'TIDE',
+      name: 'Tide Pool',
+      saturation: 0.35,
+      recent: [
+        { epoch: 9, blocks: 5, delegatorReturn: 0.033 },
+        { epoch: 8, blocks: 4, delegatorReturn: 0.033 },
+        { epoch: 7, blocks: 5, delegatorReturn: 0.033 },
+      ],
+    })
+
+    const mappedDead = mapPoolMetrics(deadPool, 'preprod')
+    expect(mappedDead.health).toBe('ineligible')
+    expect(mappedDead.ineligibleReason).toBe('2 of last 2 epochs without blocks')
+    expect(mappedDead.saturation).toBe(0)
+    expect(annualisedReturn(mappedDead)).toBeNull()
+
+    const mappedStopped = mapPoolMetrics(stoppedProducer, 'preprod')
+    expect(mappedStopped.health).toBe('ineligible')
+    expect(mappedStopped.ineligibleReason).toBe('2 of last 2 epochs without blocks')
+    expect(annualisedReturn(mappedStopped)).toBeNull()
+
+    const mappedHealthy = mapPoolMetrics(healthyProducer, 'preprod')
+    expect(mappedHealthy.health).toBe('healthy')
+    expect(annualisedReturn(mappedHealthy)).toBeCloseTo(0.033, 6)
+
+    // Producing pools stay ahead of non-producing pools even when one is flagged by an incident.
+    const ranked = rankPools(
+      [deadPool, stoppedProducer, healthyProducer],
+      'preprod',
+      new Set([POOL_B, POOL_C]),
+    )
+    expect(ranked.map((p) => p.ticker)).toEqual(['TIDE', 'NORTH', 'KELP'])
+
+    // Without producingIds (e.g. preprod), a no-block pool sorts below an ineligible pool that has a real 0.00% return.
+    const saturatedZeroReturn = makePool({
+      id: POOL_B,
+      ticker: 'SATZ',
+      saturation: 0.96,
+      recent: [
+        { epoch: 9, blocks: 2, delegatorReturn: 0 },
+        { epoch: 8, blocks: 1, delegatorReturn: 0 },
+      ],
+    })
+    const rankedWithoutProducing = rankPools([deadPool, saturatedZeroReturn], 'preprod')
+    expect(rankedWithoutProducing.map((p) => p.ticker)).toEqual(['SATZ', 'KELP'])
   })
 })

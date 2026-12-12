@@ -175,6 +175,18 @@ describe("Rebalance optimizer", () => {
       epochsWithoutBlocks: 1,
       liveEpochs: 3,
     });
+
+    // A pool with no blocks is also never chosen as a destination, even if listed first with a higher return.
+    const deadHighReturn = pool({
+      id: "dead-high",
+      recent: epochs([0.09, 0.09, 0.09], [0, 0, 0]),
+    });
+    expect(decideRebalance([deadHighReturn, alt], null, THRESHOLDS)).toEqual({
+      action: "move",
+      poolId: "alt",
+      reason: { code: "not_delegated" },
+    });
+    expect(decideRebalance([deadHighReturn, alt], "alt", THRESHOLDS).action).toBe("stay");
   });
 
   it("code: better_return — moves when best eligible pool beats current by more than minImprovement", () => {

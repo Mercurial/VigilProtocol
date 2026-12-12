@@ -1,24 +1,15 @@
 # Protocol specification
 
-This folder holds the **specification** of Vigil: what the protocol
-does and why it is safe, written as plain text (Markdown) for people to read.
-Nothing in it is executed or built.
+This folder says what Vigil's validators do and why that is safe, in plain
+Markdown for people to read. Nothing here is built or run.
 
-Use it to design a change before writing validators, and to review changes
-against: if the code and the spec disagree, one of them is wrong.
+Use it to design a change before writing a validator, and to review one: if the
+code and the spec disagree, one of them is wrong. A pull request that changes a
+validator updates its spec in the same change.
 
-## Conventions
+Each document separates what the validators enforce (parameters, rules and
+invariants) from what off-chain policy decides, and covers how an owner leaves,
+the data the protocol relies on and how it fails. Add new documents next to the
+existing one and list them here.
 
-- One document per protocol or feature (e.g. `vigil.md`). Add new ones next
-  to it and list them below.
-- Each document describes **actors**, **assets**, **validators** (parameters,
-  datum, redeemer, and the rules they enforce), **transactions** (inputs,
-  outputs, mint), and the **invariants** the protocol must keep.
-- Keep the spec in step with the code: a pull request that changes a validator
-  updates its spec in the same change.
-- Formal, machine-checked specifications belong to the formal-methods
-  component, not here. This folder is the human-readable source of intent.
-
-## Documents
-
-- [`vigil.md`](vigil.md): Vigil non-custodial stake delegation manager.
+- [vigil.md](vigil.md): the Vigil account validator and the Settings it reads.

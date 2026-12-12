@@ -59,6 +59,7 @@ import {
   DEFAULT_OPTIMIZER_THRESHOLDS,
   formatDecision,
   formatIneligibility,
+  hasNoRecentBlocks,
   scorePool,
 } from "./optimizer.js";
 import {
@@ -413,16 +414,21 @@ async function listPools(args: string[]): Promise<void> {
   }
   const thresholds = DEFAULT_OPTIMIZER_THRESHOLDS;
   const rows = metrics
-    .map((m) => ({
-      metrics: m,
-      ineligible: checkPoolEligibility(m, thresholds),
-      score: scorePool(m),
-    }))
+    .map((m) => {
+      const noReturn = hasNoRecentBlocks(m, thresholds);
+      return {
+        metrics: m,
+        ineligible: checkPoolEligibility(m, thresholds),
+        score: noReturn ? Number.NaN : scorePool(m),
+      };
+    })
     .sort((a, b) => {
       if ((a.ineligible === null) !== (b.ineligible === null)) {
         return a.ineligible === null ? -1 : 1;
       }
-      return b.score - a.score;
+      const sa = Number.isFinite(a.score) ? a.score : -Infinity;
+      const sb = Number.isFinite(b.score) ? b.score : -Infinity;
+      return sb - sa;
     });
 
   console.log(`${heading} [${providerKindLabel(env.provider)} / ${env.network}]:`);
@@ -431,10 +437,11 @@ async function listPools(args: string[]): Promise<void> {
     const label = m.ticker ? `${m.ticker}${m.name ? ` (${m.name})` : ""}` : "(no ticker)";
     const statusText =
       row.ineligible === null ? "eligible" : `ineligible: ${formatIneligibility(row.ineligible)}`;
+    const returnText = Number.isFinite(row.score) ? `${(row.score * 100).toFixed(2)}%` : "—";
     const blocks = m.recent.map((e) => e.blocks).join(",");
     console.log(
       `  ${index + 1}. ${label}  ${m.id}\n` +
-        `     status: ${statusText} | return: ${(row.score * 100).toFixed(2)}% | ` +
+        `     status: ${statusText} | return: ${returnText} | ` +
         `sat: ${(m.saturation * 100).toFixed(2)}% | margin: ${(m.margin * 100).toFixed(2)}% | ` +
         `pledge: ${m.pledgeMet ? "met" : "NOT met"} | blocks: [${blocks}]`,
     );

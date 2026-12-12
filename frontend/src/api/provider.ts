@@ -108,7 +108,7 @@ export function validateDemeterKey(raw: string): string | null {
   const key = raw.trim()
   if (!key) return 'Enter a Demeter API key.'
   if (!isValidDemeterApiKey(key)) {
-    return 'Enter a valid Demeter API key (1 to 63 letters, digits, underscores, or hyphens, not starting or ending with a hyphen).'
+    return 'Paste the API key from your Demeter port.'
   }
   return null
 }
@@ -201,7 +201,7 @@ export const PROVIDER_TROUBLE_MESSAGE =
   'The provider answered with stale or broken data. Nothing was sent. Try again in a few seconds.'
 
 export const DEVNET_UNREACHABLE_MESSAGE =
-  'The local devnet is not answering. If `just dev` is running, try again in a few seconds; if not, start it with `just dev`, or clear INDEXER_URL in the root .env to use preprod.'
+  'The devnet is not answering. Start it with `just dev`, then try again.'
 
 export const RATE_LIMIT_MESSAGE =
   'The provider is limiting requests. Try again in a moment.'
@@ -213,13 +213,28 @@ export const FUNDS_CHANGED_MESSAGE =
   "This transaction was not accepted because its inputs were already spent. Check your wallet's recent activity before trying again."
 
 export const EPOCH_REWARD_CHANGED_MESSAGE =
-  'Your rewards balance changed while you were reviewing. Nothing was sent.'
+  'Your rewards changed. Nothing was sent.'
+
+export const RECLAIM_BALANCE_CHANGED_MESSAGE = 'Your balance changed. Review the new amount.'
 
 export const REVIEW_EXPIRED_MESSAGE =
-  'The transaction figures were out of date. Nothing was sent.'
+  'The figures were out of date. Nothing was sent.'
 
 export function demeterAuthErrorMessage(network: Network): string {
   return `Demeter did not accept this key for ${network}.`
+}
+
+/** Only fixed, user-facing recovery messages belong on load-error cards. */
+export function providerRecoveryMessage(message: string): string | undefined {
+  for (const network of ['mainnet', 'preprod', 'preview'] as const) {
+    const auth = demeterAuthErrorMessage(network)
+    if (message === auth) return `${auth} Check the key in provider settings.`
+  }
+  if (hasHttpStatus(message, [401, 403])) return 'The chain provider denied access. Check provider settings.'
+  if (message === RATE_LIMIT_MESSAGE || message === RATE_LIMIT_BUILD_MESSAGE) return RATE_LIMIT_MESSAGE
+  if (message === DEVNET_UNREACHABLE_MESSAGE) return 'The devnet is not answering. Try again.'
+  if (message === PROVIDER_TROUBLE_MESSAGE) return 'The provider returned data Vigil could not use. Try again.'
+  return undefined
 }
 
 // Redact Demeter API keys sitting in hostnames (`<key>.cardano-<net>.<svc>.demeter.run`)
@@ -465,6 +480,7 @@ type AxiosLike = {
     }
   }
   get?: (...args: unknown[]) => Promise<unknown>
+  post?: (...args: unknown[]) => Promise<unknown>
   request?: (config: Record<string, unknown>) => Promise<unknown>
 }
 
@@ -549,6 +565,72 @@ function installProviderHttpGuards(
       return result
     }
   }
+}
+
+/** Mesh can turn failed address reads into []. Both account and local wallet
+ * balances must distinguish that from a verified empty address. */
+export async function fetchVerifiedAccountUtxos(provider: VigilProvider, address: string) {
+  const proto: VigilProvider | null = provider instanceof BlockfrostProvider ? BlockfrostProvider.prototype
+    : provider instanceof YaciProvider ? YaciProvider.prototype
+    : provider instanceof KoiosProvider ? KoiosProvider.prototype : null
+  const axios = (provider as unknown as { _axiosInstance?: AxiosLike })._axiosInstance
+  const koios = provider instanceof KoiosProvider
+  const method = koios ? 'post' : 'get'
+  const request = axios?.[method]?.bind(axios)
+  if (!proto || !axios || !request) {
+    return provider.fetchAddressUTxOs(address).catch((e) => {
+      if (hasHttpStatus(e, [404])) return []
+      throw e
+    })
+  }
+  const scopedAxios = Object.create(axios) as AxiosLike
+  let failure: { reason: unknown } | undefined
+  let expectedUtxos = 0
+  scopedAxios[method] = async (...args) => {
+    const url = args[0]
+    const queryingAddress = koios ? url === 'address_info' : typeof url === 'string' && url.startsWith(`addresses/${address}/utxos?`)
+    try {
+      const response = await request(...args) as { status?: number; data?: unknown }
+      if (queryingAddress) {
+        if (!Array.isArray(response.data) ||
+            (response.status !== 200 && !(provider instanceof BlockfrostProvider && response.status === 202))) {
+          throw new Error(PROVIDER_TROUBLE_MESSAGE)
+        }
+        // One decoded output per row, including every page. Koios groups outputs by address.
+        if (koios) {
+          for (const row of response.data) {
+            if (!Array.isArray(row?.utxo_set)) throw new Error(PROVIDER_TROUBLE_MESSAGE)
+            expectedUtxos += row.utxo_set.length
+          }
+        } else expectedUtxos += response.data.length
+      }
+      return response
+    } catch (e) {
+      // An initial 404 means an unused address for Blockfrost-shaped endpoints;
+      // failure after a page of UTxOs is not evidence of an empty address.
+      if (!(queryingAddress && !koios && url === `addresses/${address}/utxos?page=1` && hasHttpStatus(e, [404]))) {
+        failure = { reason: e }
+      }
+      throw e
+    }
+  }
+  const scopedProvider = Object.create(provider) as typeof provider
+  ;(scopedProvider as unknown as { _axiosInstance: AxiosLike })._axiosInstance = scopedAxios
+  const utxos = await proto.fetchAddressUTxOs.call(scopedProvider, address)
+  if (failure) throw failure.reason
+  // Mesh also swallows decoding errors, e.g. a failed reference-script lookup.
+  if (utxos.length !== expectedUtxos) throw new Error(PROVIDER_TROUBLE_MESSAGE)
+  return utxos
+}
+
+export async function readAddressLovelace(provider: VigilProvider, address: string): Promise<bigint> {
+  const utxos = await fetchVerifiedAccountUtxos(provider, address)
+  return utxos.reduce((sum, u) => {
+    const amount = u.output?.amount
+    const quantity = Array.isArray(amount) ? amount.find((a) => a?.unit === 'lovelace')?.quantity : undefined
+    if (quantity == null || !/^\d+$/.test(quantity)) throw new Error(PROVIDER_TROUBLE_MESSAGE)
+    return sum + BigInt(quantity)
+  }, 0n)
 }
 
 export function createChainProvider(

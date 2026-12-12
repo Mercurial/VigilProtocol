@@ -34,6 +34,7 @@ import {
   findSettingsUtxo,
   formatDecision,
   formatIneligibility,
+  hasNoRecentBlocks,
   hasBundledBlueprint,
   type MetadataLabelSource,
   type PoolMetrics,
@@ -64,7 +65,6 @@ import {
   extractErrorDetail,
   formatBrowserProviderError,
   FUNDS_CHANGED_MESSAGE,
-  hasHttpStatus,
   isEpochRewardSubmitError,
   isInputsSpentError,
   isLocalDevnetProvider,
@@ -76,6 +76,8 @@ import {
   providerLabel,
   type RateLimitRetryOptions,
   resolveProvider,
+  readAddressLovelace,
+  RECLAIM_BALANCE_CHANGED_MESSAGE,
   REVIEW_EXPIRED_MESSAGE,
   safeErrorMessage,
   type StorageLike,
@@ -84,8 +86,10 @@ import {
   type ActivityItem,
   type Advice,
   type BuiltTx,
+  type DepositTarget,
   type BuildTxOptions,
   createSubmitUncertainError,
+  DEVNET_OPEN_REVIEW_EXPIRED,
   EPOCH_REWARD_CHANGED,
   type EpochTiming,
   type Network,
@@ -269,6 +273,8 @@ export function mapPoolMetrics(metrics: PoolMetrics, network: Network): Pool {
     ineligibleReason = formatIneligibility(ineligible)
   }
 
+  const noRecentBlocks = hasNoRecentBlocks(metrics, thresholds)
+
   return {
     id: canonicalPoolId(metrics.id),
     ticker: metrics.ticker ?? shortPoolId(metrics.id),
@@ -280,7 +286,7 @@ export function mapPoolMetrics(metrics: PoolMetrics, network: Network): Pool {
     pledge: metrics.pledge,
     retiringEpoch: metrics.retiringEpoch ?? undefined,
     ineligibleReason,
-    annualisedReturn: scorePool(metrics),
+    annualisedReturn: noRecentBlocks ? Number.NaN : scorePool(metrics),
     history: [...metrics.recent].reverse().map((e) => ({
       epoch: e.epoch,
       blocks: e.blocks,
@@ -306,15 +312,24 @@ function outsideGroupPool(poolId: string | null): Pool {
   }
 }
 
-export function rankPools(metricsList: readonly PoolMetrics[], network: Network): Pool[] {
+export function rankPools(
+  metricsList: readonly PoolMetrics[],
+  network: Network,
+  producingIds?: ReadonlySet<string>,
+): Pool[] {
   const thresholds = DEFAULT_OPTIMIZER_THRESHOLDS
-  const scored = metricsList.map((m) => ({
-    metrics: m,
-    eligible: checkPoolEligibility(m, thresholds) === null,
-    score: scorePool(m),
-  }))
+  const scored = metricsList.map((m) => {
+    const id = canonicalPoolId(m.id)
+    return {
+      metrics: m,
+      eligible: checkPoolEligibility(m, thresholds) === null,
+      producing: producingIds?.has(id) ?? false,
+      score: hasNoRecentBlocks(m, thresholds) ? Number.NaN : scorePool(m),
+    }
+  })
   scored.sort((a, b) => {
     if (a.eligible !== b.eligible) return a.eligible ? -1 : 1
+    if (a.producing !== b.producing) return a.producing ? -1 : 1
     const sa = Number.isFinite(a.score) ? a.score : -Infinity
     const sb = Number.isFinite(b.score) ? b.score : -Infinity
     return sb - sa
@@ -322,26 +337,7 @@ export function rankPools(metricsList: readonly PoolMetrics[], network: Network)
   return scored.map((s) => mapPoolMetrics(s.metrics, network))
 }
 
-function syntheticDevnetMetrics(poolId: string, currentEpoch: number): PoolMetrics {
-  const bech32 = canonicalPoolId(poolId)
-  return {
-    id: bech32,
-    ticker: shortPoolId(bech32),
-    name: `Devnet pool ${shortPoolId(bech32)}`,
-    retired: false,
-    retiringEpoch: null,
-    saturation: 0.25,
-    margin: 0.01,
-    fixedCost: 340_000_000n,
-    pledge: 100_000_000n,
-    pledgeMet: true,
-    recent: Array.from({ length: 5 }, (_, i) => ({
-      epoch: Math.max(0, currentEpoch - 1 - i),
-      blocks: 10,
-      delegatorReturn: 0.03,
-    })),
-  }
-}
+const DEVNET_POOL_METRICS_UNAVAILABLE = 'Devnet pool metrics are unavailable. Start the Vigil devnet service and try again.'
 
 async function fetchJsonWithTimeout<T>(
   url: string,
@@ -549,9 +545,14 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
   let activeWallet: { id: string; name: string; wallet: ConnectedWallet } | null = null
   let cachedProviderKey: string | null = null
   let cachedProvider: VigilProvider | null = null
-  let lastMatched: MatchedAccount | null = null
+  let lastMatched: { owner: string; match: MatchedAccount } | null = null
+  type WalletIdentity = Pick<WalletSession, 'walletId' | 'network' | 'address'>
+  const sessionKey = (s: WalletIdentity) => JSON.stringify([s.walletId, s.network, s.address])
+  const matchedFor = (s: WalletIdentity) => lastMatched?.owner === sessionKey(s) ? lastMatched.match : null
+  let walletReadSeq = 0
+  let lastWalletRead = 0
   let lastSession: WalletSession | null = null
-  let preparedTx: { key: string; built: MeshBuiltTx; gen: number } | null = null
+  let preparedTx: { key: string; built: MeshBuiltTx; gen: number; devnetOpen: boolean } | null = null
   let buildSeq = 0
   const spentByTx = new Map<string, Set<string>>()
   const uncertainTxs = new Set<string>()
@@ -651,16 +652,10 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
 
   function getPoolSource(config: ProviderConfig): PoolSource | null {
     const dep = activeDeployment()
-    return deps.createPoolSource
-      ? deps.createPoolSource(config, dep.network)
-      : createBrowserPoolSource(
-          config,
-          dep.network,
-          fetchImpl,
-          undefined,
-          deps.rateLimitRetry,
-          resolveDevnetServiceUrl(config),
-        )
+    if (deps.createPoolSource) return deps.createPoolSource(config, dep.network)
+    const svcUrl = resolveDevnetServiceUrl(config)
+    if (config.kind === 'yaci' && !svcUrl) return null
+    return createBrowserPoolSource(config, dep.network, fetchImpl, undefined, deps.rateLimitRetry, svcUrl)
   }
 
   function getMetadataSource(config: ProviderConfig): MetadataLabelSource {
@@ -741,12 +736,11 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
   async function fetchGroupMetrics(
     config: ProviderConfig,
     settings: VigilConfig,
-    currentEpoch: number,
+    fresh = false,
   ): Promise<{ groups: PoolGroup[]; metricsByGroup: Map<string, PoolMetrics[]>; poolIndex: Map<string, Pool> }> {
     const key = `groupMetrics:${JSON.stringify(settings.groups)}`
-    return cached(key, async () => {
+    const load = async () => {
       const dep = activeDeployment()
-      const source = getPoolSource(config)
       const metricsByGroup = new Map<string, PoolMetrics[]>()
       const poolIndex = new Map<string, Pool>()
       const groups: PoolGroup[] = []
@@ -757,10 +751,8 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       const byId = new Map<string, PoolMetrics>()
       if (uniqueIds.length > 0) {
         let fetched: PoolMetrics[]
-        const svcUrl = resolveDevnetServiceUrl(config)
-        const useSimulator = config.kind === 'yaci' && Boolean(svcUrl) && !deps.createPoolSource &&
-          (devnetConfig !== null || Boolean(deps.devnetServiceUrl))
-        if (useSimulator && svcUrl) {
+        const svcUrl = !deps.createPoolSource ? resolveDevnetServiceUrl(config) : null
+        if (svcUrl) {
           try {
             const res = await fetchJsonWithTimeout<SimulatorPoolsResponse>(
               `${svcUrl}/pools`,
@@ -771,18 +763,10 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
             if (!res.ok || !Array.isArray(res.data?.pools)) {
               throw new Error(`Devnet pool simulator /pools failed with HTTP ${res.ok ? 200 : res.status}`)
             }
-            for (const row of res.data.pools) {
-              const cid = canonicalPoolId(row.id)
-              simById.set(cid, row)
-              devnetPoolMeta.set(cid, {
-                ticker: row.ticker,
-                name: row.name,
-                producing: Boolean(row.producing),
-              })
-            }
+            for (const row of res.data.pools) simById.set(canonicalPoolId(row.id), row)
             fetched = uniqueIds.map((id) => {
               const row = simById.get(id)
-              if (!row) return syntheticDevnetMetrics(id, currentEpoch)
+              if (!row) throw new Error('Devnet pool data is incomplete. Try again.')
               return {
                 id,
                 ticker: row.ticker,
@@ -797,27 +781,39 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
                 recent: row.recent,
               }
             })
+            for (const [id, row] of simById) {
+              devnetPoolMeta.set(id, { ticker: row.ticker, name: row.name, producing: Boolean(row.producing) })
+            }
           } catch (err) {
             throw formatBrowserProviderError(err, config, dep.network)
           }
-        } else if (source) {
+        } else {
+          const source = getPoolSource(config)
+          if (!source) throw new Error(DEVNET_POOL_METRICS_UNAVAILABLE)
           try {
             fetched = await source.fetchPools(uniqueIds)
           } catch (err) {
             throw formatBrowserProviderError(err, config, dep.network)
           }
-        } else {
-          fetched = uniqueIds.map((id) => syntheticDevnetMetrics(id, currentEpoch))
         }
         for (const m of fetched) byId.set(canonicalPoolId(m.id), m)
       }
+
+      const producingIds = new Set<string>()
+      for (const [id, row] of simById.entries()) {
+        if (row.producing) producingIds.add(id)
+      }
+      for (const [id, meta] of devnetPoolMeta.entries()) {
+        if (meta.producing) producingIds.add(id)
+      }
+      const producingFilter = producingIds.size > 0 ? producingIds : undefined
 
       for (const [groupId, poolIds] of entries) {
         const metrics = poolIds
           .map((id) => byId.get(canonicalPoolId(id)))
           .filter((m): m is PoolMetrics => m !== undefined)
         metricsByGroup.set(groupId, metrics)
-        const ranked = rankPools(metrics, dep.network).map((p) => {
+        const ranked = rankPools(metrics, dep.network, producingFilter).map((p) => {
           const sim = simById.get(p.id)
           const meta = devnetPoolMeta.get(p.id)
           if (!sim && !meta) return p
@@ -839,16 +835,17 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       }
 
       return { groups, metricsByGroup, poolIndex }
-    })
+    }
+    return fresh ? load() : cached(key, load)
   }
 
   async function findUserAccount(
     provider: VigilProvider,
     config: ProviderConfig,
     settings: VigilConfig,
-    session: WalletSession,
+    session: WalletIdentity,
   ): Promise<MatchedAccount | null> {
-    return cached(`acct:match:${session.address}`, async () => {
+    return cached(`acct:match:${sessionKey(session)}`, async () => {
       const { pubKeyHash } = deserializeAddress(session.address)
       if (!pubKeyHash) return null
       const dep = activeDeployment()
@@ -871,14 +868,10 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
           network: netInput,
           wallet: activeWallet?.wallet,
         })
-        const [status, utxos] = await Promise.all([
+        const [status, baseLovelace] = await Promise.all([
           account.status(),
-          provider.fetchAddressUTxOs(account.baseAddress).catch(() => []),
+          readAddressLovelace(provider, account.baseAddress),
         ])
-        const baseLovelace = utxos.reduce((sum, u) => {
-          const coin = u.output.amount.find((a) => a.unit === 'lovelace')?.quantity ?? '0'
-          return sum + BigInt(coin)
-        }, 0n)
 
         if (status.active) {
           return { account, params, groupId, status, baseLovelace, closed: false }
@@ -891,32 +884,23 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     })
   }
 
-  function buildSessionFromWallet(
-    id: string,
-    name: string,
-    walletNetId: number,
-    address: string,
-    lovelace: bigint,
-  ): WalletSession {
-    const dep = activeDeployment()
-    const expectedNetId = activeNetworkId()
-    const network: Network =
-      walletNetId === expectedNetId
-        ? dep.network
-        : walletNetId === 1
-          ? 'mainnet'
-          : 'preprod'
-    return { walletId: id, walletName: name, network, address, lovelace }
+  function walletNetwork(walletNetId: number): Network {
+    return walletNetId === activeNetworkId() ? activeDeployment().network : walletNetId === 1 ? 'mainnet' : 'preprod'
   }
 
   async function readWalletSession(id: string, name: string, wallet: ConnectedWallet): Promise<WalletSession> {
+    const seq = ++walletReadSeq
     const [walletNetId, address, lovelaceStr] = await Promise.all([
       wallet.getNetworkId(),
       wallet.getChangeAddress(),
       wallet.getLovelace(),
     ])
-    const s = buildSessionFromWallet(id, name, walletNetId, address, BigInt(lovelaceStr))
-    lastSession = s
+    const s: WalletSession = { walletId: id, walletName: name, network: walletNetwork(walletNetId), address, lovelace: BigInt(lovelaceStr) }
+    if (activeWallet?.wallet === wallet && seq > lastWalletRead) {
+      lastWalletRead = seq
+      if (lastSession && sessionKey(lastSession) !== sessionKey(s)) clearAccountCache()
+      lastSession = s
+    }
     return s
   }
 
@@ -927,31 +911,78 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
 
   function preparedKey(kind: TxKind, opts: BuildTxOptions): string {
     if (kind === 'open') return `open:${opts.groupId ?? ''}:${opts.poolId ?? ''}`
-    if (kind === 'deposit') return `deposit:${opts.lovelace?.toString() ?? ''}`
+    if (kind === 'deposit') {
+      const target = opts.depositTarget
+      return `deposit:${opts.lovelace ?? ''}:${target ? JSON.stringify([sessionKey(target), target.accountAddress]) : ''}`
+    }
     if (kind === 'reclaim') return `reclaim:${opts.lovelace === 'all' ? 'all' : (opts.lovelace?.toString() ?? '')}`
     return kind
   }
 
-  function requirePrepared(kind: TxKind, opts: BuildTxOptions): MeshBuiltTx {
+  function reviewExpiredError(message = REVIEW_EXPIRED_MESSAGE): Error {
+    const e = new Error(message)
+    e.name = REVIEW_EXPIRED
+    return e
+  }
+
+  function requirePrepared(kind: TxKind, opts: BuildTxOptions) {
     const key = preparedKey(kind, opts)
     if (preparedTx && preparedTx.key === key && preparedTx.gen === genFor('acct:')) {
-      return preparedTx.built
+      return preparedTx
     }
-    const e = new Error(REVIEW_EXPIRED_MESSAGE)
-    e.name = REVIEW_EXPIRED
-    throw e
+    throw reviewExpiredError()
+  }
+
+  function maxReclaimInputs(built: MeshBuiltTx) {
+    const walletInputs = new Set(built.selectedInputs.map((i) => `${i.txHash}#${i.outputIndex}`))
+    return built.inputs.filter((i) => !walletInputs.has(`${i.txHash}#${i.outputIndex}`))
+  }
+
+  function reclaimAmounts(built: MeshBuiltTx, requested: BuildTxOptions['lovelace']) {
+    if (requested === 'all' || requested === undefined) {
+      const grossLovelace = maxReclaimInputs(built).reduce((sum, input) => sum + input.value.lovelace, 0n)
+      const netLovelace = built.outputs.reduce((sum, out) => sum + out.value.lovelace, 0n)
+        - built.selectedInputs.reduce((sum, input) => sum + input.value.lovelace, 0n)
+      if (grossLovelace - built.fee !== netLovelace) throw new Error('Could not verify the withdrawal amounts.')
+      return { grossLovelace, netLovelace }
+    }
+    const grossLovelace = built.outputs.find((out) => out.label === 'reclaim')?.value.lovelace
+    if (grossLovelace !== requested) throw new Error('Could not verify the withdrawal amount.')
+    return { grossLovelace, netLovelace: grossLovelace - built.fee }
+  }
+
+  async function isDevnetOpenPoolEligible(config: ProviderConfig, provider: VigilProvider, groupId: string, poolId: string) {
+    const settings = await readSettings(provider, config)
+    const { groups } = await fetchGroupMetrics(config, settings, true)
+    const group = groups.find((g) => g.id === groupId)
+    const id = canonicalPoolId(poolId)
+    return group?.pools.some((p) => p.id === id && p.health === 'healthy') ?? false
+  }
+
+  async function checkDepositWallet(target: DepositTarget): Promise<void> {
+    const active = activeWallet
+    if (active?.id !== target.walletId) throw reviewExpiredError('Your wallet changed. Close this review.')
+    const [id, address] = await Promise.all([active.wallet.getNetworkId(), active.wallet.getChangeAddress()])
+    if (activeWallet !== active || address !== target.address ||
+        id !== activeNetworkId() || target.network !== activeDeployment().network) {
+      throw reviewExpiredError('Your wallet changed. Close this review.')
+    }
   }
 
   async function buildForKind(kind: TxKind, opts: BuildTxOptions): Promise<MeshBuiltTx> {
     const { config, provider } = requireReady()
-    if (!activeWallet) throw new Error('Connect a wallet first.')
-    const wallet = activeWallet.wallet
+    const active = activeWallet
+    if (!active) throw new Error('Connect a wallet first.')
+    const wallet = active.wallet
     const dep = activeDeployment()
     const netInput = await resolveNetworkInput(provider, config)
 
     if (kind === 'open') {
       if (!opts.groupId || !opts.poolId) {
         throw new Error('Group and pool are required to open an account.')
+      }
+      if (config.kind === 'yaci' && !(await isDevnetOpenPoolEligible(config, provider, opts.groupId, opts.poolId))) {
+        throw new Error('This pool is no longer eligible. Close this review and choose a group again.')
       }
       const address = await wallet.getChangeAddress()
       const { pubKeyHash } = deserializeAddress(address)
@@ -973,10 +1004,18 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       return acc.open(opts.poolId, wallet)
     }
 
-    const session = lastSession ?? (await readWalletSession(activeWallet.id, activeWallet.name, wallet))
+    const target = kind === 'deposit' ? opts.depositTarget : undefined
+    if (target) {
+      await checkDepositWallet(target)
+      if (activeWallet !== active) throw reviewExpiredError('Your wallet changed. Close this review.')
+    }
+    const session = target ?? lastSession ?? (await readWalletSession(active.id, active.name, wallet))
     const matched =
-      lastMatched ?? (await findUserAccount(provider, config, await readSettings(provider, config), session))
+      matchedFor(session) ?? (await findUserAccount(provider, config, await readSettings(provider, config), session))
     if (!matched) throw new Error('No Vigil account found for this wallet.')
+    if (target && (matched.closed || matched.account.baseAddress !== target.accountAddress)) {
+      throw new Error('Could not verify the deposit account. Close this review and try again.')
+    }
     const acc = new VigilAccount({
       params: matched.params,
       provider,
@@ -1070,7 +1109,8 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
         JSON.stringify({
           kind: pending.kind,
           txHash: pending.txHash,
-          lovelace: pending.lovelace !== undefined ? pending.lovelace.toString() : undefined,
+          lovelace: kind !== 'reclaim' ? lovelace?.toString() : undefined,
+          reclaimNetLovelace: kind === 'reclaim' ? lovelace?.toString() : undefined,
           uncertain: pending.uncertain,
         }),
       )
@@ -1209,6 +1249,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     return {
       network: dep.network,
       deployed: isDeploymentConfigured(dep),
+      ...(isDeploymentConfigured(dep) ? { feeBps: dep.feeBps } : {}),
       hasProvider: config !== null,
       providerLabel: config ? providerLabel(config) : null,
       ...(isDevnet
@@ -1299,7 +1340,8 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
         })
         activeDevnetTopUp = handle.topUp
         activeWallet = { id: DEVNET_WALLET_ID, name: mod.DEVNET_WALLET_SHORT_NAME, wallet: handle.wallet }
-        lastMatched = null
+        clearAccountCache()
+        lastSession = null
         preparedTx = null
         storage?.setItem(WALLET_STORAGE_KEY, JSON.stringify({ id: DEVNET_WALLET_ID, name: mod.DEVNET_WALLET_SHORT_NAME }))
         return readWalletSession(DEVNET_WALLET_ID, mod.DEVNET_WALLET_SHORT_NAME, handle.wallet)
@@ -1320,16 +1362,18 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       const name = info?.name ?? walletId
       activeDevnetTopUp = null
       activeWallet = { id: walletId, name, wallet }
-      lastMatched = null
+      clearAccountCache()
+      lastSession = null
       preparedTx = null
       storage?.setItem(WALLET_STORAGE_KEY, JSON.stringify({ id: walletId, name }))
       return readWalletSession(walletId, name, wallet)
     },
 
-    async getSession() {
+    async getSession({ restore = true } = {}) {
       if (activeWallet) {
         return readWalletSession(activeWallet.id, activeWallet.name, activeWallet.wallet)
       }
+      if (!restore) return null
       const raw = storage?.getItem(WALLET_STORAGE_KEY)
       if (!raw) return null
       try {
@@ -1350,24 +1394,27 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
           })
           activeDevnetTopUp = handle.topUp
           activeWallet = { id: DEVNET_WALLET_ID, name: mod.DEVNET_WALLET_SHORT_NAME, wallet: handle.wallet }
-          return readWalletSession(DEVNET_WALLET_ID, mod.DEVNET_WALLET_SHORT_NAME, handle.wallet)
+        } else {
+          if (!(await walletBridge.isEnabled(saved.id))) return null
+          const wallet = await walletBridge.enable(saved.id)
+          activeDevnetTopUp = null
+          activeWallet = { id: saved.id, name: saved.name ?? saved.id, wallet }
         }
-        if (!(await walletBridge.isEnabled(saved.id))) return null
-        const wallet = await walletBridge.enable(saved.id)
-        const name = saved.name ?? saved.id
-        activeDevnetTopUp = null
-        activeWallet = { id: saved.id, name, wallet }
-        return readWalletSession(saved.id, name, wallet)
       } catch {
         return null
       }
+      // Once restored, propagate a balance error just like an active-handle read.
+      // Retrying that read must not enable the wallet or run initial funding again.
+      return readWalletSession(activeWallet.id, activeWallet.name, activeWallet.wallet)
     },
 
     async getPendingTx() {
       const raw = storage?.getItem(PENDING_STORAGE_KEY)
       if (!raw) return null
       try {
-        const parsed = JSON.parse(raw) as { kind: TxKind; txHash: string; lovelace?: string; uncertain?: boolean }
+        const parsed = JSON.parse(raw) as {
+          kind: TxKind; txHash: string; lovelace?: string; reclaimNetLovelace?: string; uncertain?: boolean
+        }
         if (!parsed.kind || !parsed.txHash) return null
         // Once confirmed, never flip a transaction back to pending on a lagging provider read.
         if (confirmedTxs.has(parsed.txHash)) {
@@ -1375,10 +1422,12 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
           return null
         }
         if (parsed.uncertain) uncertainTxs.add(parsed.txHash)
+        // Older reclaim records stored the gross request. They have no net amount to restore.
+        const lovelace = parsed.kind === 'reclaim' ? parsed.reclaimNetLovelace : parsed.lovelace
         return {
           kind: parsed.kind,
           txHash: parsed.txHash,
-          lovelace: parsed.lovelace !== undefined ? BigInt(parsed.lovelace) : undefined,
+          lovelace: lovelace !== undefined ? BigInt(lovelace) : undefined,
           ...(parsed.uncertain ? { uncertain: true } : {}),
         }
       } catch {
@@ -1406,11 +1455,11 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       try {
         return await withDeadline(
           (async () => {
-            const [settings, block] = await Promise.all([
+            const [settings] = await Promise.all([
               readSettings(provider, config),
               readLatestBlock(provider),
             ])
-            const { groups } = await fetchGroupMetrics(config, settings, block.epoch)
+            const { groups } = await fetchGroupMetrics(config, settings)
             return groups
           })(),
           loadTimeoutMs,
@@ -1427,7 +1476,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       const dep = activeDeployment()
       try {
         return await withDeadline(
-          cached(`acct:delegation:${session.address}`, async () => {
+          cached(`acct:delegation:${sessionKey(session)}`, async () => {
             const [block, epochTiming] = await Promise.all([
               readLatestBlock(provider),
               readEpochTiming(provider, config),
@@ -1439,22 +1488,11 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
             if (stakeHash) {
               const isScript = !stakeCredentialHash && Boolean(stakeScriptCredentialHash)
               const rewardAddr = serializeRewardAddress(stakeHash, isScript, activeNetworkId())
-              let st: AccountStatus
-              try {
-                st = await fetchAccountStatus(provider, rewardAddr)
-              } catch (err) {
-                // Yaci Store occasionally answers HTTP 500 instead of 404 for an unregistered
-                // wallet stake key during a 1-block rollback; treat that yaci-only lookup as inactive.
-                if (config.kind === 'yaci' && hasHttpStatus(err, [500])) {
-                  st = { active: false, poolId: null, controlledStake: 0n, withdrawableRewards: 0n }
-                } else {
-                  throw err
-                }
-              }
+              const st = await fetchAccountStatus(provider, rewardAddr)
               if (st.poolId) {
                 const norm = canonicalPoolId(st.poolId)
                 const settings = await readSettings(provider, config).catch(() => null)
-                const groupData = settings ? await fetchGroupMetrics(config, settings, block.epoch).catch(() => null) : null
+                const groupData = settings ? await fetchGroupMetrics(config, settings).catch(() => null) : null
                 const fromGroup = groupData?.poolIndex.get(norm)
                 if (fromGroup) {
                   pool = fromGroup
@@ -1464,11 +1502,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
                     const [metrics] = await source.fetchPools([st.poolId])
                     pool = metrics ? mapPoolMetrics(metrics, dep.network) : null
                   } else {
-                    const fallback = mapPoolMetrics(syntheticDevnetMetrics(st.poolId, block.epoch), dep.network)
-                    const meta = devnetPoolMeta.get(norm)
-                    pool = meta
-                      ? { ...fallback, ticker: meta.ticker, name: meta.name, producing: meta.producing }
-                      : fallback
+                    throw new Error(DEVNET_POOL_METRICS_UNAVAILABLE)
                   }
                 }
               }
@@ -1495,18 +1529,20 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       const dep = activeDeployment()
       try {
         return await withDeadline(
-          cached(`acct:account:${session.address}`, async () => {
+          cached(`acct:account:${sessionKey(session)}`, async () => {
             const startAcctGen = genFor('acct:')
             const [settings, block] = await Promise.all([
               readSettings(provider, config),
               readLatestBlock(provider),
             ])
             const matched = await findUserAccount(provider, config, settings, session)
-            if (genFor('acct:') === startAcctGen) lastMatched = matched
+            if (genFor('acct:') === startAcctGen && (!lastSession || sessionKey(lastSession) === sessionKey(session))) {
+              lastMatched = matched ? { owner: sessionKey(session), match: matched } : null
+            }
             if (!matched) return null
 
             const [{ groups, metricsByGroup, poolIndex }, protoParams, metaEntries] = await Promise.all([
-              fetchGroupMetrics(config, settings, block.epoch),
+              fetchGroupMetrics(config, settings),
               readProtoParams(provider, block.epoch),
               safeMetadataEntries(config),
             ])
@@ -1601,16 +1637,16 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       const dep = activeDeployment()
       try {
         return await withDeadline(
-          cached(`acct:activity:${session.address}`, async () => {
-            const [settings, block] = await Promise.all([
+          cached(`acct:activity:${sessionKey(session)}`, async () => {
+            const [settings] = await Promise.all([
               readSettings(provider, config),
               readLatestBlock(provider),
             ])
-            const matched = lastMatched ?? (await findUserAccount(provider, config, settings, session))
+            const matched = matchedFor(session) ?? (await findUserAccount(provider, config, settings, session))
             if (!matched) return []
 
             const [{ poolIndex }, entries] = await Promise.all([
-              fetchGroupMetrics(config, settings, block.epoch),
+              fetchGroupMetrics(config, settings),
               safeMetadataEntries(config),
             ])
             const tickerFor = (poolId: string) => {
@@ -1668,8 +1704,9 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       preparedTx = null
       try {
         const built = await withDeadline(buildForKind(kind, opts), loadTimeoutMs, 'Building transaction')
+        const reclaim = kind === 'reclaim' ? reclaimAmounts(built, opts.lovelace) : undefined
         if (seq === buildSeq) {
-          preparedTx = { key, built, gen }
+          preparedTx = { key, built, gen, devnetOpen: kind === 'open' && config.kind === 'yaci' }
         }
         const feeOut = built.outputs.find((o) => o.label === 'treasuryFee')
         const withdrawnLovelace =
@@ -1683,6 +1720,7 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
           networkFeeLovelace: built.fee,
           vigilFeeLovelace: feeOut ? feeOut.value.lovelace : 0n,
           withdrawnLovelace,
+          ...(reclaim ? { reclaimAmounts: reclaim } : {}),
         }
       } catch (err) {
         throw formatBrowserProviderError(err, config, dep.network, 'build')
@@ -1690,19 +1728,51 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
     },
 
     async open(groupId, poolId) {
-      const built = requirePrepared('open', { groupId, poolId })
-      const res = await signAndSubmit('open', built)
+      const opts = { groupId, poolId }
+      const review = requirePrepared('open', opts)
+      if (review.devnetOpen) {
+        const { config, provider } = requireReady()
+        if (config.kind !== 'yaci' || requirePrepared('open', opts) !== review) throw reviewExpiredError()
+        const eligible = await withDeadline(
+          isDevnetOpenPoolEligible(config, provider, groupId, poolId),
+          loadTimeoutMs,
+          'Checking pool eligibility',
+        ).catch(() => null)
+        if (!eligible) {
+          if (preparedTx === review) preparedTx = null
+          const error = new Error(
+            eligible === false
+              ? 'The reviewed pool is no longer eligible. Nothing was sent. Close this review and choose a group again.'
+              : 'Vigil could not verify the reviewed pool is still eligible. Nothing was sent. Close this review and try again.',
+          )
+          error.name = DEVNET_OPEN_REVIEW_EXPIRED
+          throw error
+        }
+        // A provider change, cache invalidation, or newer review may have happened during the lookup.
+        requireReady()
+        if (requirePrepared('open', opts) !== review) throw reviewExpiredError()
+      }
+      const res = await signAndSubmit('open', review.built)
       lastMatched = null
       return res
     },
 
-    async deposit(lovelace) {
-      const built = requirePrepared('deposit', { lovelace })
-      return signAndSubmit('deposit', built, lovelace)
+    async deposit(lovelace, depositTarget) {
+      const opts = { lovelace, depositTarget }
+      const review = requirePrepared('deposit', opts)
+      if (depositTarget) {
+        await withDeadline(checkDepositWallet(depositTarget), loadTimeoutMs, 'Checking wallet').catch((error) => {
+          if (error instanceof Error && error.name === REVIEW_EXPIRED) throw error
+          throw reviewExpiredError('Could not verify your wallet. Close this review and try again.')
+        })
+        requireReady()
+        if (requirePrepared('deposit', opts) !== review) throw reviewExpiredError()
+      }
+      return signAndSubmit('deposit', review.built, lovelace)
     },
 
     async withdraw() {
-      const built = requirePrepared('withdraw', {})
+      const { built } = requirePrepared('withdraw', {})
       const withdrawn = built.parts.reduce(
         (sum, p) => (p.kind === 'withdrawal' && p.amount !== undefined ? sum + BigInt(p.amount) : sum),
         0n,
@@ -1713,14 +1783,36 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
       return signAndSubmit('withdraw', built, net)
     },
 
-    async reclaim(lovelace) {
-      const built = requirePrepared('reclaim', { lovelace })
-      const shown = lovelace === 'all' ? undefined : lovelace
-      return signAndSubmit('reclaim', built, shown)
+    async reclaim(lovelace, reviewed) {
+      const opts = { lovelace }
+      const prepared = requirePrepared('reclaim', opts)
+      const { built } = prepared
+      const amounts = reclaimAmounts(built, lovelace)
+      const rejectChangedBalance = () => {
+        if (preparedTx === prepared) preparedTx = null
+        throw reviewExpiredError(RECLAIM_BALANCE_CHANGED_MESSAGE)
+      }
+      if (reviewed && (amounts.grossLovelace !== reviewed.grossLovelace || amounts.netLovelace !== reviewed.netLovelace)) {
+        rejectChangedBalance()
+      }
+      if (lovelace === 'all') {
+        const { provider } = requireReady()
+        const inputs = maxReclaimInputs(built)
+        const address = inputs[0]?.address
+        if (!address) throw reviewExpiredError()
+        const current = await withDeadline(provider.fetchAddressUTxOs(address), loadTimeoutMs, 'Checking account balance')
+        if (requirePrepared('reclaim', opts) !== prepared) throw reviewExpiredError()
+        const currentIds = new Set(current.map((u) => `${u.input.txHash}#${u.input.outputIndex}`))
+        const currentGross = current.reduce((sum, u) =>
+          sum + BigInt(u.output.amount.find((asset) => asset.unit === 'lovelace')?.quantity ?? '0'), 0n)
+        if (currentGross !== amounts.grossLovelace || currentIds.size !== inputs.length ||
+          inputs.some((i) => !currentIds.has(`${i.txHash}#${i.outputIndex}`))) rejectChangedBalance()
+      }
+      return signAndSubmit('reclaim', built, amounts.netLovelace)
     },
 
     async close() {
-      const built = requirePrepared('close', {})
+      const { built } = requirePrepared('close', {})
       const res = await signAndSubmit('close', built)
       lastMatched = null
       return res

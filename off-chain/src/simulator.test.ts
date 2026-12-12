@@ -2,7 +2,12 @@ import { serializePoolId } from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
 import { createPoolSource } from "./node.js";
-import { decideRebalance, DEFAULT_OPTIMIZER_THRESHOLDS, scorePool } from "./optimizer.js";
+import {
+  checkPoolEligibility,
+  decideRebalance,
+  DEFAULT_OPTIMIZER_THRESHOLDS,
+  scorePool,
+} from "./optimizer.js";
 import { simulatorPoolSource } from "./pools.js";
 import {
   DEFAULT_DEVNET_SEED,
@@ -57,58 +62,51 @@ describe("PoolSimulator", () => {
     expect(simA.snapshot(12)).toHaveLength(32);
   });
 
-  it("keeps lead simulated pool first, then producing pools in margin order, then others across epochs", () => {
+  it("reports zero blocks, zero saturation, and zero return for non-producing pools, and ranks producing pools in margin order", () => {
     const pools = makeDevnetPools();
     const sim = new PoolSimulator(pools);
 
     for (const epoch of [6, 10, 25, 60]) {
       const snap = sim.snapshot(epoch);
-      const byTicker = new Map(snap.map((p) => [p.ticker, PoolSimulator.toPoolMetrics(p)]));
+      const byTicker = new Map(snap.map((p) => [p.ticker, p]));
 
-      for (const [group, tickers] of Object.entries(DEVNET_GROUP_TICKERS)) {
-        const lead = tickers[0]!;
-        const groupProducing = tickers.filter((t) =>
-          (PRODUCING_POOL_TICKERS as readonly string[]).includes(t),
-        );
-        const others = tickers.filter(
-          (t) => t !== lead && !groupProducing.includes(t),
-        );
-
-        const leadScore = scorePool(byTicker.get(lead)!);
-        const prodScores = groupProducing.map((t) => scorePool(byTicker.get(t)!));
-        const otherScores = others.map((t) => scorePool(byTicker.get(t)!));
-
-        expect(groupProducing.length, `${group} must have at least 2 producing pools`).toBeGreaterThanOrEqual(2);
-        // Lead simulated pool beats every producing pool.
-        for (const ps of prodScores) expect(leadScore).toBeGreaterThan(ps);
-        // Producing pools are strictly ordered (NORTH > TIDE > REEF > GULL).
-        for (let i = 0; i < prodScores.length - 1; i++) {
-          expect(prodScores[i]!).toBeGreaterThan(prodScores[i + 1]!);
+      for (const row of snap) {
+        if (!row.producing) {
+          expect(row.saturation, `${row.ticker} saturation`).toBe(0);
+          expect(row.retiringEpoch, `${row.ticker} retiringEpoch`).toBeNull();
+          expect(row.simState, `${row.ticker} simState`).toBe("healthy");
+          expect(row.recent.every((e) => e.blocks === 0 && e.delegatorReturn === 0)).toBe(true);
+          expect(
+            checkPoolEligibility(PoolSimulator.toPoolMetrics(row), DEFAULT_OPTIMIZER_THRESHOLDS),
+          ).toEqual({ code: "no_blocks", epochsWithoutBlocks: 2, liveEpochs: 2 });
+        } else {
+          expect(row.saturation).toBeGreaterThanOrEqual(0.05);
+          expect(row.saturation).toBeLessThanOrEqual(0.85);
         }
-        // Every producing pool beats every non-lead simulated pool.
-        const minProd = Math.min(...prodScores);
-        for (const os of otherScores) expect(minProd).toBeGreaterThan(os);
       }
 
-      // Healthy pools stay within 5%..85% saturation.
-      for (const p of snap) {
-        expect(p.saturation).toBeGreaterThanOrEqual(0.05);
-        expect(p.saturation).toBeLessThanOrEqual(0.85);
+      // Producing pools remain strictly ordered by return (NORTH > TIDE > REEF > GULL).
+      const prodScores = PRODUCING_POOL_TICKERS.map((t) =>
+        scorePool(PoolSimulator.toPoolMetrics(byTicker.get(t)!)),
+      );
+      for (let i = 0; i < prodScores.length - 1; i++) {
+        expect(prodScores[i]!).toBeGreaterThan(prodScores[i + 1]!);
       }
     }
   });
 
-  it("maps stopped, retiring, and saturated states so the optimizer moves to NORTH, then TIDE", () => {
+  it("opens on NORTH (core, solo) and REEF (green), moves off non-producing pools, and handles incidents", () => {
     const pools = makeDevnetPools();
     const sim = new PoolSimulator(pools);
-    const coreTickers = DEVNET_GROUP_TICKERS.core!;
     const idOf = (ticker: string) => sim.findPool(ticker)!.id;
 
-    const coreMetrics = (epoch: number) =>
-      sim
+    const groupMetrics = (group: string, epoch: number) => {
+      const tickers = DEVNET_GROUP_TICKERS[group]!;
+      return sim
         .snapshot(epoch)
-        .filter((p) => coreTickers.includes(p.ticker))
+        .filter((p) => tickers.includes(p.ticker))
         .map(PoolSimulator.toPoolMetrics);
+    };
 
     // Record real blocks for producing pools across epochs 8 and 9 so they pass liveEpochs=2.
     let height = 100;
@@ -120,51 +118,87 @@ describe("PoolSimulator", () => {
       }
     }
 
-    // Healthy start: undelegated account picks KELP; account on KELP stays.
-    expect(decideRebalance(coreMetrics(10), null, DEFAULT_OPTIMIZER_THRESHOLDS)).toEqual({
+    // Even though KELP, HELM, KEEL are listed first in their groups, new accounts start on NORTH, NORTH, REEF.
+    expect(decideRebalance(groupMetrics("core", 10), null, DEFAULT_OPTIMIZER_THRESHOLDS)).toEqual({
       action: "move",
-      poolId: idOf("KELP"),
+      poolId: idOf("NORTH"),
       reason: { code: "not_delegated" },
     });
-    expect(decideRebalance(coreMetrics(10), idOf("KELP"), DEFAULT_OPTIMIZER_THRESHOLDS).action).toBe(
+    expect(decideRebalance(groupMetrics("solo", 10), null, DEFAULT_OPTIMIZER_THRESHOLDS)).toEqual({
+      action: "move",
+      poolId: idOf("NORTH"),
+      reason: { code: "not_delegated" },
+    });
+    expect(decideRebalance(groupMetrics("green", 10), null, DEFAULT_OPTIMIZER_THRESHOLDS)).toEqual({
+      action: "move",
+      poolId: idOf("REEF"),
+      reason: { code: "not_delegated" },
+    });
+    expect(decideRebalance(groupMetrics("core", 10), idOf("NORTH"), DEFAULT_OPTIMIZER_THRESHOLDS).action).toBe(
       "stay",
     );
 
-    // Stopped KELP -> operator moves to NORTH with code `no_blocks`.
-    sim.setState("KELP", "stopped");
-    const stopMove = decideRebalance(coreMetrics(10), idOf("KELP"), DEFAULT_OPTIMIZER_THRESHOLDS);
-    expect(stopMove).toEqual({
+    // An account on a non-producing pool (KELP) is moved to NORTH through the normal no_blocks rule.
+    expect(decideRebalance(groupMetrics("core", 10), idOf("KELP"), DEFAULT_OPTIMIZER_THRESHOLDS)).toEqual({
       action: "move",
       poolId: idOf("NORTH"),
       reason: { code: "no_blocks", epochsWithoutBlocks: 2, liveEpochs: 2 },
     });
 
-    // Saturated KELP -> operator moves to NORTH with code `saturated`.
-    sim.setState("KELP", "saturated");
-    const satMove = decideRebalance(coreMetrics(10), idOf("KELP"), DEFAULT_OPTIMIZER_THRESHOLDS);
+    // Stopped NORTH -> operator moves to TIDE with code `no_blocks`.
+    sim.setState("NORTH", "stopped");
+    const stopMove = decideRebalance(groupMetrics("core", 10), idOf("NORTH"), DEFAULT_OPTIMIZER_THRESHOLDS);
+    expect(stopMove).toEqual({
+      action: "move",
+      poolId: idOf("TIDE"),
+      reason: { code: "no_blocks", epochsWithoutBlocks: 2, liveEpochs: 2 },
+    });
+
+    // Saturated NORTH -> operator moves to TIDE with code `saturated`.
+    sim.setState("NORTH", "saturated");
+    const satMove = decideRebalance(groupMetrics("core", 10), idOf("NORTH"), DEFAULT_OPTIMIZER_THRESHOLDS);
     expect(satMove.action).toBe("move");
     if (satMove.action === "move") {
-      expect(satMove.poolId).toBe(idOf("NORTH"));
+      expect(satMove.poolId).toBe(idOf("TIDE"));
       expect(satMove.reason.code).toBe("saturated");
     }
 
-    // Retiring KELP -> operator moves to NORTH with code `retiring` (retires in 2 epochs).
-    sim.setState("KELP", "retiring");
-    const retMove = decideRebalance(coreMetrics(10), idOf("KELP"), DEFAULT_OPTIMIZER_THRESHOLDS);
-    expect(retMove).toEqual({
-      action: "move",
-      poolId: idOf("NORTH"),
-      reason: { code: "retiring", retiringEpoch: 12 },
-    });
-
-    // Second incident on NORTH (retiring) -> operator moves to TIDE (next producing pool).
+    // Retiring NORTH -> operator moves to TIDE with code `retiring` (retires in 2 epochs).
     sim.setState("NORTH", "retiring");
-    const secondMove = decideRebalance(coreMetrics(10), idOf("NORTH"), DEFAULT_OPTIMIZER_THRESHOLDS);
-    expect(secondMove).toEqual({
+    const retMove = decideRebalance(groupMetrics("core", 10), idOf("NORTH"), DEFAULT_OPTIMIZER_THRESHOLDS);
+    expect(retMove).toEqual({
       action: "move",
       poolId: idOf("TIDE"),
       reason: { code: "retiring", retiringEpoch: 12 },
     });
+
+    // Flagging every producing pool in a group stays with no_eligible_pool (never falls back to KELP/HELM/KEEL).
+    sim.setState("TIDE", "stopped");
+    sim.setState("REEF", "saturated");
+    sim.setState("GULL", "retiring");
+    expect(decideRebalance(groupMetrics("core", 10), idOf("NORTH"), DEFAULT_OPTIMIZER_THRESHOLDS)).toEqual({
+      action: "stay",
+      reason: { code: "no_eligible_pool" },
+    });
+    expect(decideRebalance(groupMetrics("solo", 10), idOf("NORTH"), DEFAULT_OPTIMIZER_THRESHOLDS)).toEqual({
+      action: "stay",
+      reason: { code: "no_eligible_pool" },
+    });
+    expect(decideRebalance(groupMetrics("green", 10), idOf("REEF"), DEFAULT_OPTIMIZER_THRESHOLDS)).toEqual({
+      action: "stay",
+      reason: { code: "no_eligible_pool" },
+    });
+  });
+
+  it("refuses simulated incidents on non-producing pools", () => {
+    const pools = makeDevnetPools();
+    const sim = new PoolSimulator(pools);
+
+    for (const ticker of ["KELP", "HELM", "KEEL", "MAST"]) {
+      for (const state of ["stopped", "retiring", "saturated", "healthy"] as const) {
+        expect(() => sim.setState(ticker, state)).toThrow(/does not run a block-producing node/);
+      }
+    }
   });
 
   it("reports 0 blocks for producing pools until real blocks arrive, deduplicates by height, and honours stopped override", () => {
@@ -191,6 +225,8 @@ describe("PoolSimulator", () => {
     const stopped = sim.metricsFor(north, 10, 5);
     expect(stopped.recent[0]?.blocks).toBe(0);
     expect(stopped.recent[1]?.blocks).toBe(0);
+    expect(stopped.recent[0]?.delegatorReturn).toBe(0);
+    expect(stopped.recent[1]?.delegatorReturn).toBe(0);
   });
 
   it("replaces a rolled-back block when a height's block hash changes and retracts blocks above a shorter tip", () => {
@@ -246,7 +282,9 @@ describe("simulatorPoolSource and createPoolSource", () => {
 
     expect(res).toHaveLength(2);
     expect(res[0]!.ticker).toBe("KELP");
-    expect(res[0]!.fixedCost).toBe(170_000_000n);
+    expect(res[0]!.fixedCost).toBe(BigInt(sim.findPool("KELP")!.fixedCost));
+    expect(res[0]!.saturation).toBe(0);
+    expect(res[0]!.recent.every((e) => e.blocks === 0 && e.delegatorReturn === 0)).toBe(true);
     expect(res[1]!.ticker).toBe("NORTH");
     expect(res[1]!.margin).toBe(0.01);
   });
