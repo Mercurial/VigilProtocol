@@ -123,6 +123,20 @@ describe("devnet indexer health", () => {
     expect(log).not.toHaveBeenCalled();
   });
 
+  it("keeps the same stall open across a transport outage until the Store advances", () => {
+    const { sample, log } = setup();
+    sample(0, 10, 10);
+    sample(5, 11, 11);
+    expect(sample(120, 11, 35).state).toBe("stalled");
+    sample(125, null, 37);
+    expect(sample(145, null, 40).state).toBe("unreachable");
+    expect(sample(150, 11, null).state).toBe("stalled"); // No fresh node check yet.
+    expect(sample(175, 11, 51).state).toBe("stalled");
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(sample(180, 52, 52).state).toBe("ok");
+    expect(log).toHaveBeenCalledTimes(2);
+  });
+
   it("clears an outage on a successful read even if the node and Store are idle", () => {
     const { sample, log } = setup();
     sample(0, 10, 10);

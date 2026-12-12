@@ -1,21 +1,21 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { test } from "node:test";
-import { recoverStore } from "./recover-store.mjs";
+import { recoverStore, recoveryLock } from "./recover-store.mjs";
 
-async function fixture(t, { state = "stalled", stop = "close", blocks = [20, 28] } = {}) {
+async function fixture(t, { state = "stalled", stop = "close", blocks = [20, 28], tip = 10, node = 30, onStart } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "vigil-recovery-test-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   let time = 0;
   const actions = [];
   const store = createServer((req, res) => {
     if (actions.length === 1 && stop === "reset") return req.socket.destroy();
-    const height = actions.length === 2 ? (blocks.length > 1 ? blocks.shift() : blocks[0]) : 10;
+    const height = actions.length === 2 ? (blocks.length > 1 ? blocks.shift() : blocks[0]) : tip;
     res.end(JSON.stringify({ height }));
   });
   await new Promise((resolve) => store.listen(0, "127.0.0.1", resolve));
@@ -24,18 +24,21 @@ async function fixture(t, { state = "stalled", stop = "close", blocks = [20, 28]
   const server = createServer((req, res) => {
     if (req.url === "/health") return res.end(JSON.stringify({ indexer: { state, storeBlock: 10 } }));
     if (req.url.endsWith("/devnet/tip")) {
-      return res.end(JSON.stringify({ tips: [{ nodeName: "node-1", blockNumber: 30 }] }));
+      return res.end(JSON.stringify({ tips: [{ nodeName: "node-1", blockNumber: node }] }));
     }
     actions.push(`${req.method} ${req.url}`);
     if (stop === "close") {
       if (req.url.endsWith("/stop")) return store.close(() => res.end("OK"));
-      if (req.url.endsWith("/start")) return store.listen(port, "127.0.0.1", () => res.end("OK"));
+      if (req.url.endsWith("/start")) return store.listen(port, "127.0.0.1", () => onStart ? onStart(res) : res.end("OK"));
     }
     res.end("OK");
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => server.close());
-  const lock = join(dir, "lock");
+  // Suffix the real lock path so tests never interfere with a running devnet.
+  const suffix = `.${basename(dir)}`;
+  const lock = recoveryLock + suffix;
+  t.after(() => rmSync(lock, { recursive: true, force: true }));
   const run = () => recoverStore({
     lock,
     request: (url, init) => {
@@ -45,7 +48,7 @@ async function fixture(t, { state = "stalled", stop = "close", blocks = [20, 28]
     },
     now: () => time, wait: () => { time += 30_000; }, log: () => {},
   });
-  return { actions, run, lock };
+  return { actions, run, lock, suffix, store, storePort: port, adminPort: server.address().port };
 }
 
 test("overlapping recoveries issue just one stop/start pair across a real listener restart", async (t) => {
@@ -91,6 +94,74 @@ test("only one waiter takes over a dead PID after an abrupt exit", async (t) => 
   await Promise.all([run(), assert.rejects(run, /already running/)]);
   assert.equal(actions.length, 2);
   assert.equal(existsSync(lock), false);
+});
+
+// No real devnet ports: both child processes use the fixture's HTTP servers.
+function childRecovery(t, { suffix, storePort, adminPort }, tmp) {
+  const child = spawn(process.execPath, ["--input-type=module", "-e", `
+    import { recoverStore, recoveryLock } from "${new URL("./recover-store.mjs", import.meta.url)}";
+    await recoverStore({
+      lock: recoveryLock + process.argv[1],
+      log(message) { if (message.startsWith("Finishing")) process.send(message); },
+      request(url, init) {
+        const { pathname } = new URL(url);
+        const port = pathname === "/api/v1/blocks/latest" ? ${storePort} : ${adminPort};
+        return fetch("http://127.0.0.1:" + port + pathname, init);
+      },
+    }).catch(err => { process.send(err.message); process.exitCode = 1; });
+  `, suffix], { env: { TMPDIR: tmp }, stdio: ["ignore", "ignore", "inherit", "ipc"] });
+  t.after(() => { if (child.exitCode === null && !child.killed) child.kill("SIGKILL"); });
+  return child;
+}
+
+test("SIGINT defers until start settles; a retry from another TMPDIR cannot restart", { timeout: 5000 }, async (t) => {
+  const start = Promise.withResolvers();
+  const f = await fixture(t, { onStart: start.resolve });
+  const child = childRecovery(t, f, "/tmp/one");
+  const exit = once(child, "exit");
+  const reply = await start.promise;
+  const notice = once(child, "message");
+  child.kill("SIGINT");
+  assert.match((await notice)[0], /Finishing/);
+  const retry = childRecovery(t, f, "/tmp/two");
+  const retryExit = once(retry, "exit");
+  assert.match((await once(retry, "message"))[0], /already running/);
+  assert.equal((await retryExit)[0], 1);
+  reply.end("OK");
+  assert.equal((await exit)[0], 130);
+  assert.deepEqual(f.actions, ["POST /local-cluster/api/admin/yaci-store/stop", "POST /local-cluster/api/admin/yaci-store/start"]);
+  assert.equal(existsSync(f.lock), false);
+});
+
+for (const failure of ["SIGKILL", "lost response"]) {
+  test(`a ${failure} during start prevents immediate takeover`, { timeout: 5000 }, async (t) => {
+    const start = Promise.withResolvers();
+    const f = await fixture(t, { onStart: start.resolve });
+    const child = childRecovery(t, f, "/tmp/one");
+    const exit = once(child, "exit");
+    const reply = await start.promise;
+    if (failure === "SIGKILL") child.kill("SIGKILL");
+    else reply.destroy();
+    await exit;
+    await assert.rejects(f.run, /Try again in \d+ seconds/);
+    const [marker] = readdirSync(f.lock);
+    renameSync(join(f.lock, marker), join(f.lock, marker.split(".")[0] + ".0"));
+    await assert.rejects(f.run, /tip changed/); // Expired marker: fresh preflight sees progress.
+    assert.equal(f.actions.length, 2);
+  });
+}
+
+test("a confirmed refusal allows recovery of an already stopped Store", async (t) => {
+  const { actions, run, store } = await fixture(t, { state: "unreachable" });
+  await new Promise(resolve => store.close(resolve));
+  await run();
+  assert.equal(actions.length, 2);
+});
+
+test("an unreadable current tip is not a confirmed outage", async (t) => {
+  const { actions, run } = await fixture(t, { tip: "malformed", node: 10 });
+  await assert.rejects(run, /Cannot verify the Store tip/);
+  assert.deepEqual(actions, []);
 });
 
 test("does not stop a healthy or starting devnet", async (t) => {

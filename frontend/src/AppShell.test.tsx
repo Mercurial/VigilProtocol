@@ -932,7 +932,7 @@ describe('shell chrome', () => {
     expect(container.querySelector('.epochbar-left')).not.toBeNull()
   })
 
-  it('does not let a delayed delegation restore an alert after a healthy poll', async () => {
+  it('does not let a delayed delegation rewind the clock or restore an alert after a healthy poll', async () => {
     vi.useFakeTimers()
     const initial = deferred<Account | null>()
     await mount({ setup: { ...SETUP_PREPROD, isDevnet: true }, account: initial.promise })
@@ -940,13 +940,14 @@ describe('shell chrome', () => {
     vi.mocked(api.getDelegation).mockReturnValueOnce(pending.promise)
     await act(async () => initial.resolve(null))
     const timing = { epoch: 100, epochSlot: 59, epochLengthSec: 60, observedAtMs: Date.now() }
-    vi.mocked(api.getEpochTiming!).mockResolvedValue({ ...timing, indexerState: 'ok' })
+    vi.mocked(api.getEpochTiming!).mockResolvedValue({ ...timing, epoch: 103, epochSlot: 15, indexerState: 'ok' })
     await act(async () => vi.advanceTimersByTimeAsync(5_000))
     await act(async () => pending.resolve({
       pool: null, currentEpoch: 100, checkedAt: new Date().toISOString(),
       epochTiming: { ...timing, indexerState: 'stalled' },
     }))
     expect(container.querySelector('.banner')).toBeNull()
+    expect(container.querySelector('.epochbar-number')?.textContent).toBe('Epoch 103')
     expect(container.querySelector('.epochbar-left')).not.toBeNull()
   })
 

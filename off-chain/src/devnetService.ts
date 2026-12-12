@@ -147,7 +147,9 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
 
 // Compare raw tips, not the simulator's scan cursor (which can lag during backfill).
 export function createIndexerMonitor(now = () => performance.now(), log = console.warn) {
-  let state: "starting" | "ok" | "stalled" | "unreachable" = "starting";
+  let state: "starting" | "ok" | "stalled" = "starting";
+  // A transport failure can mask a stall, but a reply alone cannot resolve it.
+  let unreachable = false;
   let storeBlock: number | null = null;
   let nodeBlock: number | null = null;
   let hash: string | undefined;
@@ -157,18 +159,19 @@ export function createIndexerMonitor(now = () => performance.now(), log = consol
   let unavailableSince: number | null = null;
 
   function alert(problem: "stalled" | "unreachable") {
-    if (state === "ok") {
+    if (state === "ok" && !unreachable) {
       const reason = problem === "stalled"
         ? `Indexer stopped at block ${storeBlock}; the chain is advancing.`
         : "Indexer unreachable.";
       log(`[devnet-service] ${reason} In another terminal run: just devnet-recover-store`);
     }
-    state = problem;
+    if (problem === "unreachable") unreachable = true;
+    else state = "stalled";
   }
 
   function clear(height: number, advanced: boolean) {
-    if (state === "stalled" || state === "unreachable") {
-      const reason = advanced ? "advancing again" : state === "unreachable" ? "reachable again" : "near node-1";
+    if (state === "stalled" || unreachable) {
+      const reason = advanced ? "advancing again" : unreachable ? "reachable again" : "near node-1";
       log(`[devnet-service] Indexer ${reason} at block ${height}.`);
     }
     state = "ok";
@@ -185,10 +188,11 @@ export function createIndexerMonitor(now = () => performance.now(), log = consol
       unavailableSince = null;
       lastSampleAt = now();
       const advanced = storeBlock !== null && height > storeBlock;
-      if (advanced || state === "unreachable" ||
+      if (advanced || (unreachable && state !== "stalled") ||
           (state === "stalled" && nodeBlock !== null && Math.abs(nodeBlock - height) <= 3)) {
         clear(height, advanced);
       }
+      unreachable = false;
       if (height === storeBlock && blockHash === hash) return;
       storeBlock = height;
       hash = blockHash;
@@ -207,7 +211,7 @@ export function createIndexerMonitor(now = () => performance.now(), log = consol
       if (state !== "starting" && lastSampleAt - unchangedSince >= 90_000 &&
           height - nodeAtLastChange >= 10 && height - storeBlock >= 10) alert("stalled");
     },
-    status: () => ({ state, storeBlock, nodeBlock }),
+    status: () => ({ state: unreachable ? "unreachable" : state, storeBlock, nodeBlock }),
   };
 }
 

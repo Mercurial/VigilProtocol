@@ -289,9 +289,10 @@ export default function AppShell() {
   const syncDevnetClock = useCallback((timing: EpochTiming | null, source: 'health' | 'delegation' = 'health') => {
     const next = timing && epochClockFromTiming(timing)
     setDevnetTime((prev) => {
+      // Delegation can seed the clock, but may finish after a newer health poll.
+      if (source === 'delegation' && prev?.clock) return prev
       const clock = next ? steadyEpochClock(prev?.clock, next) : prev?.clock ?? null
       const epoch = timing?.epoch ?? prev?.epoch
-      // Delegation can finish after a newer health poll. It never owns the alert.
       const indexerState = source === 'health' ? timing?.indexerState ?? prev?.indexerState : prev?.indexerState
       return prev?.clock === clock && prev.epoch === epoch && prev.indexerState === indexerState
         ? prev : { clock, epoch, indexerState }
