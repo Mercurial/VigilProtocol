@@ -602,6 +602,20 @@ describe('Provider storage, devnet guards, and setup', () => {
 })
 
 describe.runIf(hasBundledBlueprint())('devnet pool snapshots and open eligibility (offline)', () => {
+  it('reads the indexer state from devnet health independently of service liveness', async () => {
+    const env = await setupFakeChain({})
+    const api = createLiveApi({
+      deployment: DEPLOYMENT, storage: env.storage, devnetServiceUrl: '/devnet-api',
+      getProviderConfig: () => ({ kind: 'yaci', url: 'http://127.0.0.1/api/v1' }),
+      createProvider: () => env.provider,
+      fetch: async (url) => {
+        expect(url).toBe('/devnet-api/health')
+        return Response.json({ ok: true, epoch: 100, epochSlot: 59, indexer: { state: 'stalled' } })
+      },
+    })
+    await expect(api.getEpochTiming!()).resolves.toMatchObject({ epoch: 100, epochSlot: 59, indexerState: 'stalled' })
+  })
+
   const keel: SerializedSimPool = {
     id: POOL_A, hash: POOL_A_HASH, ticker: 'KEEL', name: 'Keel Stake',
     producing: false, simState: 'healthy', retired: false, retiringEpoch: null,

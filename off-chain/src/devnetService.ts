@@ -152,6 +152,7 @@ export function createIndexerMonitor(now = () => performance.now(), log = consol
   let nodeBlock: number | null = null;
   let hash: string | undefined;
   let unchangedSince = 0;
+  let lastSampleAt = 0;
   let nodeAtLastChange: number | null = null;
   let unavailableSince: number | null = null;
 
@@ -165,6 +166,14 @@ export function createIndexerMonitor(now = () => performance.now(), log = consol
     state = problem;
   }
 
+  function clear(height: number, advanced: boolean) {
+    if (state === "stalled" || state === "unreachable") {
+      const reason = advanced ? "advancing again" : state === "unreachable" ? "reachable again" : "near node-1";
+      log(`[devnet-service] Indexer ${reason} at block ${height}.`);
+    }
+    state = "ok";
+  }
+
   return {
     store(height: number | null, blockHash?: string) {
       if (height === null) {
@@ -174,16 +183,16 @@ export function createIndexerMonitor(now = () => performance.now(), log = consol
         return;
       }
       unavailableSince = null;
-      if (height === storeBlock && blockHash === hash) return;
-      if (storeBlock !== null && height > storeBlock) {
-        if (state === "stalled" || state === "unreachable") {
-          log(`[devnet-service] Indexer advancing again at block ${height}.`);
-        }
-        state = "ok";
+      lastSampleAt = now();
+      const advanced = storeBlock !== null && height > storeBlock;
+      if (advanced || state === "unreachable" ||
+          (state === "stalled" && nodeBlock !== null && Math.abs(nodeBlock - height) <= 3)) {
+        clear(height, advanced);
       }
+      if (height === storeBlock && blockHash === hash) return;
       storeBlock = height;
       hash = blockHash;
-      unchangedSince = now();
+      unchangedSince = lastSampleAt;
       nodeAtLastChange = null;
     },
     node(height: number | null) {
@@ -191,7 +200,11 @@ export function createIndexerMonitor(now = () => performance.now(), log = consol
       if (height === null || storeBlock === null || unavailableSince !== null) return;
       // Start measuring node progress only *after* the current Store tip was seen.
       nodeAtLastChange ??= height;
-      if (state !== "starting" && now() - unchangedSince >= 90_000 &&
+      // A long historical scan can delay raw tip polls. Only a fresh, unchanged
+      // sample can prove the Store stayed put for the entire interval.
+      if (now() - lastSampleAt > 10_000) return;
+      if (state === "stalled" && Math.abs(height - storeBlock) <= 3) clear(storeBlock, false);
+      if (state !== "starting" && lastSampleAt - unchangedSince >= 90_000 &&
           height - nodeAtLastChange >= 10 && height - storeBlock >= 10) alert("stalled");
     },
     status: () => ({ state, storeBlock, nodeBlock }),

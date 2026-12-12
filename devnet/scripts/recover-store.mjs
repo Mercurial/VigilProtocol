@@ -1,3 +1,6 @@
+import { mkdirSync, rmdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isBlockHeight } from "./store-readiness.mjs";
 
@@ -5,8 +8,24 @@ const admin = "http://127.0.0.1:10000/local-cluster/api/admin";
 const latest = "http://127.0.0.1:8080/api/v1/blocks/latest";
 
 // Only the operator invokes this, from a second terminal. No admin route in the app.
-export async function recoverStore({ request = fetch, wait = sleep, now = Date.now, log = console.log } = {}) {
-  const get = (url) => request(url, { redirect: "error", signal: AbortSignal.timeout(3000) });
+export async function recoverStore(options = {}) {
+  // The DevKit is shared even when two terminals use different checkouts.
+  const lock = options.lock ?? join(tmpdir(), "vigil-devnet-recover-store.lock");
+  try {
+    mkdirSync(lock, { mode: 0o700 });
+  } catch (err) {
+    if (err.code === "EEXIST") throw new Error("A Store recovery is already running.");
+    throw err;
+  }
+  try {
+    await restart(options);
+  } finally {
+    rmdirSync(lock);
+  }
+}
+
+async function restart({ request = fetch, wait = sleep, now = () => performance.now(), log = console.log }) {
+  const get = (url, timeout = 3000) => request(url, { redirect: "error", signal: AbortSignal.timeout(timeout) });
   async function read(url) {
     const res = await get(url);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -40,9 +59,13 @@ export async function recoverStore({ request = fetch, wait = sleep, now = Date.n
 
   log("Stopping the local Yaci Store only…");
   await post("stop", 20_000);
-  // DevKit may report success even if the old process is still serving HTTP.
-  const down = await get(latest).then(() => false, (err) =>
-    ["ECONNREFUSED", "ECONNRESET", "UND_ERR_SOCKET"].includes(err.cause?.code));
+  // A dropped pooled connection isn't evidence of a stopped listener. Require
+  // a refused new connection, even if DevKit's stop endpoint returned 200.
+  let down = false;
+  for (let attempt = 0; attempt < 4 && !down; attempt++) {
+    if (attempt) await wait(200);
+    down = await get(latest, 1000).then(() => false, (err) => err.cause?.code === "ECONNREFUSED");
+  }
   if (!down) throw new Error("Could not verify that the Store stopped. Not starting a second copy.");
 
   log("Starting the Store and waiting for it to catch up…");

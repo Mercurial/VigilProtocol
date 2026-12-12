@@ -99,6 +99,48 @@ describe("devnet indexer health", () => {
     expect(log).toHaveBeenCalledTimes(2);
   });
 
+  it("does not infer a stall from node progress during a long historical scan", async () => {
+    let ms = 0;
+    const log = vi.fn();
+    const monitor = createIndexerMonitor(() => ms, log);
+    monitor.store(114);
+    const syncer = createBlockSyncer({
+      indexerBase: "http://fixture.invalid",
+      simulator: new PoolSimulator(makePools()),
+      onTip: monitor.store,
+      fetchImpl: async (url) => {
+        if (String(url).endsWith("/latest")) return Response.json({ height: 115 + ms / 1000 });
+        monitor.node(115 + ms / 1000);
+        ms += 1000;
+        return Response.json({});
+      },
+    });
+    await syncer.sync(); // 115 reads, one second each; no further /latest observation.
+    expect(ms).toBe(115_000);
+    expect(monitor.status().state).toBe("ok");
+    await syncer.sync();
+    expect(monitor.status().storeBlock).toBe(230);
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it("clears an outage on a successful read even if the node and Store are idle", () => {
+    const { sample, log } = setup();
+    sample(0, 10, 10);
+    sample(5, 11, 11);
+    sample(10, null, 11);
+    expect(sample(25, null, 11).state).toBe("unreachable");
+    expect(sample(30, 11, 11).state).toBe("ok");
+    expect(log).toHaveBeenLastCalledWith(expect.stringContaining("reachable again"));
+  });
+
+  it.each([10, 11])("clears a stall when the fresh tip is near the node after rollback to %i", (height) => {
+    const { sample } = setup();
+    sample(0, 10, 10);
+    sample(5, 11, 11, "old");
+    expect(sample(95, 11, 24, "old").state).toBe("stalled");
+    expect(sample(100, height, 12, "replacement").state).toBe("ok");
+  });
+
   it("restarts the clock on hash replacement and rollback", () => {
     const { sample, log } = setup();
     sample(0, 10, 10);

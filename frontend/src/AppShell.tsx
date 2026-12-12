@@ -286,12 +286,13 @@ export default function AppShell() {
     }
   }, [])
 
-  const syncDevnetClock = useCallback((timing: EpochTiming | null) => {
+  const syncDevnetClock = useCallback((timing: EpochTiming | null, source: 'health' | 'delegation' = 'health') => {
     const next = timing && epochClockFromTiming(timing)
     setDevnetTime((prev) => {
       const clock = next ? steadyEpochClock(prev?.clock, next) : prev?.clock ?? null
       const epoch = timing?.epoch ?? prev?.epoch
-      const indexerState = timing?.indexerState ?? prev?.indexerState
+      // Delegation can finish after a newer health poll. It never owns the alert.
+      const indexerState = source === 'health' ? timing?.indexerState ?? prev?.indexerState : prev?.indexerState
       return prev?.clock === clock && prev.epoch === epoch && prev.indexerState === indexerState
         ? prev : { clock, epoch, indexerState }
     })
@@ -314,7 +315,7 @@ export default function AppShell() {
     const readDelegation = () => api.getDelegation(s).then((delegation) => {
       if (!current()) return
       setDelegationLoad({ state: 'ready', data: delegation })
-      if (delegation.epochTiming) syncDevnetClock(delegation.epochTiming)
+      if (delegation.epochTiming) syncDevnetClock(delegation.epochTiming, 'delegation')
     }, (e) => {
       if (current()) setDelegationLoad({ state: 'error', message: safeErrorMessage(e) })
     })
