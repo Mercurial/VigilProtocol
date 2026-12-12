@@ -12,11 +12,11 @@ export function storeHasCaughtUp(store, node, target) {
 export function createStartupGuard() {
   let first;
   let previous;
-  let attempted = false;
+  let attempts = 0;
   return {
-    get attempted() { return attempted; },
+    get attempts() { return attempts; },
     shouldRestart(node, store, agree, now = performance.now()) {
-      if (attempted) return false;
+      if (attempts >= 2) return false;
       if (!agree || !isBlockHeight(node) || !(store === null || isBlockHeight(store))) {
         first = undefined;
         return false;
@@ -26,7 +26,10 @@ export function createStartupGuard() {
       previous = node;
       if (advancing && now - first.now >= 60_000 && node - first.node >= 10 &&
           (store === null || node - store >= 10)) {
-        attempted = true; // Consume the single attempt even if the restart fails.
+        attempts++;
+        // The verifier awaits recovery. Start a new window at its next sample,
+        // never counting restart time or pre-restart lag toward another attempt.
+        first = previous = undefined;
         return true;
       }
       return false;

@@ -28,11 +28,11 @@ test("healthy and slow-but-advancing indexers never trigger startup recovery", (
   }
 });
 
-test("60s stuck or refused with advancing nodes triggers one attempt, never two", () => {
+test("a freeze or refused connection needs a new 60s window per attempt", () => {
   for (const height of [100, null]) {
     const guard = createStartupGuard();
     for (let sec = 0; sec <= 360; sec += 3) {
-      assert.equal(guard.shouldRestart(100 + sec / 3, height, true, sec * 1000), sec === 60);
+      assert.equal(guard.shouldRestart(100 + sec / 3, height, true, sec * 1000), sec === 60 || sec === 123);
     }
   }
 });
@@ -75,6 +75,40 @@ test("only the startup verifier restarts and it rechecks all tips once after a l
     assert.equal(finalTips, phase ? 5 : 0);
   }
 });
+
+for (const stalls of [1, 2, 3]) {
+  test(`startup with ${stalls} indexer stall(s) respects the two-attempt limit`, async (t) => {
+    t.mock.method(console, "log", () => {});
+    const errors = [];
+    t.mock.method(console, "error", (message) => errors.push(message));
+    const producers = ["A", "B", "C", "D"].map(ticker => ({ ticker, poolHash: ticker, poolId: ticker }));
+    const attempts = [];
+    let ms = 0, frozen = 5;
+    const node = () => 10 + Math.floor(ms / 3000);
+    const result = await verifyChain({
+      meta: { producers }, apiUrl: "http://localhost:8080/api/v1", timeoutSec: 360, phase: "--startup",
+      now: () => ms, wait: async (delay) => { ms += delay; }, tip: () => ({ block: node() }),
+      request: async (url) => {
+        // Each restart catches up, but a new stall can precede the second completed epoch.
+        if (url.endsWith("/latest")) return Response.json({ height: frozen, epoch: attempts.length === stalls ? 3 : 2 });
+        const h = Number(url.split("/").at(-1));
+        return Response.json({ slot_leader: producers[h % 4].ticker, epoch: h <= 4 ? 1 : 2 });
+      },
+      restart: async ({ startupHeight }) => {
+        assert.equal(startupHeight, frozen);
+        attempts.push(ms);
+        ms += 9000;
+        frozen = node();
+      },
+    });
+    assert.deepEqual(attempts, stalls === 1 ? [60_000] : [60_000, 129_000]);
+    assert.equal(result, stalls <= 2);
+    if (stalls === 3) {
+      assert.equal(ms, 360_000);
+      assert.match(errors[0], /failed after 360s: .*indexerLag=.*Indexer restarts attempted: 2\./);
+    } else assert.deepEqual(errors, []);
+  });
+}
 
 test("one invalid producer height prevents success even with every pool forging", async (t) => {
   t.mock.method(console, "log", () => {});

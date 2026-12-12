@@ -249,7 +249,7 @@ export async function verifyChain({
     const sampledAt = now();
     if (sampledAt >= deadline) break;
     if (startup?.shouldRestart(node1Tip, rawHeight, agree, sampledAt)) {
-      console.log("The nodes are advancing but the indexer has not kept up for 60s. Restarting it once.");
+      console.log(`The nodes are advancing but the indexer has not kept up for 60s. Restarting it (attempt ${startup.attempts}/2).`);
       try {
         await restart({ startupHeight: rawHeight, log: () => {} });
         recheck = true;
@@ -270,7 +270,7 @@ export async function verifyChain({
     await wait(3000);
   }
 
-  const note = startup?.attempted ? " An indexer restart was attempted." : "";
+  const note = startup ? ` Indexer restarts attempted: ${startup.attempts}.` : "";
   console.error(`✗ One-chain check failed after ${timeoutSec}s: ${lastSummary}.${note}`);
   return false;
 }

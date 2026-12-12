@@ -29,7 +29,7 @@ async function fixture(t, { state = "stalled", stop = "close", blocks = [20, 28]
   const actions = [];
   const store = createServer((req, res) => {
     if (actions.length === 1 && stop === "reset") return req.socket.destroy();
-    const height = actions.length === 2 ? (blocks.length > 1 ? blocks.shift() : blocks[0]) : tip;
+    const height = actions.length >= 2 ? (blocks.length > 1 ? blocks.shift() : blocks[0]) : tip;
     res.end(JSON.stringify({ height }));
   });
   await new Promise((resolve) => store.listen(0, "127.0.0.1", resolve));
@@ -62,7 +62,9 @@ async function fixture(t, { state = "stalled", stop = "close", blocks = [20, 28]
     },
     now: () => time, wait: () => { time += 30_000; }, log: () => {},
   });
-  return { actions, run, lock, suffix, store, storePort: port, adminPort: server.address().port };
+  return { actions, run, lock, suffix, store, storePort: port, adminPort: server.address().port,
+    moveNodeTo(height) { node = height; },
+  };
 }
 
 test("overlapping recoveries issue just one stop/start pair across a real listener restart", async (t) => {
@@ -170,7 +172,7 @@ for (const failure of ["SIGKILL", "lost response"]) {
     await assert.rejects(f.run, /Try again in \d+ seconds/);
     const [marker] = readdirSync(f.lock);
     renameSync(join(f.lock, marker), join(f.lock, marker.split(".")[0] + ".0"));
-    await assert.rejects(f.run, /The indexer has moved or caught up/); // Expired marker: fresh preflight sees progress.
+    await assert.rejects(f.run, { message: "The indexer has moved or caught up. Nothing restarted." }); // Expired marker: fresh preflight sees progress.
     assert.equal(f.actions.length, 2);
   });
 }
@@ -184,7 +186,9 @@ test("a confirmed refusal allows recovery of an already stopped Store", async (t
 
 test("an unreadable current tip is not a confirmed outage", async (t) => {
   const { actions, run } = await fixture(t, { tip: "malformed", node: 10 });
-  await assert.rejects(run, /Cannot verify the indexer tip.*If the warning stays, restart just dev/);
+  await assert.rejects(run, {
+    message: "Cannot verify the indexer tip. Nothing restarted. If the warning stays, restart just dev.",
+  });
   assert.deepEqual(actions, []);
 });
 
@@ -213,13 +217,23 @@ test("a 200 start without movement or catch-up times out", async (t) => {
 
 test("startup can recover before the service exists, but rechecks the local tip before stopping", async (t) => {
   const f = await fixture(t, { state: "starting" });
-  await assert.rejects(f.run(9), /The indexer has moved or caught up/);
+  await assert.rejects(f.run(9), { message: "The indexer has moved or caught up. Nothing restarted." });
   assert.deepEqual(f.actions, []);
   await f.run(10);
   assert.equal(f.actions.length, 2);
 });
 
-test("a failed startup recovery cannot cause a restart loop", async (t) => {
+test("a clean startup recovery leaves no cooldown on the next guarded restart", async (t) => {
+  const f = await fixture(t, { state: "starting", blocks: [20, 28, 28, 40, 49] });
+  await f.run(10);
+  assert.equal(existsSync(f.lock), false);
+  f.moveNodeTo(50);
+  await f.run(28);
+  assert.equal(existsSync(f.lock), false);
+  assert.deepEqual(f.actions.map(action => action.split("/").pop()), ["stop", "start", "stop", "start"]);
+});
+
+test("a verification timeout releases the lock for one fresh startup attempt, not a loop", async (t) => {
   const guard = createStartupGuard();
   const f = await fixture(t, { state: "starting", blocks: [10] });
   for (let sec = 0; sec <= 360; sec += 3) {
@@ -227,6 +241,7 @@ test("a failed startup recovery cannot cause a restart loop", async (t) => {
       await assert.rejects(f.run(10), /within 90 seconds/);
     }
   }
-  assert.equal(guard.attempted, true);
-  assert.equal(f.actions.length, 2);
+  assert.equal(guard.attempts, 2);
+  assert.equal(f.actions.length, 4);
+  assert.equal(existsSync(f.lock), false);
 });
