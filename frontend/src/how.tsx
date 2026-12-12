@@ -8,7 +8,6 @@ import {
   DEPOSIT_LOVELACE,
   EXAMPLE_FEE_LOVELACE,
   EXAMPLE_REWARDS_LOVELACE,
-  MIN_WITHDRAWAL_FEE,
   SMALL_EXAMPLE_FEE_LOVELACE,
   SMALL_EXAMPLE_REWARDS_LOVELACE,
 } from './lib/constants'
@@ -143,7 +142,7 @@ export function How() {
           <div className="hsec-head">
             <h2>The fee</h2>
             <p>The fee is rounded up in the withdrawal transaction. Deposits, ADA withdrawals and pool moves carry no Vigil fee.</p>
-            <p>A non-zero fee is at least about <Ada short lovelace={MIN_WITHDRAWAL_FEE} />, the smallest payment Cardano allows. Withdrawing <Ada short lovelace={SMALL_REWARDS} /> of rewards pays about <Ada short lovelace={smallFee} />, so small balances are better left to grow. Withdrawing nothing carries no Vigil fee.</p>
+            <p>A non-zero fee must meet Cardano’s minimum of about 1.15 ADA. Withdrawing <Ada short lovelace={SMALL_REWARDS} /> of rewards pays <Ada lovelace={smallFee} />, so small balances are better left to grow. Withdrawing nothing carries no Vigil fee.</p>
           </div>
           <div className="hpanel hreceipt">
             <p className="hreceipt-title">Example withdrawal</p>
