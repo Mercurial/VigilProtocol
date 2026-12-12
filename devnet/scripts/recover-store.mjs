@@ -1,4 +1,4 @@
-import { mkdirSync, rmdirSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, renameSync, rmdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -7,20 +7,52 @@ import { isBlockHeight } from "./store-readiness.mjs";
 const admin = "http://127.0.0.1:10000/local-cluster/api/admin";
 const latest = "http://127.0.0.1:8080/api/v1/blocks/latest";
 
-// Only the operator invokes this, from a second terminal. No admin route in the app.
-export async function recoverStore(options = {}) {
-  // The DevKit is shared even when two terminals use different checkouts.
-  const lock = options.lock ?? join(tmpdir(), "vigil-devnet-recover-store.lock");
+// Publish the lock and its PID together: rename cannot replace a nonempty directory.
+function acquire(lock) {
+  const claim = mkdtempSync(`${lock}.`);
+  const busy = new Error("A Store recovery is already running.");
   try {
-    mkdirSync(lock, { mode: 0o700 });
+    mkdirSync(join(claim, String(process.pid)));
+    try {
+      renameSync(claim, lock);
+    } catch (err) {
+      if (err.code !== "EEXIST" && err.code !== "ENOTEMPTY") throw err;
+      const [owner] = readdirSync(lock);
+      if (!/^[1-9]\d*$/.test(owner)) throw busy;
+      let dead = false;
+      try { process.kill(Number(owner), 0); } catch (e) { dead = e.code === "ESRCH"; }
+      if (!dead) throw busy;
+      // Remove only the dead PID marker, never a competing waiter's new lock.
+      try {
+        rmdirSync(join(lock, owner));
+        renameSync(claim, lock);
+      } catch { throw busy; }
+    }
   } catch (err) {
-    if (err.code === "EEXIST") throw new Error("A Store recovery is already running.");
+    rmSync(claim, { recursive: true, force: true });
     throw err;
   }
+  return () => {
+    renameSync(lock, claim);
+    rmSync(claim, { recursive: true });
+  };
+}
+
+// Only the operator invokes this, from a second terminal. No admin route in the app.
+export async function recoverStore(options = {}) {
+  const release = acquire(options.lock ?? join(tmpdir(), "vigil-devnet-recover-store.lock"));
+  function interrupt(signal) {
+    release();
+    process.exit(signal === "SIGINT" ? 130 : 143);
+  }
+  process.once("SIGINT", interrupt);
+  process.once("SIGTERM", interrupt);
   try {
     await restart(options);
   } finally {
-    rmdirSync(lock);
+    process.off("SIGINT", interrupt);
+    process.off("SIGTERM", interrupt);
+    release();
   }
 }
 

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -33,8 +35,9 @@ async function fixture(t, { state = "stalled", stop = "close", blocks = [20, 28]
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => server.close());
+  const lock = join(dir, "lock");
   const run = () => recoverStore({
-    lock: join(dir, "lock"),
+    lock,
     request: (url, init) => {
       const { pathname } = new URL(url);
       const target = pathname === "/api/v1/blocks/latest" ? port : server.address().port;
@@ -42,13 +45,52 @@ async function fixture(t, { state = "stalled", stop = "close", blocks = [20, 28]
     },
     now: () => time, wait: () => { time += 30_000; }, log: () => {},
   });
-  return { actions, run };
+  return { actions, run, lock };
 }
 
 test("overlapping recoveries issue just one stop/start pair across a real listener restart", async (t) => {
   const { actions, run } = await fixture(t);
   await Promise.all([run(), assert.rejects(run, /already running/)]);
   assert.deepEqual(actions, ["POST /local-cluster/api/admin/yaci-store/stop", "POST /local-cluster/api/admin/yaci-store/start"]);
+});
+
+// Hold a real cross-process lock without making any HTTP requests.
+async function owner(t, lock) {
+  const child = spawn(process.execPath, ["--input-type=module", "-e", `
+    import { recoverStore } from "${new URL("./recover-store.mjs", import.meta.url)}";
+    await recoverStore({ lock: process.argv[1], request() {
+      process.send("locked");
+      return new Promise(resolve => setTimeout(resolve, 10_000));
+    }});
+  `, lock], { stdio: ["ignore", "ignore", "inherit", "ipc"] });
+  t.after(() => { if (!child.killed) child.kill("SIGKILL"); });
+  await once(child, "message");
+  return (signal) => {
+    const exit = once(child, "exit");
+    child.kill(signal);
+    return exit;
+  };
+}
+
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  test(`a live owner excludes another process and releases on ${signal}`, async (t) => {
+    const { run, actions, lock } = await fixture(t);
+    const stop = await owner(t, lock);
+    await assert.rejects(run, /already running/);
+    assert.deepEqual(actions, []);
+    await stop(signal);
+    assert.equal(existsSync(lock), false);
+  });
+}
+
+test("only one waiter takes over a dead PID after an abrupt exit", async (t) => {
+  const { run, actions, lock } = await fixture(t);
+  const stop = await owner(t, lock);
+  await stop("SIGKILL");
+  assert.equal(existsSync(lock), true);
+  await Promise.all([run(), assert.rejects(run, /already running/)]);
+  assert.equal(actions.length, 2);
+  assert.equal(existsSync(lock), false);
 });
 
 test("does not stop a healthy or starting devnet", async (t) => {
