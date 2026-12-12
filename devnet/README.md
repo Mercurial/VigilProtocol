@@ -15,6 +15,7 @@ root; see [docs/development.md](../docs/development.md#run-the-local-stack).
 |---|---|
 | `just test` | Starts a throwaway devnet, runs `integration.test.mjs` against it and always tears it down. Skips and passes if `yaci-devkit` isn't installed. |
 | `just dev` | Starts a devnet that stays up and writes its connection details to `../.env`. Ctrl-C to stop. |
+| `just devnet-recover-store` (repository root) | Restarts a stalled or unreachable indexer on the full local stack without resetting the chain. |
 | `just clean` | Stops the devnet and clears the connection details from `../.env`. |
 | `just build` | Does nothing; a devnet has nothing to build. |
 

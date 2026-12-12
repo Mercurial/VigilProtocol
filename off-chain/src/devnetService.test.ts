@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   createBlockSyncer,
+  createIndexerMonitor,
   DEVNET_ROLLBACK_WINDOW_BLOCKS,
   startDevnetService,
 } from "./devnetService.js";
@@ -57,6 +58,71 @@ async function listen(server: Server): Promise<string> {
   if (!addr || typeof addr === "string") throw new Error("Expected TCP address");
   return `http://127.0.0.1:${addr.port}`;
 }
+
+describe("devnet indexer health", () => {
+  function setup() {
+    let ms = 0;
+    const log = vi.fn();
+    const monitor = createIndexerMonitor(() => ms, log);
+    function sample(seconds: number, store: number | null, node: number | null, hash?: string) {
+      ms = seconds * 1000;
+      monitor.store(store, hash);
+      monitor.node(node);
+      return monitor.status();
+    }
+    return { sample, log };
+  }
+
+  it("requires Store progress to arm and ignores an idle or unknown node", () => {
+    const { sample, log } = setup();
+    sample(0, null, 1);
+    sample(30, 1, 10);
+    expect(sample(150, 1, 40).state).toBe("starting");
+    expect(sample(160, 41, 41).state).toBe("ok");
+    expect(sample(300, 41, 41).state).toBe("ok");
+    expect(sample(320, 41, null).state).toBe("ok");
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it("requires both 90 seconds and 10 new node blocks, then reports and clears once", () => {
+    const { sample, log } = setup();
+    sample(0, 2901, 2901);
+    sample(5, 2902, 2902);
+    expect(sample(94, 2902, 2912).state).toBe("ok");
+    expect(sample(95, 2902, 2911).state).toBe("ok");
+    expect(sample(96, 2902, 2912)).toEqual({ state: "stalled", storeBlock: 2902, nodeBlock: 2912 });
+    sample(130, 2902, 2930);
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("just devnet-recover-store"));
+    expect(sample(145, 2931, 2931).state).toBe("ok");
+    sample(150, 2933, 2934);
+    expect(log).toHaveBeenCalledTimes(2);
+  });
+
+  it("restarts the clock on hash replacement and rollback", () => {
+    const { sample, log } = setup();
+    sample(0, 10, 10);
+    sample(5, 11, 12, "old");
+    sample(90, 11, 30, "replacement");
+    sample(110, 11, 45, "replacement");
+    sample(120, 10, 50);
+    expect(sample(190, 10, 80).state).toBe("ok");
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes sustained outages from transient failures and retains the last height", () => {
+    const { sample, log } = setup();
+    sample(0, 10, 10);
+    sample(5, 11, 11);
+    expect(sample(10, null, 12).state).toBe("ok");
+    sample(12, 12, 12);
+    sample(15, null, 13);
+    expect(sample(30, null, 16)).toEqual({ state: "unreachable", storeBlock: 12, nodeBlock: 16 });
+    sample(50, null, 22);
+    expect(sample(60, 23, 23).state).toBe("ok");
+    expect(log).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe("devnetService block sync and HTTP headers", () => {
   const cleanup: Array<() => Promise<void> | void> = [];

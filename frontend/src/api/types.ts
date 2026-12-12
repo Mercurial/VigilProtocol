@@ -55,6 +55,7 @@ export interface WalletSession {
 }
 
 export interface EpochTiming {
+  indexerState?: 'starting' | 'ok' | 'stalled' | 'unreachable'
   epoch: number
   epochSlot: number
   epochLengthSec: number

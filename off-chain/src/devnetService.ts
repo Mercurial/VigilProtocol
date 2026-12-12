@@ -145,6 +145,59 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.end(body);
 }
 
+// Compare raw tips, not the simulator's scan cursor (which can lag during backfill).
+export function createIndexerMonitor(now = () => performance.now(), log = console.warn) {
+  let state: "starting" | "ok" | "stalled" | "unreachable" = "starting";
+  let storeBlock: number | null = null;
+  let nodeBlock: number | null = null;
+  let hash: string | undefined;
+  let unchangedSince = 0;
+  let nodeAtLastChange: number | null = null;
+  let unavailableSince: number | null = null;
+
+  function alert(problem: "stalled" | "unreachable") {
+    if (state === "ok") {
+      const reason = problem === "stalled"
+        ? `Indexer stopped at block ${storeBlock}; the chain is advancing.`
+        : "Indexer unreachable.";
+      log(`[devnet-service] ${reason} In another terminal run: just devnet-recover-store`);
+    }
+    state = problem;
+  }
+
+  return {
+    store(height: number | null, blockHash?: string) {
+      if (height === null) {
+        unavailableSince ??= now();
+        // Ignore brief request failures and never suggest restarting during bootstrap.
+        if (state !== "starting" && now() - unavailableSince >= 15_000) alert("unreachable");
+        return;
+      }
+      unavailableSince = null;
+      if (height === storeBlock && blockHash === hash) return;
+      if (storeBlock !== null && height > storeBlock) {
+        if (state === "stalled" || state === "unreachable") {
+          log(`[devnet-service] Indexer advancing again at block ${height}.`);
+        }
+        state = "ok";
+      }
+      storeBlock = height;
+      hash = blockHash;
+      unchangedSince = now();
+      nodeAtLastChange = null;
+    },
+    node(height: number | null) {
+      nodeBlock = height;
+      if (height === null || storeBlock === null || unavailableSince !== null) return;
+      // Start measuring node progress only *after* the current Store tip was seen.
+      nodeAtLastChange ??= height;
+      if (state !== "starting" && now() - unchangedSince >= 90_000 &&
+          height - nodeAtLastChange >= 10 && height - storeBlock >= 10) alert("stalled");
+    },
+    status: () => ({ state, storeBlock, nodeBlock }),
+  };
+}
+
 export type BlockSyncState = {
   currentEpoch: number;
   epochSlot: number;
@@ -164,6 +217,7 @@ export function createBlockSyncer(options: {
   isStopped?: () => boolean;
   fetchImpl?: typeof fetch;
   rollbackWindow?: number;
+  onTip?: (height: number | null, hash?: string) => void;
 }): {
   sync: () => Promise<void>;
   state: () => BlockSyncState;
@@ -181,18 +235,20 @@ export function createBlockSyncer(options: {
 
   async function scan(): Promise<void> {
     try {
-      const latestRes = await fetchImpl(`${base}/blocks/latest`, {
+      const latest = await fetchImpl(`${base}/blocks/latest`, {
         signal: AbortSignal.timeout(5_000),
-      });
-      if (!latestRes.ok) return;
-      const latest = (await latestRes.json()) as LatestBlockRaw;
+      }).then((res) => res.ok ? res.json() as Promise<LatestBlockRaw> : null).catch(() => null);
+      const height = latest?.height;
+      if (!latest || typeof height !== "number" || !Number.isSafeInteger(height) || height <= 0) {
+        options.onTip?.(null);
+        return;
+      }
+      options.onTip?.(height, latest.hash);
       if (typeof latest.epoch === "number") currentEpoch = latest.epoch;
       if (typeof latest.epoch_slot === "number") epochSlot = latest.epoch_slot;
       if (typeof latest.time === "number" && latest.time > 0) {
         slotTimeMs = latest.time * 1000;
       }
-      const height = typeof latest.height === "number" ? latest.height : 0;
-      if (height <= 0) return;
 
       if (height < lastScannedHeight) {
         options.simulator.retractBlocksAbove(height);
@@ -286,7 +342,9 @@ export async function startDevnetService(options: DevnetServiceOptions): Promise
   let stopped = false;
   let topupQueue: Promise<void> = Promise.resolve();
 
+  const indexer = createIndexerMonitor();
   const blockSyncer = createBlockSyncer({
+    onTip: indexer.store,
     indexerBase,
     simulator,
     isStopped: () => stopped,
@@ -424,6 +482,7 @@ export async function startDevnetService(options: DevnetServiceOptions): Promise
         ...meta.producers.map((p) => querySocketTipBlock(meta, p.socketPath)),
       ]);
       if (stopped) return;
+      indexer.node(node1Block);
       const validProducerBlocks = producerBlocks.filter((b): b is number => b !== null);
       if (node1Block === null || validProducerBlocks.length === 0) return;
       const maxProducerBlock = Math.max(...validProducerBlocks);
@@ -457,7 +516,8 @@ export async function startDevnetService(options: DevnetServiceOptions): Promise
     try {
       if (req.method === "GET" && pathname === "/health") {
         sendJson(res, 200, {
-          ok: true,
+          ok: true, // Service liveness; the Store is monitored independently.
+          indexer: indexer.status(),
           epoch: currentEpoch,
           epochSlot,
           epochLengthSec: config.epochLengthSec,
