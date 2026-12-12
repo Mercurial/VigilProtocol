@@ -97,6 +97,73 @@ describe("devnet indexer health", () => {
     }
   });
 
+  it("uses a fresh node-first sample even after a failed poll or a one-block rollback", () => {
+    let ms = 0;
+    const monitor = createIndexerMonitor(() => ms, vi.fn(), true);
+    monitor.store(100);
+    monitor.node(100);
+    ms = 20_000;
+    monitor.store(100);
+    ms = 25_000;
+    monitor.store(null);
+    ms = 30_000;
+    monitor.node(115);
+    ms = 30_100;
+    monitor.store(100);
+    expect(monitor.status().state).toBe("catchingUp");
+    ms = 35_100;
+    monitor.store(101);
+    expect(monitor.status().state).toBe("catchingUp");
+    monitor.node(101);
+    monitor.store(100);
+    monitor.node(109);
+    expect(monitor.status().state).toBe("ok");
+    ms += 100;
+    monitor.store(99);
+    expect(monitor.status().state).toBe("catchingUp");
+  });
+
+  it.each(["node", "store"])("keeps fresh pairs honest with %s first in every launch mode", (first) => {
+    for (const verified of [true, false]) for (const monitored of [true, false]) {
+      let ms = 0;
+      const monitor = createIndexerMonitor(() => ms, vi.fn(), verified, monitored);
+      let previous = 0;
+      const pair = (seconds: number, store: number | null, node: number) => {
+        ms = seconds * 1000;
+        if (first === "node") {
+          if (monitored) monitor.node(node);
+          ms += 100;
+          monitor.store(store);
+        } else {
+          monitor.store(store);
+          ms += 100;
+          if (monitored) monitor.node(node);
+        }
+        const { state } = monitor.status();
+        if (store !== null) {
+          if (monitored && node - store >= 10) expect(state).not.toBe("ok");
+          if (store > previous) expect(state).not.toBe("stalled");
+          previous = store;
+        }
+        return state;
+      };
+      pair(0, 99, 99);
+      pair(5, 100, 100);
+      pair(20, 100, 100);
+      pair(25, null, 105);
+      pair(30, 100, 115);
+      pair(35, 101, 116);
+      pair(40, 100, 110);
+      pair(135, 100, 150);
+      pair(140, null, 152);
+      pair(155, null, 160);
+      pair(160, 100, 163);
+      pair(165, 110, 165);
+      pair(180, 168, 170);
+      expect(pair(210, 185, 187)).toBe("ok");
+    }
+  });
+
   it("requires Store progress to arm and ignores an idle or unknown node", () => {
     const { sample, log } = setup();
     sample(0, null, 1);

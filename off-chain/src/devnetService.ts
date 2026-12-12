@@ -160,6 +160,7 @@ export function createIndexerMonitor(
   let hash: string | undefined;
   let unchangedSince = 0;
   let lastSampleAt = 0;
+  let lastNodeAt = 0;
   let nodeAtLastChange: number | null = null;
   let unavailableSince: number | null = null;
 
@@ -184,6 +185,22 @@ export function createIndexerMonitor(
     state = "ok";
   }
 
+  // Either timer can finish a fresh pair. Never infer a stall from time spent
+  // backfilling history, or from a node sample before the 90s boundary.
+  function compareTips() {
+    if (!monitorNode || unavailableSince !== null || storeBlock === null || nodeBlock === null ||
+        Math.abs(lastSampleAt - lastNodeAt) >= 10_000) return;
+    nodeAtLastChange ??= nodeBlock;
+    const lag = nodeBlock - storeBlock;
+    if (lag >= 10) catchingUp = true;
+    if (Math.abs(lag) <= 3) {
+      catchingUp = false;
+      if (state === "stalled") clear(storeBlock, false);
+    }
+    if (state !== "starting" && Math.min(lastSampleAt, lastNodeAt) - unchangedSince >= 90_000 &&
+        nodeBlock - nodeAtLastChange >= 10 && lag >= 10) alert("stalled");
+  }
+
   return {
     store(height: number | null, blockHash?: string) {
       if (height === null) {
@@ -196,32 +213,20 @@ export function createIndexerMonitor(
       if (state === "starting" && chainVerified) state = "ok";
       lastSampleAt = now();
       const advanced = storeBlock !== null && height > storeBlock;
-      if (advanced || (unreachable && state !== "stalled") ||
-          (state === "stalled" && nodeBlock !== null && Math.abs(nodeBlock - height) <= 3)) {
-        clear(height, advanced);
-      }
+      if (advanced || (unreachable && state !== "stalled")) clear(height, advanced);
       unreachable = false;
-      if (height === storeBlock && blockHash === hash) return;
-      storeBlock = height;
-      hash = blockHash;
-      unchangedSince = lastSampleAt;
-      nodeAtLastChange = null;
+      if (height !== storeBlock || blockHash !== hash) {
+        storeBlock = height;
+        hash = blockHash;
+        unchangedSince = lastSampleAt;
+        nodeAtLastChange = null;
+      }
+      compareTips();
     },
     node(height: number | null) {
       nodeBlock = height;
-      if (height === null || storeBlock === null || unavailableSince !== null) return;
-      // Start measuring node progress only *after* the current Store tip was seen.
-      nodeAtLastChange ??= height;
-      // A long historical scan can delay raw tip polls. Only a fresh, unchanged
-      // sample can prove the Store stayed put for the entire interval.
-      if (now() - lastSampleAt >= 10_000) return;
-      if (height - storeBlock >= 10) catchingUp = true;
-      if (Math.abs(height - storeBlock) <= 3) {
-        catchingUp = false;
-        if (state === "stalled") clear(storeBlock, false);
-      }
-      if (state !== "starting" && lastSampleAt - unchangedSince >= 90_000 &&
-          height - nodeAtLastChange >= 10 && height - storeBlock >= 10) alert("stalled");
+      lastNodeAt = now();
+      compareTips();
     },
     status: () => ({
       state: unreachable ? "unreachable" : catchingUp && state === "ok" ? "catchingUp" : state,
