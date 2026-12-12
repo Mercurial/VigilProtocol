@@ -262,7 +262,8 @@ logging, and polls with a 15 s timeout per attempt, retrying any error or
 timeout until the step's deadline and reporting the last value or error on
 failure. Wallet top-ups run one at a time, each waiting until the previous one
 is indexed, and Settings proposals use a 30 s TTL. Indexer freezes under heavy
-CPU load remain a Yaci Store limitation.
+CPU load remain a Yaci Store limitation. `just dev` now reports these freezes,
+and `just devnet-recover-store` restarts the indexer.
 
 Later, the CLI's `waitForTx` and `waitUntil` in `off-chain/src/node.ts` also
 gave each attempt its own timeout and retry, so a stalled request no longer

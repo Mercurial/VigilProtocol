@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   createBlockSyncer,
+  createIndexerMonitor,
   DEVNET_ROLLBACK_WINDOW_BLOCKS,
   startDevnetService,
 } from "./devnetService.js";
@@ -57,6 +58,261 @@ async function listen(server: Server): Promise<string> {
   if (!addr || typeof addr === "string") throw new Error("Expected TCP address");
   return `http://127.0.0.1:${addr.port}`;
 }
+
+describe("devnet indexer health", () => {
+  function setup(chainVerified = false, monitorNode = true) {
+    let ms = 0;
+    const log = vi.fn();
+    const monitor = createIndexerMonitor(() => ms, log, chainVerified, monitorNode);
+    function sample(seconds: number, store: number | null, node: number | null, hash?: string) {
+      ms = seconds * 1000;
+      monitor.store(store, hash);
+      if (monitorNode) monitor.node(node);
+      return monitor.status();
+    }
+    return { sample, log };
+  }
+
+  it.each([
+    { verified: true, monitored: true }, { verified: false, monitored: true },
+    { verified: true, monitored: false }, { verified: false, monitored: false },
+  ])("exits each indexer state (verified=$verified, node checks=$monitored)", ({ verified, monitored }) => {
+    const { sample } = setup(verified, monitored);
+    const recovering = monitored ? "catchingUp" : "ok";
+    const stalled = monitored ? "stalled" : "ok";
+    const steps: [number, number | null, number, string][] = [
+      // Seconds, Store, node-1, expected state. An unmonitored service never sees node-1.
+      [0, null, 99, "starting"], [1, 99, 99, verified ? "ok" : "starting"], [5, 100, 100, "ok"],
+      [10, null, 100, "ok"], [25, null, 115, "unreachable"],
+      [30, 100, 115, recovering], [35, 110, 130, recovering], [40, 122, 145, recovering],
+      [50, 145, 146, "ok"], [60, 145, 160, recovering], [140, 145, 180, stalled],
+      [145, null, 180, stalled], [160, null, 185, "unreachable"], [165, 145, 188, stalled],
+      [170, 152, 190, recovering], [175, 190, 192, "ok"],
+    ];
+    for (const [seconds, store, node, expected] of steps) {
+      const status = sample(seconds, store, node);
+      expect(status.state, `at ${seconds}s`).toBe(expected);
+      if (monitored && store !== null && node - store >= 10) expect(status.state).not.toBe("ok");
+      if (!monitored) expect(status.nodeBlock).toBeNull();
+    }
+  });
+
+  it("uses a fresh node-first sample even after a failed poll or a one-block rollback", () => {
+    let ms = 0;
+    const monitor = createIndexerMonitor(() => ms, vi.fn(), true);
+    monitor.store(100);
+    monitor.node(100);
+    ms = 20_000;
+    monitor.store(100);
+    ms = 25_000;
+    monitor.store(null);
+    ms = 30_000;
+    monitor.node(115);
+    ms = 30_100;
+    monitor.store(100);
+    expect(monitor.status().state).toBe("catchingUp");
+    ms = 35_100;
+    monitor.store(101);
+    expect(monitor.status().state).toBe("catchingUp");
+    monitor.node(101);
+    monitor.store(100);
+    monitor.node(109);
+    expect(monitor.status().state).toBe("ok");
+    ms += 100;
+    monitor.store(99);
+    expect(monitor.status().state).toBe("catchingUp");
+  });
+
+  it.each(["node", "store"])("latches fresh lag through brief failed reads with %s first", (first) => {
+    let ms = 0;
+    const log = vi.fn();
+    const monitor = createIndexerMonitor(() => ms, log, true);
+    monitor.node(100);
+    for (ms of [0, 5_000, 10_000, 15_000, 20_000, 25_000]) monitor.store(100);
+    ms = 30_000;
+    if (first === "node") monitor.node(115);
+    else monitor.store(null);
+    ms = 30_100;
+    if (first === "node") monitor.store(null);
+    else monitor.node(115);
+    expect(monitor.status().state).toBe("catchingUp");
+    ms = 35_000;
+    monitor.store(null);
+    for (ms of [40_200, 45_000, 50_000, 55_000, 60_000]) {
+      monitor.store(100);
+      expect(monitor.status().state).toBe("catchingUp");
+    }
+    ms = 60_100;
+    monitor.node(130);
+    expect(monitor.status().state).toBe("catchingUp");
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it.each(["node", "store"])("keeps fresh pairs honest with %s first in every launch mode", (first) => {
+    for (const verified of [true, false]) for (const monitored of [true, false]) {
+      let ms = 0;
+      const monitor = createIndexerMonitor(() => ms, vi.fn(), verified, monitored);
+      let previous = 0;
+      const pair = (seconds: number, store: number | null, node: number) => {
+        ms = seconds * 1000;
+        if (first === "node") {
+          if (monitored) monitor.node(node);
+          ms += 100;
+          monitor.store(store);
+        } else {
+          monitor.store(store);
+          ms += 100;
+          if (monitored) monitor.node(node);
+        }
+        const { state } = monitor.status();
+        if (store !== null) {
+          if (monitored && node - store >= 10) expect(state).not.toBe("ok");
+          if (store > previous) expect(state).not.toBe("stalled");
+          previous = store;
+        }
+        return state;
+      };
+      pair(0, 99, 99);
+      pair(5, 100, 100);
+      pair(20, 100, 100);
+      pair(25, null, 105);
+      pair(30, 100, 115);
+      pair(35, 101, 116);
+      pair(40, 100, 110);
+      pair(135, 100, 150);
+      pair(140, null, 152);
+      pair(155, null, 160);
+      pair(160, 100, 163);
+      pair(165, 110, 165);
+      pair(180, 168, 170);
+      expect(pair(210, 185, 187)).toBe("ok");
+    }
+  });
+
+  it("requires Store progress to arm and ignores an idle or unknown node", () => {
+    const { sample, log } = setup();
+    sample(0, null, 1);
+    sample(30, 1, 10);
+    expect(sample(150, 1, 40).state).toBe("starting");
+    expect(sample(160, 41, 41).state).toBe("ok");
+    expect(sample(300, 41, 41).state).toBe("ok");
+    expect(sample(320, 41, null).state).toBe("ok");
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it("arms on the first valid tip when the launcher has already verified the chain", () => {
+    const { sample } = setup(true);
+    expect(sample(0, null, 100).state).toBe("starting");
+    expect(sample(5, 100, 100).state).toBe("ok");
+    expect(sample(95, 100, 145).state).toBe("stalled");
+  });
+
+  it("stays in catch-up until a fresh node observation is within three blocks", () => {
+    const { sample, log } = setup();
+    sample(0, 10, 10);
+    sample(5, 11, 11);
+    expect(sample(95, 11, 50).state).toBe("stalled");
+    expect(sample(100, 12, 51).state).toBe("catchingUp");
+    expect(sample(105, 30, null).state).toBe("catchingUp");
+    expect(sample(110, 50, 53).state).toBe("ok");
+    expect(log).toHaveBeenCalledTimes(2);
+  });
+
+  it("requires both 90 seconds and 10 new node blocks, then reports and clears once", () => {
+    const { sample, log } = setup();
+    sample(0, 2901, 2901);
+    sample(5, 2902, 2902);
+    expect(sample(94, 2902, 2912).state).toBe("catchingUp");
+    expect(sample(95, 2902, 2911).state).toBe("catchingUp");
+    expect(sample(96, 2902, 2912)).toEqual({ state: "stalled", storeBlock: 2902, nodeBlock: 2912 });
+    sample(130, 2902, 2930);
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("just devnet-recover-store"));
+    expect(sample(145, 2931, 2931).state).toBe("ok");
+    sample(150, 2933, 2934);
+    expect(log).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not infer a stall from node progress during a long historical scan", async () => {
+    let ms = 0;
+    const log = vi.fn();
+    const monitor = createIndexerMonitor(() => ms, log);
+    monitor.store(114);
+    const syncer = createBlockSyncer({
+      indexerBase: "http://fixture.invalid",
+      simulator: new PoolSimulator(makePools()),
+      onTip: monitor.store,
+      fetchImpl: async (url) => {
+        if (String(url).endsWith("/latest")) return Response.json({ height: 115 + ms / 1000 });
+        monitor.node(115 + ms / 1000);
+        ms += 1000;
+        return Response.json({});
+      },
+    });
+    await syncer.sync(); // 115 reads, one second each; no further /latest observation.
+    expect(ms).toBe(115_000);
+    expect(monitor.status().state).toBe("ok");
+    await syncer.sync();
+    expect(monitor.status().storeBlock).toBe(230);
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it("keeps the same stall open across a transport outage until the Store advances", () => {
+    const { sample, log } = setup();
+    sample(0, 10, 10);
+    sample(5, 11, 11);
+    expect(sample(120, 11, 35).state).toBe("stalled");
+    sample(125, null, 37);
+    expect(sample(145, null, 40).state).toBe("unreachable");
+    expect(sample(150, 11, null).state).toBe("stalled"); // No fresh node check yet.
+    expect(sample(175, 11, 51).state).toBe("stalled");
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(sample(180, 52, 52).state).toBe("ok");
+    expect(log).toHaveBeenCalledTimes(2);
+  });
+
+  it("clears an outage on a successful read even if the node and Store are idle", () => {
+    const { sample, log } = setup();
+    sample(0, 10, 10);
+    sample(5, 11, 11);
+    sample(10, null, 11);
+    expect(sample(25, null, 11).state).toBe("unreachable");
+    expect(sample(30, 11, 11).state).toBe("ok");
+    expect(log).toHaveBeenLastCalledWith(expect.stringContaining("reachable again"));
+  });
+
+  it.each([10, 11])("clears a stall when the fresh tip is near the node after rollback to %i", (height) => {
+    const { sample } = setup();
+    sample(0, 10, 10);
+    sample(5, 11, 11, "old");
+    expect(sample(95, 11, 24, "old").state).toBe("stalled");
+    expect(sample(100, height, 12, "replacement").state).toBe("ok");
+  });
+
+  it("restarts the clock on hash replacement and rollback", () => {
+    const { sample, log } = setup();
+    sample(0, 10, 10);
+    sample(5, 11, 12, "old");
+    sample(90, 11, 30, "replacement");
+    sample(110, 11, 45, "replacement");
+    sample(120, 10, 50);
+    expect(sample(190, 10, 80).state).toBe("catchingUp");
+    expect(log).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes sustained outages from transient failures and retains the last height", () => {
+    const { sample, log } = setup();
+    sample(0, 10, 10);
+    sample(5, 11, 11);
+    expect(sample(10, null, 12).state).toBe("ok");
+    sample(12, 12, 12);
+    sample(15, null, 13);
+    expect(sample(30, null, 16)).toEqual({ state: "unreachable", storeBlock: 12, nodeBlock: 16 });
+    sample(50, null, 22);
+    expect(sample(60, 23, 23).state).toBe("ok");
+    expect(log).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe("devnetService block sync and HTTP headers", () => {
   const cleanup: Array<() => Promise<void> | void> = [];
