@@ -188,11 +188,13 @@ export function createIndexerMonitor(
   // Either timer can finish a fresh pair. Never infer a stall from time spent
   // backfilling history, or from a node sample before the 90s boundary.
   function compareTips() {
-    if (!monitorNode || unavailableSince !== null || storeBlock === null || nodeBlock === null ||
+    if (!monitorNode || storeBlock === null || nodeBlock === null ||
         Math.abs(lastSampleAt - lastNodeAt) >= 10_000) return;
-    nodeAtLastChange ??= nodeBlock;
     const lag = nodeBlock - storeBlock;
     if (lag >= 10) catchingUp = true;
+    // A recent tip can still show lag during failed reads, but not recovery or a stall.
+    if (unavailableSince !== null) return;
+    nodeAtLastChange ??= nodeBlock;
     if (Math.abs(lag) <= 3) {
       catchingUp = false;
       if (state === "stalled") clear(storeBlock, false);

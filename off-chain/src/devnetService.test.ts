@@ -123,6 +123,31 @@ describe("devnet indexer health", () => {
     expect(monitor.status().state).toBe("catchingUp");
   });
 
+  it.each(["node", "store"])("latches fresh lag through brief failed reads with %s first", (first) => {
+    let ms = 0;
+    const log = vi.fn();
+    const monitor = createIndexerMonitor(() => ms, log, true);
+    monitor.node(100);
+    for (ms of [0, 5_000, 10_000, 15_000, 20_000, 25_000]) monitor.store(100);
+    ms = 30_000;
+    if (first === "node") monitor.node(115);
+    else monitor.store(null);
+    ms = 30_100;
+    if (first === "node") monitor.store(null);
+    else monitor.node(115);
+    expect(monitor.status().state).toBe("catchingUp");
+    ms = 35_000;
+    monitor.store(null);
+    for (ms of [40_200, 45_000, 50_000, 55_000, 60_000]) {
+      monitor.store(100);
+      expect(monitor.status().state).toBe("catchingUp");
+    }
+    ms = 60_100;
+    monitor.node(130);
+    expect(monitor.status().state).toBe("catchingUp");
+    expect(log).not.toHaveBeenCalled();
+  });
+
   it.each(["node", "store"])("keeps fresh pairs honest with %s first in every launch mode", (first) => {
     for (const verified of [true, false]) for (const monitored of [true, false]) {
       let ms = 0;
