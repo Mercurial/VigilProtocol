@@ -295,6 +295,7 @@ export default function AppShell() {
     })
   }, [])
 
+  const isDevnet = Boolean(setup.isDevnet)
   const refresh = useCallback(async (s: WalletSession, quiet = false, force = false) => {
     if (!mounted.current || !sameWallet(sessionRef.current, s)) return
     const context = contextGeneration.current
@@ -306,15 +307,16 @@ export default function AppShell() {
       setLoad({ state: 'loading' })
       setDelegationLoad({ state: 'loading' })
     }
-    // The wallet's own stake key is unrelated to the Vigil account's script credential.
-    // This lookup only decorates the UI; its failure or latency can't block account actions.
-    void api.getDelegation(s).then((delegation) => {
+    // Never wait on wallet delegation. On Yaci, avoid competing with the script's
+    // local-state query: only the no-account views need the wallet stake key.
+    const readDelegation = () => api.getDelegation(s).then((delegation) => {
       if (!current()) return
       setDelegationLoad({ state: 'ready', data: delegation })
       if (delegation.epochTiming) syncDevnetClock(delegation.epochTiming)
     }, (e) => {
       if (current()) setDelegationLoad({ state: 'error', message: safeErrorMessage(e) })
     })
+    if (!isDevnet) void readDelegation()
     try {
       const [groups, account, activity] = await Promise.all([
         api.getGroups().catch((e) => {
@@ -333,15 +335,19 @@ export default function AppShell() {
         openingGroup.current = undefined
       }
       setLoad({ state: 'ready', data: { groups, account, activity } })
+      if (isDevnet) {
+        // Don't show a pre-open wallet result again when the user reclaims.
+        if (account) setDelegationLoad({ state: 'loading' })
+        else void readDelegation()
+      }
     } catch (e) {
       if (current()) setLoad({ state: 'error', message: safeErrorMessage(e) })
     } finally {
       if (current()) refreshing.current = false
     }
-  }, [syncDevnetClock])
+  }, [isDevnet, syncDevnetClock])
 
   const targetNetwork = setup.network
-  const isDevnet = Boolean(setup.isDevnet)
   const liveBlocked = !setup.deployed || !setup.hasProvider
 
   const track = useCallback((tx: PendingTx) => {
@@ -716,7 +722,7 @@ export default function AppShell() {
           {compact && networkBadge}
           <h1 className="mainbar-title">{title}</h1>
           <div className="mainbar-right">
-            <EpochBar clock={epochClock} epoch={isDevnet ? devnetTime?.epoch ?? currentEpoch : currentEpoch} />
+            <EpochBar clock={epochClock} epoch={isDevnet ? devnetTime?.epoch ?? headerAccount?.currentEpoch ?? currentEpoch : currentEpoch} />
             {!isDevnet && (
               <span className="mainbar-provider">
                 <Button size="sm" variant="ghost" onClick={() => setProviderOpen(true)}>{providerLabel}</Button>

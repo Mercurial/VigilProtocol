@@ -862,6 +862,46 @@ describe('shell chrome', () => {
     await act(async () => button!.click())
   }
 
+  it('keeps public wallet delegation independent of a slow account read', async () => {
+    const account = deferred<Account>()
+    await mount({ account: account.promise })
+    expect(api.getDelegation).toHaveBeenCalledExactlyOnceWith(SESSION_PREPROD)
+    await act(async () => account.resolve(makeAccount()))
+  })
+
+  it('queries the devnet wallet stake key only after finding no account, including after reclaim', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(api, 'invalidateCache').mockImplementation(() => {})
+    const poll = () => act(async () => vi.advanceTimersByTimeAsync(8_000))
+    const initial = deferred<Account | null>()
+    await mount({ setup: { ...SETUP_PREPROD, isDevnet: true }, account: initial.promise })
+    expect(api.getDelegation).not.toHaveBeenCalled()
+    await act(async () => initial.resolve(null))
+    expect(api.getDelegation).toHaveBeenCalledExactlyOnceWith(SESSION_PREPROD)
+    expect(container.querySelector('.poolhead-ticker')?.textContent).toBe('GRADA')
+
+    vi.mocked(api.getAccount)
+      .mockResolvedValueOnce(makeAccount({ currentEpoch: 276 }))
+      .mockResolvedValueOnce(makeAccount({ status: 'closed' }))
+    await poll()
+    expect(container.querySelector('.epochbar-number')?.textContent).toBe('Epoch 276')
+    await poll()
+    expect(api.getAccount).toHaveBeenCalledTimes(3)
+    expect(api.getDelegation).toHaveBeenCalledTimes(1)
+
+    const wallet = deferred<Awaited<ReturnType<typeof api.getDelegation>>>()
+    vi.mocked(api.getDelegation).mockReturnValueOnce(wallet.promise)
+    await poll() // Reclaimed. Show the actions without waiting on the wallet stake key.
+    expect(api.getDelegation).toHaveBeenCalledTimes(2)
+    expect(container.querySelector('.page')?.textContent).toContain('Checking wallet delegation.')
+    expect(container.querySelector('.page')?.textContent).toContain('Open a Vigil account')
+    await poll()
+    expect(api.getAccount).toHaveBeenCalledTimes(5)
+    expect(api.getDelegation).toHaveBeenCalledTimes(3)
+    await act(async () => wallet.reject(new Error('TimeoutError')))
+    expect(container.querySelector('.poolhead-ticker')?.textContent).toBe('GRADA')
+  })
+
   it('lets slow devnet refreshes finish, shows their failures and recovers on a later poll', async () => {
     vi.useFakeTimers()
     const invalidations = vi.spyOn(api, 'invalidateCache').mockImplementation(() => {})
@@ -883,6 +923,7 @@ describe('shell chrome', () => {
     expect(api.getAccount).toHaveBeenCalledTimes(2)
     expect(invalidations).toHaveBeenCalledTimes(1)
     await act(async () => timeout.reject(new Error('TimeoutError')))
+    expect(api.getDelegation).not.toHaveBeenCalled()
     expect(container.querySelector('.page')?.textContent).toContain('Could not load your account')
 
     await advance(1_000) // Poll at 32s.

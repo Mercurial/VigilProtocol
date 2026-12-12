@@ -275,6 +275,13 @@ test polling `GET /accounts/{stake}` (a local-state query) across epoch
 boundaries. Step 7 now first waits on `blocks/latest` until the reward epoch;
 three runs in a row passed, which does not prove the fix.
 
+The browser also saw one such HTTP 500 on a script account during a devnet
+refresh that queried the wallet stake key at nearly the same time. On local
+Yaci, the UI now requests wallet delegation only after the required reads
+succeed and find no Vigil account. This avoids redundant, overlapping reads
+within a refresh, not all concurrent queries to Yaci. It does not establish
+the cause of the 500 or change how script account failures are handled.
+
 Separately, on any network, a withdrawal or close built in one epoch and
 submitted in the next is rejected (`ConwayIncompleteWithdrawals`,
 `StakeKeyHasNonZeroAccountBalanceDELEG`). Steps 8–9 rebuild and resubmit when
