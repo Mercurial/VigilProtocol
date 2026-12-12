@@ -267,7 +267,7 @@ start_devnet_stack() {
     node "$repo_root/off-chain/dist/cli.js" devnet-setup --out-dir "$run_dir"
 
   echo "Verifying all 4 producing pools are forging on one chain with node-1 ..."
-  INDEXER_URL="$api_url" sh "$repo_root/devnet/scripts/start-producers.sh" --verify-chain "$run_dir"
+  INDEXER_URL="$api_url" sh "$repo_root/devnet/scripts/start-producers.sh" --verify-chain "$run_dir" --startup
 
   if [ -n "$svc_log" ]; then
     if command -v setsid >/dev/null 2>&1; then

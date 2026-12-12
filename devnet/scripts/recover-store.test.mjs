@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
 import { recoverStore, recoveryLock } from "./recover-store.mjs";
+import { createStartupGuard } from "./store-readiness.mjs";
 
 async function fixture(t, { state = "stalled", stop = "close", blocks = [20, 28], tip = 10, node = 30, onStart } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "vigil-recovery-test-"));
@@ -39,8 +40,8 @@ async function fixture(t, { state = "stalled", stop = "close", blocks = [20, 28]
   const suffix = `.${basename(dir)}`;
   const lock = recoveryLock + suffix;
   t.after(() => rmSync(lock, { recursive: true, force: true }));
-  const run = () => recoverStore({
-    lock,
+  const run = (startupHeight) => recoverStore({
+    lock, startupHeight,
     request: (url, init) => {
       const { pathname } = new URL(url);
       const target = pathname === "/api/v1/blocks/latest" ? port : server.address().port;
@@ -185,4 +186,24 @@ test("a 200 start without movement or catch-up times out", async (t) => {
     const { run } = await fixture(t, { blocks, state: "unreachable" });
     await assert.rejects(run, /within 90 seconds/);
   }
+});
+
+test("startup can recover before the service exists, but rechecks the local tip before stopping", async (t) => {
+  const f = await fixture(t, { state: "starting" });
+  await assert.rejects(f.run(9), /tip changed/);
+  assert.deepEqual(f.actions, []);
+  await f.run(10);
+  assert.equal(f.actions.length, 2);
+});
+
+test("a failed startup recovery cannot cause a restart loop", async (t) => {
+  const guard = createStartupGuard();
+  const f = await fixture(t, { state: "starting", blocks: [10] });
+  for (let sec = 0; sec <= 360; sec += 3) {
+    if (guard.shouldRestart(10 + sec, 10, true, sec * 1000)) {
+      await assert.rejects(f.run(10), /within 90 seconds/);
+    }
+  }
+  assert.equal(guard.attempted, true);
+  assert.equal(f.actions.length, 2);
 });

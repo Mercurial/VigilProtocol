@@ -60,7 +60,7 @@ if [ "$MODE" = "verify" ]; then
     echo "✗ One-chain check failed: missing $TOPO_META (start-producers.sh has not run)." >&2
     exit 1
   fi
-  node "$HELPER" verify-chain "$TOPO_META" "$API_URL" "${VERIFY_CHAIN_TIMEOUT_SEC:-360}"
+  node "$HELPER" verify-chain "$TOPO_META" "$API_URL" "${VERIFY_CHAIN_TIMEOUT_SEC:-360}" "${2:-}"
   exit 0
 fi
 

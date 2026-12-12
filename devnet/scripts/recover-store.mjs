@@ -55,8 +55,9 @@ function acquire(lock) {
   };
 }
 
-// Only the operator invokes this, from a second terminal. No admin route in the app.
+// Used only by startup verification and the manual command, never exposed by the app.
 export async function recoverStore({
+  startupHeight, // Only the startup verifier runs before the devnet service exists.
   request = fetch, wait = sleep, now = () => performance.now(), log = console.log, lock = recoveryLock,
 } = {}) {
   const owner = acquire(lock);
@@ -103,13 +104,17 @@ export async function recoverStore({
   process.on("SIGINT", interrupt);
   process.on("SIGTERM", interrupt);
   try {
-    const health = await read("http://127.0.0.1:8787/health").catch(() => null);
-    const { state, storeBlock } = health?.indexer ?? {};
-    if (!isBlockHeight(storeBlock) || state === "starting") {
-      throw new Error("No ready local devnet. Wait for just dev to finish starting.");
-    }
-    if (state !== "stalled" && state !== "unreachable") {
-      throw new Error("No indexer problem reported. Leaving the Store running.");
+    let storeBlock = startupHeight;
+    if (startupHeight === undefined) {
+      const health = await read("http://127.0.0.1:8787/health").catch(() => null);
+      const state = health?.indexer?.state;
+      storeBlock = health?.indexer?.storeBlock;
+      if (!isBlockHeight(storeBlock) || state === "starting") {
+        throw new Error("No ready local devnet. Wait for just dev to finish starting.");
+      }
+      if (state !== "stalled" && state !== "unreachable") {
+        throw new Error("No indexer problem reported. Leaving the Store running.");
+      }
     }
     const node = await nodeTip().catch(() => null);
     if (!isBlockHeight(node)) throw new Error("Cannot read node-1. Leaving the Store alone.");
@@ -117,7 +122,7 @@ export async function recoverStore({
     const current = await read(latest).catch((err) => err.cause?.code === "ECONNREFUSED" ? refused : null);
     if (current !== refused) {
       if (!isBlockHeight(current?.height)) throw new Error("Cannot verify the Store tip. Leaving the Store alone.");
-      if (current.height !== storeBlock || node - current.height <= 3) {
+      if (current.height !== storeBlock || node - current.height < (startupHeight === undefined ? 4 : 10)) {
         throw new Error("Indexer tip changed or is near node-1. Check again before restarting.");
       }
     }
@@ -145,7 +150,7 @@ export async function recoverStore({
       const [block, tip] = await Promise.all([read(latest).catch(() => null), nodeTip().catch(() => null)]);
       if (isBlockHeight(block?.height) && isBlockHeight(tip)) {
         first ??= block.height;
-        if (block.height > Math.max(storeBlock, first) && Math.abs(tip - block.height) <= 3) {
+        if (block.height > Math.max(storeBlock ?? 0, first) && Math.abs(tip - block.height) <= 3) {
           log(`Indexer recovered at block ${block.height} (node-1: ${tip}).`);
           return;
         }

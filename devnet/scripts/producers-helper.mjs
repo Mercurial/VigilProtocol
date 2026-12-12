@@ -1,10 +1,11 @@
 // Node helper for `devnet/scripts/start-producers.sh`:
 //   - write-meta <producers.json> <out.json> <mode> <container> <cliBin> <node1Sock> <magic>
 //   - wait-store <topology-meta.json> <apiUrl>
-//   - verify-chain <topology-meta.json> <apiUrl> [timeoutSec]
+//   - verify-chain <topology-meta.json> <apiUrl> [timeoutSec] [--startup]
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
-import { isBlockHeight, storeHasCaughtUp } from "./store-readiness.mjs";
+import { recoverStore } from "./recover-store.mjs";
+import { createStartupGuard, isBlockHeight, storeHasCaughtUp } from "./store-readiness.mjs";
 
 function queryTip(meta, socketPath, timeout = 5000) {
   const cliArgs = [
@@ -113,11 +114,14 @@ async function cmdWaitStore(args) {
 }
 
 async function cmdVerifyChain(args) {
-  const [metaPath, rawApiUrl, rawTimeout] = args;
+  const [metaPath, rawApiUrl, rawTimeout, phase] = args;
   const meta = JSON.parse(fs.readFileSync(metaPath, "utf-8"));
   const apiUrl = rawApiUrl.replace(/\/+$/, "");
   const timeoutSec = Math.max(30, Number(rawTimeout || 360));
 
+  // Never restart on a standalone verification or for a custom indexer.
+  const startup = phase === "--startup" && ["http://localhost:8080/api/v1", "http://127.0.0.1:8080/api/v1"].includes(apiUrl)
+    ? createStartupGuard() : null;
   const byLeader = new Map();
   const blocksByEpoch = new Map();
   const totalCounts = new Map();
@@ -129,12 +133,16 @@ async function cmdVerifyChain(args) {
   }
 
   let lastScanned = 0;
+  let rawHeight;
 
   async function scanStoreBlocks() {
+    rawHeight = undefined;
     const latestRes = await fetch(`${apiUrl}/blocks/latest`, { signal: AbortSignal.timeout(5000) });
     if (!latestRes.ok) return null;
     const latest = await latestRes.json();
-    const height = Number(latest.height ?? 0);
+    if (!isBlockHeight(latest?.height)) return null;
+    const height = latest.height;
+    rawHeight = height;
     const epoch = Number(latest.epoch ?? 0);
     for (let h = lastScanned + 1; h <= height; h++) {
       const res = await fetch(`${apiUrl}/blocks/${h}`, { signal: AbortSignal.timeout(3000) });
@@ -177,8 +185,8 @@ async function cmdVerifyChain(args) {
     let store = null;
     try {
       store = await scanStoreBlocks();
-    } catch {
-      store = null;
+    } catch (err) {
+      if (rawHeight === undefined && err.cause?.code === "ECONNREFUSED") rawHeight = null;
     }
 
     const tipBlocks = Object.entries(tips)
@@ -225,6 +233,17 @@ async function cmdVerifyChain(args) {
       return;
     }
 
+    if (startup?.shouldRestart(node1Tip, rawHeight, nums.length === 5 && spread <= 2)) {
+      console.log("The nodes are advancing but Yaci Store has not kept up for 60s. Restarting the indexer once.");
+      try {
+        await recoverStore({ startupHeight: rawHeight, log: () => {} });
+      } catch (err) {
+        console.warn(`Store restart: ${err.message}`);
+      }
+      if (process.exitCode) return;
+      continue; // Verify all five tips and producer counts again, within the original deadline.
+    }
+
     const now = Date.now();
     if (now - lastLog >= 15_000) {
       console.log(
@@ -236,7 +255,8 @@ async function cmdVerifyChain(args) {
     await new Promise((r) => setTimeout(r, 3000));
   }
 
-  console.error(`✗ One-chain check failed after ${timeoutSec}s: ${lastSummary}.`);
+  const note = startup?.attempted ? " A Store restart was attempted." : "";
+  console.error(`✗ One-chain check failed after ${timeoutSec}s: ${lastSummary}.${note}`);
   process.exit(1);
 }
 
