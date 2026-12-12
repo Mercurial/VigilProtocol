@@ -25,8 +25,9 @@ For a short overview, see the [pitch deck](docs/pitch/vigil-pitch.pdf).
 ## Try it
 
 You need [just](https://just.systems), [Aiken](https://aiken-lang.org)
-`v1.1.24` and Node.js 22.12 or later on 22.x, or 24.x, with `npm`. On Linux arm64, see
-[docs/FRICTION.md](docs/FRICTION.md) for running Yaci DevKit in Docker. From
+`v1.1.24` and Node.js 22.12 or later on 22.x, or 24.x, with `npm`.
+We've run the devnet on x86-64 Linux in CI and in a Linux arm64
+container with the [Docker shim](docs/FRICTION.md) for Yaci DevKit. From
 the repository root:
 
 ```bash
@@ -44,8 +45,7 @@ you need no wallet extension and no provider key.
 About ten minutes:
 
 1. Open `http://localhost:5173`, click **Launch app**, then **Connect wallet**
-   and pick **Devnet wallet (test keys, this machine only)**. It funds itself
-   with 10,000 test ADA.
+   and pick **Devnet wallet**. It funds itself with 10,000 test ADA.
 2. Under **Open a Vigil account**, Pools shows **Automatic** and the app says
    your account would start in `NORTH`. Click **Open account**, check
    **Starts in** `NORTH`, and confirm. Click **Deposit ADA** and deposit
@@ -140,17 +140,17 @@ no Vigil fee. You pay the network fee for your own transactions; the operator
 pays it for its moves. On 64.011280 ADA of rewards, for example, the fee is
 3.200564 ADA, leaving 60.810716 ADA before network fees.
 
-A positive fee must be paid in an output of at least about 1 ADA, the ledger
+A positive fee must be paid in an output of at least about 1.15 ADA, the ledger
 minimum, so on small withdrawals you pay a larger share: more than 5% below
-about 20 ADA of rewards, and more than 10% below about 10 ADA. A zero fee needs
-no output ([fee formula](spec/vigil.md#fee-formula)).
+about 23 ADA of rewards, and more than 10% below about 11.5 ADA. A zero fee
+needs no output ([fee formula](spec/vigil.md#fee-formula)).
 
 ## Leaving
 
 Close the account, which withdraws any remaining rewards (paying the fee),
 deregisters it and returns its 2 ADA deposit. Then move the ADA from the account
 address to your wallet. Closing with only a few lovelace of rewards still pays
-the minimum fee output of about 1 ADA.
+the minimum fee output of about 1.15 ADA.
 
 On chain, leaving needs only your signature: neither the operator nor the admin
 has to approve, even while Vigil is paused or after Settings is closed. The web

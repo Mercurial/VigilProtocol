@@ -233,7 +233,7 @@ for every move.
 | Koios works with `just frontend` but not from a static deployment | Public Koios omits `Access-Control-Allow-Origin` on data responses (checked 10 Dec 2026), so browsers block direct requests. `just frontend` proxies `/koios/<network>` through Vite. A static deployment needs Demeter, Blockfrost, a Koios instance that allows the origin, or its own proxy. |
 | The app or CLI talks to a devnet when you expected preprod | The root `.env` still sets `INDEXER_URL`. Run `just -f devnet/Justfile clean`. |
 | You can't open the app from another machine | It listens only on localhost. Use `FRONTEND_HOST=0.0.0.0 just dev` on a trusted network. |
-| The fee on a small withdrawal is more than 5% | The fee output must hold the ledger minimum of about 1 ADA. Withdraw larger amounts. |
+| The fee on a small withdrawal is more than 5% | The fee output must hold the ledger minimum of about 1.15 ADA. Withdraw larger amounts. |
 | Rewards never seem to arrive with `just -f devnet/Justfile dev` | That devnet uses Yaci's default epoch length. Use `just dev` or `just test` for 60-second epochs. |
 | The operator skips an account | It doesn't pay the operator's treasury, its fee is below the minimum, or its stake is below the floor. |
 

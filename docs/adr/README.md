@@ -21,4 +21,4 @@ Each record states one design decision, why it was made, and what it costs.
 | [0015](0015-web-app-chain-providers.md) | Chain providers for the web app | Accepted (2026-12-10; updated 2026-12-11) |
 | [0016](0016-ci-browser-harness-and-mutation-bar.md) | CI on x86-64, browser E2E testing, and mutation-checked tests | Accepted (2026-12-10; updated 2026-12-11) |
 | [0017](0017-local-devnet-is-the-main-flow.md) | Local multi-pool devnet is the main flow | Accepted (2026-12-11; amended 2026-12-11) |
-| [0018](0018-automatic-opening-on-core.md) | New web accounts open automatically on the Core list | Proposed (2026-12-11) |
+| [0018](0018-automatic-opening-on-core.md) | New web accounts open automatically on the Core list | Accepted (2026-12-11) |

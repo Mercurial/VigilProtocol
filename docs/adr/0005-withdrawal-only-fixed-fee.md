@@ -10,8 +10,8 @@ The fee should line up the interests of delegators and the protocol. A fee per
 re-delegation would reward the operator for moving accounts needlessly. A fee
 at deposit time or on a schedule would take ADA before any rewards were earned.
 A fee rate read from Settings would let the admin raise fees on users after
-they joined. And Cardano requires roughly 1 ADA in every UTxO, which sets a
-floor on any separate fee output.
+they joined. Cardano sets a minimum for each UTxO, about 1.15 ADA for
+Vigil's tagged fee output.
 
 ## Decision
 
@@ -31,7 +31,7 @@ The operator gains nothing from churning delegations, users pay only when they
 withdraw earned rewards, and a Settings change cannot raise an existing
 account's fee.
 
-Small withdrawals effectively cost about 1 ADA because of the minimum output
+Small withdrawals effectively cost about 1.15 ADA because of the minimum output
 rule, so it pays to let rewards build up before withdrawing. Changing an
 account's fee rate means opening a new account.
 

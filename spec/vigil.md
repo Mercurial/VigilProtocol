@@ -115,7 +115,7 @@ Whatever the operator, the admin or any off-chain code does:
    transaction must include an output to `treasury` of at least the fee,
    tagged with that reward account. The fee is computed at a rate capped at 10%
    (rounded up). The validator sets a minimum, not a maximum, and the output
-   must also meet the ledger minimum (about 1 ADA), so a small withdrawal can
+   must also meet the ledger minimum (about 1.15 ADA), so a small withdrawal can
    pay more than 10% of its amount. A zero fee needs no output.
 3. The operator can publish only a block-production delegation, only to a pool
    in `groups[group]`, only while `paused` is false, and only with the genuine
@@ -204,9 +204,9 @@ writes only for accounts it opened itself.
 
 In Conway a stake credential can only deregister with a zero reward balance, so
 closing an account that holds dust rewards means withdrawing them first and
-paying a fee output of at least the ledger minimum (about 1 ADA). That costs
+paying a fee output of at least the ledger minimum (about 1.15 ADA). That costs
 more than the dust but does not block leaving. For the same reason a small
-withdrawal costs about 1 ADA in practice. Unwithdrawn rewards stay in the
+withdrawal costs about 1.15 ADA in practice. Unwithdrawn rewards stay in the
 reward account, which counts toward the delegated stake.
 
 There is no per-account opt-out short of closing. If the owner delegates
