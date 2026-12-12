@@ -60,10 +60,10 @@ async function listen(server: Server): Promise<string> {
 }
 
 describe("devnet indexer health", () => {
-  function setup() {
+  function setup(chainVerified = false) {
     let ms = 0;
     const log = vi.fn();
-    const monitor = createIndexerMonitor(() => ms, log);
+    const monitor = createIndexerMonitor(() => ms, log, chainVerified);
     function sample(seconds: number, store: number | null, node: number | null, hash?: string) {
       ms = seconds * 1000;
       monitor.store(store, hash);
@@ -82,6 +82,24 @@ describe("devnet indexer health", () => {
     expect(sample(300, 41, 41).state).toBe("ok");
     expect(sample(320, 41, null).state).toBe("ok");
     expect(log).not.toHaveBeenCalled();
+  });
+
+  it("arms on the first valid tip when the launcher has already verified the chain", () => {
+    const { sample } = setup(true);
+    expect(sample(0, null, 100).state).toBe("starting");
+    expect(sample(5, 100, 100).state).toBe("ok");
+    expect(sample(95, 100, 145).state).toBe("stalled");
+  });
+
+  it("stays in catch-up until a fresh node observation is within three blocks", () => {
+    const { sample, log } = setup();
+    sample(0, 10, 10);
+    sample(5, 11, 11);
+    expect(sample(95, 11, 50).state).toBe("stalled");
+    expect(sample(100, 12, 51).state).toBe("catchingUp");
+    expect(sample(105, 30, null).state).toBe("catchingUp");
+    expect(sample(110, 50, 53).state).toBe("ok");
+    expect(log).toHaveBeenCalledTimes(2);
   });
 
   it("requires both 90 seconds and 10 new node blocks, then reports and clears once", () => {

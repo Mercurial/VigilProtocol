@@ -134,6 +134,16 @@ test("SIGINT defers until start settles; a retry from another TMPDIR cannot rest
   assert.equal(existsSync(f.lock), false);
 });
 
+test("a failed start after stop exits with the reason and manual recovery guidance", async (t) => {
+  const f = await fixture(t, { onStart: (res) => res.writeHead(500).end() });
+  const child = childRecovery(t, f, "/tmp/one");
+  const exit = once(child, "exit");
+  const [reason] = await once(child, "message");
+  assert.match(reason, /Store start failed \(HTTP 500\).*Leave just dev running.*retry just devnet-recover-store/);
+  assert.equal((await exit)[0], 1);
+  assert.deepEqual(f.actions, ["POST /local-cluster/api/admin/yaci-store/stop", "POST /local-cluster/api/admin/yaci-store/start"]);
+});
+
 for (const failure of ["SIGKILL", "lost response"]) {
   test(`a ${failure} during start prevents immediate takeover`, { timeout: 5000 }, async (t) => {
     const start = Promise.withResolvers();
@@ -184,7 +194,7 @@ test("a 200 stop with the old listener still up must not start another Store", a
 test("a 200 start without movement or catch-up times out", async (t) => {
   for (const blocks of [[30], [12, 16]]) {
     const { run } = await fixture(t, { blocks, state: "unreachable" });
-    await assert.rejects(run, /within 90 seconds/);
+    await assert.rejects(run, /within 90 seconds.*The Store may still be down/);
   }
 });
 

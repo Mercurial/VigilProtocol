@@ -61,13 +61,13 @@ export async function recoverStore({
   request = fetch, wait = sleep, now = () => performance.now(), log = console.log, lock = recoveryLock,
 } = {}) {
   const owner = acquire(lock);
-  let restarting = false;
+  let phase = "preflight";
   let interrupted = 0;
   let uncertain = false;
   function interrupt(signal) {
     if (interrupted) return;
     interrupted = signal === "SIGINT" ? 130 : 143;
-    if (restarting) {
+    if (phase === "restart") {
       log("Finishing the Store restart, please wait…");
       return;
     }
@@ -128,7 +128,7 @@ export async function recoverStore({
     }
 
     log("Stopping the local Yaci Store only…");
-    restarting = true;
+    phase = "restart";
     await post("stop", 20_000);
     // A dropped pooled connection isn't evidence of a stopped listener. Require
     // a refused new connection, even if DevKit's stop endpoint returned 200.
@@ -142,7 +142,7 @@ export async function recoverStore({
     log("Starting the Store and waiting for it to catch up…");
     const deadline = now() + 90_000;
     await post("start", 90_000);
-    restarting = false;
+    phase = "verify";
     owner.mark();
     if (interrupted) return;
     let first;
@@ -158,6 +158,10 @@ export async function recoverStore({
       await wait(1000);
     }
     throw new Error("Store did not advance and catch up to node-1 within 90 seconds.");
+  } catch (err) {
+    if (phase === "preflight" || startupHeight !== undefined) throw err;
+    throw new Error(`${err.message} The Store may still be down. Leave just dev running, check its logs, ` +
+      "then retry just devnet-recover-store if the warning persists.", { cause: err });
   } finally {
     process.off("SIGINT", interrupt);
     process.off("SIGTERM", interrupt);

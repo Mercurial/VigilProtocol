@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { verifyChain } from "./producers-helper.mjs";
 import { createStartupGuard, storeHasCaughtUp } from "./store-readiness.mjs";
 
 test("Store reaches the post-restart target and is within one block of node-1", () => {
@@ -47,4 +48,30 @@ test("a split, missing sample, idle node or small lag is not evidence for a rest
   assert.equal(guard.shouldRestart(159, 100, true, 205_000), false);
   assert.equal(guard.shouldRestart(160, 162, true, 210_000), false);
   assert.equal(guard.shouldRestart(170, 162, true, 270_000), false);
+});
+
+test("only the startup verifier restarts and it rechecks all tips once after a late success", async (t) => {
+  t.mock.method(console, "log", () => {});
+  t.mock.method(console, "error", () => {});
+  const producers = ["A", "B", "C", "D"].map(ticker => ({ ticker, poolHash: ticker, poolId: ticker }));
+  for (const phase of [undefined, "--startup"]) {
+    let ms = 0, restarts = 0, finalTips = 0;
+    const result = await verifyChain({
+      meta: { producers }, apiUrl: "http://localhost:8080/api/v1", timeoutSec: 61, phase,
+      now: () => ms, wait: async (delay) => { ms += delay; },
+      tip: () => {
+        if (restarts) finalTips++;
+        return { block: 10 + Math.floor(ms / 3000) };
+      },
+      request: async (url) => {
+        if (url.endsWith("/latest")) return Response.json({ height: restarts ? 33 : 5, epoch: 3 });
+        const h = Number(url.split("/").at(-1));
+        return Response.json({ slot_leader: producers[h % 4].ticker, epoch: h <= 4 ? 1 : 2 });
+      },
+      restart: async () => { restarts++; ms += 10_000; }, // 60s + 10s exceeds the deadline.
+    });
+    assert.equal(result, Boolean(phase));
+    assert.equal(restarts, phase ? 1 : 0);
+    assert.equal(finalTips, phase ? 5 : 0);
+  }
 });

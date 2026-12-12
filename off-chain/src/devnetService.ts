@@ -37,6 +37,8 @@ import {
 export type DevnetServiceOptions = {
   env: ProviderEnv;
   runDir: string;
+  /** The launcher just verified all five nodes and the Store. */
+  chainVerified?: boolean;
   port?: number;
   /** Operator pass interval in seconds (default 15, so moves land well under 60s). */
   intervalSec?: number;
@@ -146,10 +148,11 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
 }
 
 // Compare raw tips, not the simulator's scan cursor (which can lag during backfill).
-export function createIndexerMonitor(now = () => performance.now(), log = console.warn) {
+export function createIndexerMonitor(now = () => performance.now(), log = console.warn, chainVerified = false) {
   let state: "starting" | "ok" | "stalled" = "starting";
   // A transport failure can mask a stall, but a reply alone cannot resolve it.
   let unreachable = false;
+  let catchingUp = false;
   let storeBlock: number | null = null;
   let nodeBlock: number | null = null;
   let hash: string | undefined;
@@ -171,6 +174,7 @@ export function createIndexerMonitor(now = () => performance.now(), log = consol
 
   function clear(height: number, advanced: boolean) {
     if (state === "stalled" || unreachable) {
+      if (advanced) catchingUp = true;
       const reason = advanced ? "advancing again" : unreachable ? "reachable again" : "near node-1";
       log(`[devnet-service] Indexer ${reason} at block ${height}.`);
     }
@@ -186,6 +190,7 @@ export function createIndexerMonitor(now = () => performance.now(), log = consol
         return;
       }
       unavailableSince = null;
+      if (state === "starting" && chainVerified) state = "ok";
       lastSampleAt = now();
       const advanced = storeBlock !== null && height > storeBlock;
       if (advanced || (unreachable && state !== "stalled") ||
@@ -207,11 +212,17 @@ export function createIndexerMonitor(now = () => performance.now(), log = consol
       // A long historical scan can delay raw tip polls. Only a fresh, unchanged
       // sample can prove the Store stayed put for the entire interval.
       if (now() - lastSampleAt > 10_000) return;
-      if (state === "stalled" && Math.abs(height - storeBlock) <= 3) clear(storeBlock, false);
+      if (Math.abs(height - storeBlock) <= 3) {
+        catchingUp = false;
+        if (state === "stalled") clear(storeBlock, false);
+      }
       if (state !== "starting" && lastSampleAt - unchangedSince >= 90_000 &&
           height - nodeAtLastChange >= 10 && height - storeBlock >= 10) alert("stalled");
     },
-    status: () => ({ state: unreachable ? "unreachable" : state, storeBlock, nodeBlock }),
+    status: () => ({
+      state: unreachable ? "unreachable" : catchingUp && state === "ok" ? "catchingUp" : state,
+      storeBlock, nodeBlock,
+    }),
   };
 }
 
@@ -359,7 +370,7 @@ export async function startDevnetService(options: DevnetServiceOptions): Promise
   let stopped = false;
   let topupQueue: Promise<void> = Promise.resolve();
 
-  const indexer = createIndexerMonitor();
+  const indexer = createIndexerMonitor(undefined, undefined, options.chainVerified);
   const blockSyncer = createBlockSyncer({
     onTip: indexer.store,
     indexerBase,

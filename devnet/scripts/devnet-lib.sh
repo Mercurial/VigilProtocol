@@ -273,24 +273,24 @@ start_devnet_stack() {
     if command -v setsid >/dev/null 2>&1; then
       INDEXER_URL="$api_url" YACI_ADMIN_URL="$admin_url" \
         setsid node "$repo_root/off-chain/dist/cli.js" devnet-service \
-          --dir "$run_dir" --port "$svc_port" --interval 15 >"$svc_log" 2>&1 < /dev/null &
+          --dir "$run_dir" --port "$svc_port" --interval 15 --chain-verified >"$svc_log" 2>&1 < /dev/null &
     else
       set -m 2>/dev/null
       INDEXER_URL="$api_url" YACI_ADMIN_URL="$admin_url" \
         node "$repo_root/off-chain/dist/cli.js" devnet-service \
-          --dir "$run_dir" --port "$svc_port" --interval 15 >"$svc_log" 2>&1 < /dev/null &
+          --dir "$run_dir" --port "$svc_port" --interval 15 --chain-verified >"$svc_log" 2>&1 < /dev/null &
       set +m
     fi
   else
     if command -v setsid >/dev/null 2>&1; then
       INDEXER_URL="$api_url" YACI_ADMIN_URL="$admin_url" \
         setsid node "$repo_root/off-chain/dist/cli.js" devnet-service \
-          --dir "$run_dir" --port "$svc_port" --interval 15 < /dev/null &
+          --dir "$run_dir" --port "$svc_port" --interval 15 --chain-verified < /dev/null &
     else
       set -m 2>/dev/null
       INDEXER_URL="$api_url" YACI_ADMIN_URL="$admin_url" \
         node "$repo_root/off-chain/dist/cli.js" devnet-service \
-          --dir "$run_dir" --port "$svc_port" --interval 15 < /dev/null &
+          --dir "$run_dir" --port "$svc_port" --interval 15 --chain-verified < /dev/null &
       set +m
     fi
   fi

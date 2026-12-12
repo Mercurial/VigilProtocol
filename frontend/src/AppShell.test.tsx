@@ -913,7 +913,7 @@ describe('shell chrome', () => {
   it('warns above collapsed devnet tools and pauses the countdown until the indexer recovers', async () => {
     vi.useFakeTimers()
     await mount({ setup: { ...SETUP_PREPROD, isDevnet: true }, session: null })
-    const tick = async (indexerState: 'ok' | 'stalled' | 'unreachable') => {
+    const tick = async (indexerState: 'ok' | 'stalled' | 'unreachable' | 'catchingUp') => {
       vi.mocked(api.getEpochTiming!).mockResolvedValue({
         epoch: 100, epochSlot: 59, epochLengthSec: 60, observedAtMs: Date.now(), indexerState,
       })
@@ -927,6 +927,9 @@ describe('shell chrome', () => {
       expect(container.querySelector('.banner')?.textContent).toBe(`Local indexer ${status}. Run just devnet-recover-store.`)
       expect(container.querySelector('.epochbar-left')).toBeNull()
     }
+    await tick('catchingUp')
+    expect(container.querySelector('.banner')).toBeNull()
+    expect(container.querySelector('.epochbar-left')).toBeNull()
     await tick('ok')
     expect(container.querySelector('.banner')).toBeNull()
     expect(container.querySelector('.epochbar-left')).not.toBeNull()
