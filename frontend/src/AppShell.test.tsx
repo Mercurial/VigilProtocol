@@ -862,6 +862,91 @@ describe('shell chrome', () => {
     await act(async () => button!.click())
   }
 
+  it('lets slow devnet refreshes finish, shows their failures and recovers on a later poll', async () => {
+    vi.useFakeTimers()
+    const invalidations = vi.spyOn(api, 'invalidateCache').mockImplementation(() => {})
+    const initial = deferred<Account>()
+    const timeout = deferred<Account>()
+    const recovery = deferred<Account>()
+    await mount({ setup: { ...SETUP_PREPROD, isDevnet: true }, account: initial.promise })
+    vi.mocked(api.getSession).mockImplementation(async () => ({ ...SESSION_PREPROD }))
+    vi.mocked(api.getAccount).mockReturnValueOnce(timeout.promise).mockReturnValueOnce(recovery.promise)
+    const advance = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms))
+    await advance(10_000) // The first poll must not evict the initial read.
+    expect(api.getSession).toHaveBeenCalledTimes(1)
+    expect(invalidations).not.toHaveBeenCalled()
+    await act(async () => initial.resolve(makeAccount()))
+    expect(container.querySelector('.walletbtn-staked')).not.toBeNull()
+
+    await advance(6_000) // Poll at 16s. Its timeout arrives after the 24s tick.
+    await advance(15_000)
+    expect(api.getAccount).toHaveBeenCalledTimes(2)
+    expect(invalidations).toHaveBeenCalledTimes(1)
+    await act(async () => timeout.reject(new Error('TimeoutError')))
+    expect(container.querySelector('.page')?.textContent).toContain('Could not load your account')
+
+    await advance(1_000) // Poll at 32s.
+    await advance(10_000)
+    await act(async () => recovery.resolve(makeAccount()))
+    expect(api.getAccount).toHaveBeenCalledTimes(3)
+    expect(invalidations).toHaveBeenCalledTimes(2)
+    expect(container.querySelector('.walletbtn-staked')).not.toBeNull()
+    expect(container.querySelector('.page')?.textContent).not.toContain('Could not load your account')
+  })
+
+  it.each(['wallet', 'account'])('lets manual retry supersede the poll waiting on the %s', async (stage) => {
+    vi.useFakeTimers()
+    vi.spyOn(api, 'invalidateCache').mockImplementation(() => {})
+    const first = deferred<Account>()
+    const oldWallet = deferred<WalletSession>()
+    const oldAccount = deferred<Account>()
+    const retry = deferred<Account>()
+    await mount({ setup: { ...SETUP_PREPROD, isDevnet: true }, account: first.promise })
+    await act(async () => first.reject(new Error('TimeoutError')))
+    if (stage === 'wallet') vi.mocked(api.getSession).mockReturnValueOnce(oldWallet.promise)
+    else vi.mocked(api.getAccount).mockReturnValueOnce(oldAccount.promise)
+    vi.mocked(api.getAccount).mockReturnValueOnce(retry.promise)
+    await act(async () => vi.advanceTimersByTimeAsync(16_000))
+    expect(api.getSession).toHaveBeenCalledTimes(2)
+    await press('Try again', '.page')
+    await act(async () => {
+      oldWallet.resolve(SESSION_MAINNET)
+      oldAccount.resolve(makeAccount())
+    })
+    await act(async () => vi.advanceTimersByTimeAsync(8_000))
+    expect(api.getSession).toHaveBeenCalledTimes(2)
+    expect(container.querySelector('.walletbtn-skeleton')).not.toBeNull()
+    expect(container.querySelector('.banner')).toBeNull()
+    await act(async () => retry.resolve(makeAccount()))
+    expect(container.querySelector('.walletbtn-staked')).not.toBeNull()
+  })
+
+  it('does not invalidate or restart account reads when a poll returns after unmount', async () => {
+    vi.useFakeTimers()
+    const invalidations = vi.spyOn(api, 'invalidateCache').mockImplementation(() => {})
+    const wallet = deferred<WalletSession>()
+    await mount({ setup: { ...SETUP_PREPROD, isDevnet: true }, account: makeAccount() })
+    vi.mocked(api.getSession).mockReturnValueOnce(wallet.promise)
+    await act(async () => vi.advanceTimersByTimeAsync(8_000))
+    await act(async () => root.render(null))
+    await act(async () => wallet.resolve(SESSION_PREPROD))
+    expect(api.getSession).toHaveBeenCalledTimes(2)
+    expect(api.getAccount).toHaveBeenCalledTimes(1)
+    expect(invalidations).not.toHaveBeenCalled()
+  })
+
+  it('retains a verified wallet on a transient poll failure but clears it on disconnect', async () => {
+    vi.useFakeTimers()
+    await mount({ setup: { ...SETUP_PREPROD, isDevnet: true }, account: makeAccount() })
+    vi.mocked(api.getSession).mockRejectedValueOnce(new Error('TimeoutError')).mockResolvedValueOnce(null)
+    await act(async () => vi.advanceTimersByTimeAsync(8_000))
+    expect(container.querySelector<HTMLButtonElement>('button.walletbtn')?.title).toBe('Wallet: 50.000000 ADA')
+    await act(async () => vi.advanceTimersByTimeAsync(8_000))
+    expect(api.getSession).toHaveBeenLastCalledWith({ restore: false })
+    expect(container.querySelector('button.walletbtn')).toBeNull()
+    expect(container.querySelector('.connectpanel')).not.toBeNull()
+  })
+
   async function setupOpening() {
     vi.useFakeTimers()
     const build = vi.spyOn(api, 'buildTx').mockResolvedValue({ networkFeeLovelace: 200_000n })

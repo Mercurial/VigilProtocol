@@ -822,6 +822,37 @@ describe.runIf(hasBundledBlueprint())('liveApi mapping, discovery, fees, and err
     expect(enableCalls).toBe(0)
   })
 
+  it('retains the restored devnet handle when the balance fails after initial funding', async () => {
+    const env = await setupFakeChain({})
+    env.storage.setItem('vigil.wallet.v1', JSON.stringify({ id: DEVNET_WALLET_ID }))
+    let reads = 0
+    let topUps = 0
+    const addresses = new Set<string>()
+    env.provider.fetchAddressUTxOs = async (address) => {
+      addresses.add(address)
+      ++reads
+      if (reads === 1) return [] // Verified empty, followed by one successful faucet request.
+      if (reads === 3 || reads === 4) throw new Error('TimeoutError')
+      return [{
+        input: { txHash: '44'.repeat(32), outputIndex: 0 },
+        output: { address, amount: [{ unit: 'lovelace', quantity: '10000000000' }] },
+      }]
+    }
+    const api = createLiveApi({
+      deployment: DEPLOYMENT, storage: env.storage, devnetServiceUrl: '/devnet-api',
+      getProviderConfig: () => ({ kind: 'yaci', url: 'http://127.0.0.1/api/v1' }),
+      createProvider: () => env.provider,
+      fetch: async () => { ++topUps; return new Response('', { status: 200 }) },
+    })
+    await expect(api.getSession()).rejects.toThrow('TimeoutError')
+    await expect(api.getSession()).rejects.toThrow('TimeoutError') // Remount with active handle.
+    await expect(api.getSession({ restore: false })).resolves.toMatchObject({ walletId: DEVNET_WALLET_ID, lovelace: 10_000_000_000n })
+    expect(reads).toBe(5)
+    expect(addresses.size).toBe(1)
+    expect(topUps).toBe(1)
+    expect(env.submittedTxs).toHaveLength(0)
+  })
+
   it('never supplies an empty balance when the verified account UTxO read fails', async () => {
     const env = await setupFakeChain({})
     const session = await env.api.connect('lace')
@@ -2596,12 +2627,20 @@ describe('Demeter provider, redaction, 401/403 auth, and HTTP 429 rate-limit han
 
   it('does not mistake Mesh Yaci address transport failures for a verified empty balance', async () => {
     const provider = createChainProvider({ kind: 'yaci', url: 'https://yaci.example.invalid/api/v1' }, 'preprod')
-    const axios = (provider as unknown as { _axiosInstance: { get: () => Promise<unknown> } })._axiosInstance
+    const axios = (provider as unknown as { _axiosInstance: { get: (url: string) => Promise<unknown> } })._axiosInstance
     axios.get = async () => { throw new Error('TimeoutError') }
     const address = 'addr_test1qqexample'
     await expect(fetchVerifiedAccountUtxos(provider, address)).rejects.toThrow('TimeoutError')
     axios.get = async () => ({ status: 200, data: [] })
     await expect(fetchVerifiedAccountUtxos(provider, address)).resolves.toEqual([])
+    const missing = Object.assign(new Error('HTTP 404'), { response: { status: 404 } })
+    axios.get = async () => { throw missing }
+    await expect(readAddressLovelace(provider, address)).resolves.toBe(0n)
+    axios.get = async (url) => {
+      if (url.endsWith('?page=1')) return { status: 200, data: [{ amount: [{ unit: 'lovelace', quantity: '10' }] }] }
+      throw missing
+    }
+    await expect(readAddressLovelace(provider, address)).rejects.toBe(missing)
   })
 
   it('rejects nonempty address responses Mesh cannot decode, and outputs missing lovelace', async () => {

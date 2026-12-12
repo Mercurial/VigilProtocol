@@ -1356,6 +1356,40 @@ describe('TxDialog and AppShell DOM wiring (happy-dom)', () => {
     await act(async () => confirmGate.resolve())
   })
 
+  it('retries the active wallet after remount and resumes a pending transaction exactly once', async () => {
+    const txHash = 'ab'.repeat(32)
+    const gate = deferred<void>()
+    const api = makeFakeApi({ awaitConfirmation: vi.fn(() => gate.promise) })
+    mockApi.impl.current = api
+    await act(async () => root.render(<AppShell />))
+    await act(async () => root.render(null))
+    const sessions = vi.mocked(api.getSession).mockClear()
+      .mockRejectedValueOnce(new Error('TimeoutError')).mockRejectedValueOnce(new Error('TimeoutError'))
+    vi.mocked(api.getPendingTx).mockResolvedValue({ kind: 'deposit', txHash, uncertain: true })
+    await act(async () => root.render(<AppShell />))
+    for (let i = 0; i < 2; i++) {
+      const error = container.querySelector('.page [role="alert"]')
+      expect(error?.textContent).toContain('Could not check your wallet balance.')
+      expect(container.querySelector('.walletbtn-skeleton, .connectpanel')).toBeNull()
+      expect(container.textContent).not.toContain('Connect wallet')
+      expect(api.awaitConfirmation).not.toHaveBeenCalled()
+      const retry = error!.querySelector('button')!
+      expect(retry.textContent).toBe('Try again')
+      await act(async () => retry.click())
+    }
+    expect(sessions.mock.calls.slice(1)).toEqual([[{ restore: false }], [{ restore: false }]])
+    expect(container.textContent).toContain('Deposit may have been sent')
+    const deposit = () => [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Deposit')!
+    expect(deposit().disabled).toBe(true)
+    await act(async () => gate.resolve())
+    expect(api.awaitConfirmation).toHaveBeenCalledExactlyOnceWith(txHash)
+    expect(container.textContent).toContain('Deposit confirmed')
+    expect(deposit().disabled).toBe(false)
+    expect(api.connect).not.toHaveBeenCalled()
+    expect(api.buildTx).not.toHaveBeenCalled()
+    expect(api.deposit).not.toHaveBeenCalled()
+  })
+
   it('resumes tracking a stored uncertain pending tx on reload with "may have been sent" banner and disabled buttons (kills A3, A6)', async () => {
     const txHash = '77'.repeat(32)
     const confirmGate = deferred<void>()

@@ -203,7 +203,7 @@ export default function AppShell() {
   const [groupsLoad, setGroupsLoad] = useState<GroupsLoadState>({ state: 'loading' })
   const [connecting, setConnecting] = useState(false)
   const [providerOpen, setProviderOpen] = useState(false)
-  const [providerRev, setProviderRev] = useState(0)
+  const [sessionRequest, setSessionRequest] = useState({ restore: true })
   const [dialog, setDialog] = useState<OpenDialog | null>(null)
   const [depositFollowup, setDepositFollowup] = useState<'loading' | { error: string }>()
   const [pending, setPending] = useState<PendingTx | null>(null)
@@ -226,6 +226,7 @@ export default function AppShell() {
   const mounted = useRef(false)
   const contextGeneration = useRef(0)
   const refreshGeneration = useRef(0)
+  const refreshing = useRef(false)
   const groupsGeneration = useRef(0)
   const confirmedRef = useRef<Set<string>>(new Set())
   const counter = useRef(0)
@@ -239,6 +240,7 @@ export default function AppShell() {
 
   const resetWalletData = useCallback(() => {
     ++contextGeneration.current
+    refreshing.current = false
     openingGroup.current = undefined
     showDialog(null)
     setPending(null)
@@ -246,14 +248,15 @@ export default function AppShell() {
     setDelegationLoad({ state: 'loading' })
   }, [showDialog])
 
-  const updateSession = useCallback((next: WalletSession | null) => {
-    if (!sameWallet(sessionRef.current, next)) resetWalletData()
+  const updateSession = useCallback((next: WalletSession | null | undefined) => {
+    if (next === undefined || !sameWallet(sessionRef.current, next)) resetWalletData()
     sessionRef.current = next
     setSession(next)
   }, [resetWalletData])
 
   const endMount = useCallback(() => {
     mounted.current = false
+    refreshing.current = false
     ++contextGeneration.current
     ++groupsGeneration.current
     cancelDepositFollowup.current?.()
@@ -296,6 +299,7 @@ export default function AppShell() {
     if (!mounted.current || !sameWallet(sessionRef.current, s)) return
     const context = contextGeneration.current
     const generation = ++refreshGeneration.current
+    refreshing.current = true
     const current = () => mounted.current && contextGeneration.current === context && refreshGeneration.current === generation
     if (force) api.invalidateCache?.()
     if (!quiet) {
@@ -331,6 +335,8 @@ export default function AppShell() {
       setLoad({ state: 'ready', data: { groups, account, activity } })
     } catch (e) {
       if (current()) setLoad({ state: 'error', message: safeErrorMessage(e) })
+    } finally {
+      if (current()) refreshing.current = false
     }
   }, [syncDevnetClock])
 
@@ -418,27 +424,39 @@ export default function AppShell() {
   useEffect(() => {
     let live = true
     void (async () => {
+      const context = contextGeneration.current
+      const current = () => live && contextGeneration.current === context
       const st = api.ensureReady ? await api.ensureReady() : api.getSetupStatus()
-      if (!live) return
+      if (!current()) return
       setSetup(st)
       if (!st.deployed || !st.hasProvider) {
         updateSession(null)
         return
       }
-      if (st.isDevnet && api.getEpochTiming) {
-        void api.getEpochTiming().catch(() => null).then((et) => { if (live) syncDevnetClock(et) })
-      } else if (st.isDevnet) {
-        syncDevnetClock(null)
+      if (sessionRequest.restore) {
+        if (st.isDevnet && api.getEpochTiming) {
+          void api.getEpochTiming().catch(() => null).then((et) => { if (live) syncDevnetClock(et) })
+        } else if (st.isDevnet) {
+          syncDevnetClock(null)
+        }
+        void loadGroups()
       }
-      void loadGroups()
-      const [s, p] = await Promise.all([api.getSession(), api.getPendingTx()])
-      if (!live) return
-      updateSession(s)
-      if (p && (!s || s.network === st.network) && !confirmedRef.current.has(p.txHash)) track(p)
-      if (s?.network === st.network) void refresh(s)
+      try {
+        const [s, p] = await Promise.all([api.getSession(sessionRequest), api.getPendingTx()])
+        if (!current()) return
+        updateSession(s)
+        if (p && (!s || s.network === st.network) && !confirmedRef.current.has(p.txHash)) track(p)
+        if (s?.network === st.network) void refresh(s)
+      } catch (e) {
+        if (!current()) return
+        // An unreadable connected wallet isn't a disconnected wallet. Leave pending
+        // transactions in storage until the active handle can be checked again.
+        updateSession(undefined)
+        setLoad({ state: 'error', message: safeErrorMessage(e) })
+      }
     })()
     return () => { live = false }
-  }, [loadGroups, refresh, track, providerRev, syncDevnetClock, updateSession])
+  }, [loadGroups, refresh, track, sessionRequest, syncDevnetClock, updateSession])
 
   // Reconcile the local clock with the node; EpochBar owns the visual ticks.
   useEffect(() => {
@@ -453,16 +471,21 @@ export default function AppShell() {
   useEffect(() => {
     if (!isDevnet || !session || session.network !== targetNetwork) return
     let live = true
+    let checkingWallet = false
     const poll = setInterval(() => {
-      if (dialogRef.current || pending !== null) return
+      // Don't invalidate a slow required read every eight seconds. Explicit refreshes
+      // still supersede a poll, even while it is waiting for the wallet.
+      if (checkingWallet || refreshing.current || dialogRef.current || pending !== null) return
       const context = contextGeneration.current
-      void (async () => {
-        const s = await api.getSession().catch(() => null)
-        if (s && live && contextGeneration.current === context && !dialogRef.current) {
-          updateSession(s)
-          if (s.network === targetNetwork) await refresh(s, true, true)
-        }
-      })()
+      const generation = refreshGeneration.current
+      checkingWallet = true
+      void api.getSession({ restore: false }).then((s) => {
+        if (!live || contextGeneration.current !== context || refreshGeneration.current !== generation || dialogRef.current) return
+        updateSession(s)
+        if (s?.network === targetNetwork) void refresh(s, true, true)
+      }, () => {
+        // Keep the last verified balance until the next poll. Only null means disconnected.
+      }).finally(() => { checkingWallet = false })
     }, 8_000)
     return () => { live = false; clearInterval(poll) }
   }, [isDevnet, session, targetNetwork, pending, refresh, updateSession])
@@ -598,15 +621,16 @@ export default function AppShell() {
     const clock = networkEpochClock(targetNetwork)
     return Math.abs(epochAt(clock, Date.parse(checkedAt)).epoch - currentEpoch) <= 1 ? clock : null
   }, [isDevnet, currentEpoch, checkedAt, targetNetwork])
+  const walletFailed = session === undefined && load.state === 'error'
+  const walletLoading = !walletFailed && (session === undefined || (session !== null && !wrongNetwork && load.state === 'loading'))
   const epochClock = isDevnet ? (liveBlocked ? null : devnetTime?.clock)
-    : session === undefined || (session && !wrongNetwork && load.state === 'loading') ? undefined : publicClock
+    : walletLoading ? undefined : publicClock
   const headerAccount = wrongNetwork ? null : ready?.account
   const accountLabel = headerAccount?.status === 'open' && headerAccount.pool.id ? 'Staked' : 'In account'
   const accountLovelace = headerAccount && (headerAccount.status === 'open' || headerAccount.lovelace > 0n)
     ? headerAccount.lovelace : null
   const address = session?.address
   const stakedText = accountLovelace !== null ? formatAdaBar(accountLovelace) : ''
-  const walletLoading = session === undefined || (session !== null && !wrongNetwork && load.state === 'loading')
   const rememberedWallet = walletLoading ? readWalletHint() : null
   const walletHint = address && rememberedWallet?.address !== address ? null : rememberedWallet
 
@@ -737,7 +761,7 @@ export default function AppShell() {
                 )}
               </div>
             ) : (
-              !liveBlocked && <Button variant={pageId === 'pools' ? 'primary' : 'secondary'} onClick={() => setConnecting(true)}>Connect wallet</Button>
+              !liveBlocked && !walletFailed && <Button variant={pageId === 'pools' ? 'primary' : 'secondary'} onClick={() => setConnecting(true)}>Connect wallet</Button>
             )}
           </div>
         </header>
@@ -762,7 +786,15 @@ export default function AppShell() {
                 : 'Waiting for confirmation.'}
             </Notice>
           )}
-          <AppScreen
+          {walletFailed && (
+            <Notice tone="bad" title="Could not check your wallet balance." action={
+              <Button variant="primary" onClick={() => {
+                setLoad({ state: 'loading' })
+                setSessionRequest({ restore: false })
+              }}>Try again</Button>
+            }>{providerRecoveryMessage(load.message)}</Notice>
+          )}
+          {(!walletFailed || pageId === 'pools') && <AppScreen
             setup={setup}
             pageId={pageId}
             session={session}
@@ -774,7 +806,7 @@ export default function AppShell() {
             onRetryGroups={() => void loadGroups(true)}
             onRetryAccount={() => { if (session) void refresh(session, false, true) }}
             onDisconnect={() => void disconnect()}
-          />
+          />}
         </main>
 
         {compact && (
@@ -808,9 +840,9 @@ export default function AppShell() {
           onSaved={() => {
             api.invalidateCache?.()
             ++groupsGeneration.current
-            resetWalletData()
+            updateSession(undefined)
             setProviderOpen(false)
-            setProviderRev((n) => n + 1)
+            setSessionRequest({ restore: true })
           }}
         />
       )}

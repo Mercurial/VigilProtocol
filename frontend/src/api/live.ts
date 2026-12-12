@@ -1394,17 +1394,18 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
           })
           activeDevnetTopUp = handle.topUp
           activeWallet = { id: DEVNET_WALLET_ID, name: mod.DEVNET_WALLET_SHORT_NAME, wallet: handle.wallet }
-          return readWalletSession(DEVNET_WALLET_ID, mod.DEVNET_WALLET_SHORT_NAME, handle.wallet)
+        } else {
+          if (!(await walletBridge.isEnabled(saved.id))) return null
+          const wallet = await walletBridge.enable(saved.id)
+          activeDevnetTopUp = null
+          activeWallet = { id: saved.id, name: saved.name ?? saved.id, wallet }
         }
-        if (!(await walletBridge.isEnabled(saved.id))) return null
-        const wallet = await walletBridge.enable(saved.id)
-        const name = saved.name ?? saved.id
-        activeDevnetTopUp = null
-        activeWallet = { id: saved.id, name, wallet }
-        return readWalletSession(saved.id, name, wallet)
       } catch {
         return null
       }
+      // Once restored, propagate a balance error just like an active-handle read.
+      // Retrying that read must not enable the wallet or run initial funding again.
+      return readWalletSession(activeWallet.id, activeWallet.name, activeWallet.wallet)
     },
 
     async getPendingTx() {

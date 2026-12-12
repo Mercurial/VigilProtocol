@@ -239,7 +239,7 @@ export interface VigilApi {
   getSetupStatus(): SetupStatus
   detectWallets(): Promise<WalletInfo[]>
   connect(walletId: string): Promise<WalletSession>
-  /** The wallet session restored on page load, or null. */
+  /** Null if disconnected; rejects if the active wallet cannot be read. Set restore=false to only recheck that handle. */
   getSession(options?: { restore?: boolean }): Promise<WalletSession | null>
   /** A transaction submitted earlier that is not yet confirmed, or null. */
   getPendingTx(): Promise<PendingTx | null>
