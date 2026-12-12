@@ -75,3 +75,23 @@ test("only the startup verifier restarts and it rechecks all tips once after a l
     assert.equal(finalTips, phase ? 5 : 0);
   }
 });
+
+test("one invalid producer height prevents success even with every pool forging", async (t) => {
+  t.mock.method(console, "log", () => {});
+  t.mock.method(console, "error", () => {});
+  const producers = ["A", "B", "C", "D"].map(ticker => ({ ticker, poolHash: ticker, poolId: ticker, socketPath: ticker }));
+  for (const height of [-1, "10", 10.5, 10]) {
+    let ms = 0;
+    const result = await verifyChain({
+      meta: { producers }, apiUrl: "http://localhost:8080/api/v1", phase: "--startup", timeoutSec: 3,
+      now: () => ms, wait: async (delay) => { ms += delay; },
+      tip: (_, socket) => ({ block: socket === "D" ? height : 10 }),
+      request: async (url) => {
+        if (url.endsWith("/latest")) return Response.json({ height: 10, epoch: 3 });
+        const h = Number(url.split("/").at(-1));
+        return Response.json({ slot_leader: producers[h % 4].ticker, epoch: h <= 4 ? 1 : 2 });
+      },
+    });
+    assert.equal(result, height === 10);
+  }
+});

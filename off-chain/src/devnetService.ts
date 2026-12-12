@@ -148,7 +148,9 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
 }
 
 // Compare raw tips, not the simulator's scan cursor (which can lag during backfill).
-export function createIndexerMonitor(now = () => performance.now(), log = console.warn, chainVerified = false) {
+export function createIndexerMonitor(
+  now = () => performance.now(), log = console.warn, chainVerified = false, monitorNode = true,
+) {
   let state: "starting" | "ok" | "stalled" = "starting";
   // A transport failure can mask a stall, but a reply alone cannot resolve it.
   let unreachable = false;
@@ -174,7 +176,8 @@ export function createIndexerMonitor(now = () => performance.now(), log = consol
 
   function clear(height: number, advanced: boolean) {
     if (state === "stalled" || unreachable) {
-      if (advanced) catchingUp = true;
+      // A reachable Store can serve its old cursor before catch-up starts.
+      if (monitorNode && (advanced || unreachable)) catchingUp = true;
       const reason = advanced ? "advancing again" : unreachable ? "reachable again" : "near node-1";
       log(`[devnet-service] Indexer ${reason} at block ${height}.`);
     }
@@ -211,7 +214,8 @@ export function createIndexerMonitor(now = () => performance.now(), log = consol
       nodeAtLastChange ??= height;
       // A long historical scan can delay raw tip polls. Only a fresh, unchanged
       // sample can prove the Store stayed put for the entire interval.
-      if (now() - lastSampleAt > 10_000) return;
+      if (now() - lastSampleAt >= 10_000) return;
+      if (height - storeBlock >= 10) catchingUp = true;
       if (Math.abs(height - storeBlock) <= 3) {
         catchingUp = false;
         if (state === "stalled") clear(storeBlock, false);
@@ -370,7 +374,17 @@ export async function startDevnetService(options: DevnetServiceOptions): Promise
   let stopped = false;
   let topupQueue: Promise<void> = Promise.resolve();
 
-  const indexer = createIndexerMonitor(undefined, undefined, options.chainVerified);
+  const topologyPath = resolve(runDir, "producers-topology.json");
+  let topologyMeta: ProducersTopologyMeta | null = null;
+  if (existsSync(topologyPath)) {
+    try {
+      topologyMeta = JSON.parse(readFileSync(topologyPath, "utf-8")) as ProducersTopologyMeta;
+    } catch {
+      topologyMeta = null;
+    }
+  }
+
+  const indexer = createIndexerMonitor(undefined, undefined, options.chainVerified, Boolean(topologyMeta));
   const blockSyncer = createBlockSyncer({
     onTip: indexer.store,
     indexerBase,
@@ -488,16 +502,6 @@ export async function startDevnetService(options: DevnetServiceOptions): Promise
     void runOneOperatorPass();
   }, intervalMs);
   opTimer.unref();
-
-  const topologyPath = resolve(runDir, "producers-topology.json");
-  let topologyMeta: ProducersTopologyMeta | null = null;
-  if (existsSync(topologyPath)) {
-    try {
-      topologyMeta = JSON.parse(readFileSync(topologyPath, "utf-8")) as ProducersTopologyMeta;
-    } catch {
-      topologyMeta = null;
-    }
-  }
 
   let tipCheckRunning = false;
   async function checkNodeTipLag(): Promise<void> {

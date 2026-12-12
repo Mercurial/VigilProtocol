@@ -913,12 +913,17 @@ describe('shell chrome', () => {
   it('warns above collapsed devnet tools and pauses the countdown until the indexer recovers', async () => {
     vi.useFakeTimers()
     await mount({ setup: { ...SETUP_PREPROD, isDevnet: true }, session: null })
-    const tick = async (indexerState: 'ok' | 'stalled' | 'unreachable' | 'catchingUp') => {
+    const tick = async (indexerState?: 'starting' | 'ok' | 'stalled' | 'unreachable' | 'catchingUp') => {
       vi.mocked(api.getEpochTiming!).mockResolvedValue({
         epoch: 100, epochSlot: 59, epochLengthSec: 60, observedAtMs: Date.now(), indexerState,
       })
       await act(async () => vi.advanceTimersByTimeAsync(5_000))
     }
+    await tick() // Older services do not send indexer state.
+    expect(container.querySelector('.epochbar-left')).not.toBeNull()
+    await tick('starting')
+    expect(container.querySelector('.banner')).toBeNull()
+    expect(container.querySelector('.epochbar-left')).toBeNull()
     await tick('ok')
     expect(container.querySelector('.epochbar-left')).not.toBeNull()
     for (const status of ['stalled', 'unreachable'] as const) {

@@ -202,10 +202,11 @@ export async function verifyChain({
     }
 
     const tipBlocks = Object.entries(tips)
-      .filter(([, t]) => t.block >= 0)
+      .filter(([, t]) => isBlockHeight(t.block))
       .map(([name, t]) => [name, t.block]);
     const nums = tipBlocks.map(([, b]) => b);
     const spread = nums.length > 0 ? Math.max(...nums) - Math.min(...nums) : 999;
+    const agree = dead.length === 0 && nums.length === 5 && spread <= 2;
     const node1Tip = tips["node-1"] ? tips["node-1"].block : -1;
     const storeLag = store && node1Tip >= 0 ? Math.max(0, node1Tip - store.height) : 999;
     const epoch = store ? store.epoch : tips["node-1"] ? tips["node-1"].epoch : -1;
@@ -236,7 +237,7 @@ export async function verifyChain({
       dead.length ? `, dead=${dead.join("/")}` : ""
     }), spread=${spread}, indexerLag=${storeLag}, blocks[ep-2/ep-1/ep](${countsText})`;
 
-    if (dead.length === 0 && spread <= 2 && storeLag <= 2 && readyPools.length === meta.producers.length) {
+    if (agree && storeLag <= 2 && readyPools.length === meta.producers.length) {
       const elapsed = Math.round((now() - start) / 1000);
       console.log(
         `One chain verified in ${elapsed}s at epoch ${epoch}, height ${node1Tip} ` +
@@ -247,7 +248,7 @@ export async function verifyChain({
 
     const sampledAt = now();
     if (sampledAt >= deadline) break;
-    if (startup?.shouldRestart(node1Tip, rawHeight, nums.length === 5 && spread <= 2, sampledAt)) {
+    if (startup?.shouldRestart(node1Tip, rawHeight, agree, sampledAt)) {
       console.log("The nodes are advancing but Yaci Store has not kept up for 60s. Restarting the indexer once.");
       try {
         await restart({ startupHeight: rawHeight, log: () => {} });

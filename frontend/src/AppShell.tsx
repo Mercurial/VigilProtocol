@@ -635,7 +635,8 @@ export default function AppShell() {
   const walletLoading = !walletFailed && (session === undefined || (session !== null && !wrongNetwork && load.state === 'loading'))
   const indexerState = isDevnet ? devnetTime?.indexerState : undefined
   const indexerDown = indexerState === 'stalled' || indexerState === 'unreachable'
-  const epochClock = isDevnet ? (liveBlocked || indexerDown || indexerState === 'catchingUp' ? null : devnetTime?.clock)
+  const pauseClock = indexerState !== undefined && indexerState !== 'ok'
+  const epochClock = isDevnet ? (liveBlocked || pauseClock ? null : devnetTime?.clock)
     : walletLoading ? undefined : publicClock
   const headerAccount = wrongNetwork ? null : ready?.account
   const accountLabel = headerAccount?.status === 'open' && headerAccount.pool.id ? 'Staked' : 'In account'

@@ -60,18 +60,42 @@ async function listen(server: Server): Promise<string> {
 }
 
 describe("devnet indexer health", () => {
-  function setup(chainVerified = false) {
+  function setup(chainVerified = false, monitorNode = true) {
     let ms = 0;
     const log = vi.fn();
-    const monitor = createIndexerMonitor(() => ms, log, chainVerified);
+    const monitor = createIndexerMonitor(() => ms, log, chainVerified, monitorNode);
     function sample(seconds: number, store: number | null, node: number | null, hash?: string) {
       ms = seconds * 1000;
       monitor.store(store, hash);
-      monitor.node(node);
+      if (monitorNode) monitor.node(node);
       return monitor.status();
     }
     return { sample, log };
   }
+
+  it.each([
+    { verified: true, monitored: true }, { verified: false, monitored: true },
+    { verified: true, monitored: false }, { verified: false, monitored: false },
+  ])("exits each indexer state (verified=$verified, node checks=$monitored)", ({ verified, monitored }) => {
+    const { sample } = setup(verified, monitored);
+    const recovering = monitored ? "catchingUp" : "ok";
+    const stalled = monitored ? "stalled" : "ok";
+    const steps: [number, number | null, number, string][] = [
+      // Seconds, Store, node-1, expected state. An unmonitored service never sees node-1.
+      [0, null, 99, "starting"], [1, 99, 99, verified ? "ok" : "starting"], [5, 100, 100, "ok"],
+      [10, null, 100, "ok"], [25, null, 115, "unreachable"],
+      [30, 100, 115, recovering], [35, 110, 130, recovering], [40, 122, 145, recovering],
+      [50, 145, 146, "ok"], [60, 145, 160, recovering], [140, 145, 180, stalled],
+      [145, null, 180, stalled], [160, null, 185, "unreachable"], [165, 145, 188, stalled],
+      [170, 152, 190, recovering], [175, 190, 192, "ok"],
+    ];
+    for (const [seconds, store, node, expected] of steps) {
+      const status = sample(seconds, store, node);
+      expect(status.state, `at ${seconds}s`).toBe(expected);
+      if (monitored && store !== null && node - store >= 10) expect(status.state).not.toBe("ok");
+      if (!monitored) expect(status.nodeBlock).toBeNull();
+    }
+  });
 
   it("requires Store progress to arm and ignores an idle or unknown node", () => {
     const { sample, log } = setup();
@@ -106,8 +130,8 @@ describe("devnet indexer health", () => {
     const { sample, log } = setup();
     sample(0, 2901, 2901);
     sample(5, 2902, 2902);
-    expect(sample(94, 2902, 2912).state).toBe("ok");
-    expect(sample(95, 2902, 2911).state).toBe("ok");
+    expect(sample(94, 2902, 2912).state).toBe("catchingUp");
+    expect(sample(95, 2902, 2911).state).toBe("catchingUp");
     expect(sample(96, 2902, 2912)).toEqual({ state: "stalled", storeBlock: 2902, nodeBlock: 2912 });
     sample(130, 2902, 2930);
     expect(log).toHaveBeenCalledTimes(1);
@@ -180,7 +204,7 @@ describe("devnet indexer health", () => {
     sample(90, 11, 30, "replacement");
     sample(110, 11, 45, "replacement");
     sample(120, 10, 50);
-    expect(sample(190, 10, 80).state).toBe("ok");
+    expect(sample(190, 10, 80).state).toBe("catchingUp");
     expect(log).not.toHaveBeenCalled();
   });
 
