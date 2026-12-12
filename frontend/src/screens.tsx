@@ -6,7 +6,7 @@ import { providerRecoveryMessage } from './api/provider'
 import { DEPOSIT_LOVELACE, MIN_STAKE_LOVELACE, MIN_WALLET_TO_OPEN, feeIsFloor, feeLabel, openFeeText, vigilFee, wholeAdaText } from './lib/fees'
 import {
   EPOCHS_PER_YEAR, annualisedReturn, compactAda, explorerAddressUrl, explorerTxUrl, formatAda, formatDate, formatPoolCount,
-  lastEpochBlocks, marginText, networkName, percent, rateText, relativeTime, shortHash, targetNetworkName,
+  marginText, networkName, percent, rateText, relativeTime, reportedBlocks, shortHash, targetNetworkName,
 } from './lib/format'
 import { RewardsChart, Sparkbars, Sparkline } from './charts'
 import { PoolLogo } from './PoolLogo'
@@ -44,7 +44,7 @@ export function PoolsTable({
             <th className="num">Margin</th>
             <th className="num col-fixed">Fixed cost</th>
             <th className="num col-pledge">Pledge</th>
-            <th className="num col-blocks" title="Blocks made last epoch">Blocks<span className="th-sub">last epoch</span></th>
+            <th className="num col-blocks" title="Blocks in the latest reported epoch">Blocks<span className="th-sub">latest report</span></th>
             <th className="num" title={span ? `Yearly return to delegators, mean of the last ${span} epochs` : 'Yearly return to delegators'}>Return<span className="th-sub">est. yearly</span></th>
             <th className="col-status">Status</th>
           </tr>
@@ -56,6 +56,7 @@ export function PoolsTable({
             const order = ranked.indexOf(p) + 1
             const reason = p.retiringEpoch ? undefined : p.ineligibleReason
             const ann = idle ? null : annualisedReturn(p, span || 5)
+            const blocks = reportedBlocks(p)
             return (
               <tr key={p.id} className={`${mine ? 'is-current' : ''}${idle ? ' is-idle' : ''}`.trim()} data-producing={!idle}>
                 <td className="col-order" data-label="Order">
@@ -76,7 +77,7 @@ export function PoolsTable({
                 <td className="num" data-label="Margin">{marginText(p.margin)}</td>
                 <td className="num col-fixed" data-label="Fixed cost"><span className="nowrap">{compactAda(p.fixedCost)} <span className="unit">ADA</span></span></td>
                 <td className="num col-pledge" data-label="Pledge"><span className="nowrap">{compactAda(p.pledge)} <span className="unit">ADA</span></span></td>
-                <td className="num col-blocks" data-label="Blocks last epoch">{lastEpochBlocks(p)}</td>
+                <td className="num col-blocks" data-label={blocks.label} title={blocks.label}>{blocks.value}</td>
                 <td className="num col-return" data-label="Est. yearly return">
                   {idle ? <span role="img" aria-label="No recent return data">–</span> : (
                     <span className="returncell">
@@ -124,6 +125,7 @@ function SimTag() {
 }
 
 function PoolFacts({ pool, isDevnet }: { pool: Pool; isDevnet?: boolean }) {
+  const blocks = reportedBlocks(pool)
   return (
     <dl className="facts">
       <Fact label={<>Saturation{isDevnet && <> <SimTag /></>}</>}>
@@ -135,7 +137,7 @@ function PoolFacts({ pool, isDevnet }: { pool: Pool; isDevnet?: boolean }) {
       {pool.liveStake !== undefined && (
         <Fact label="Live stake">{compactAda(pool.liveStake)} <span className="unit">ADA</span></Fact>
       )}
-      <Fact label="Blocks last epoch">{lastEpochBlocks(pool)}</Fact>
+      <Fact label={blocks.label}>{blocks.value}</Fact>
     </dl>
   )
 }
@@ -688,7 +690,7 @@ export function ConnectPanel({ page, groups, groupsError, onRetryGroups, actions
     <div className={page === 'overview' ? 'row row-7-5' : 'narrow'}>
       <section className="card connectpanel">
         <h2>{title}</h2>
-        <p className="muted">Nothing moves until you sign in your wallet.</p>
+        <p className="muted">Only your wallet can spend your ADA. Vigil can switch pools within your group.</p>
         <div className="connectpanel-actions">
           <Button variant="primary" size="lg" onClick={actions.connect}>Connect wallet</Button>
           <Link className="cardlink" to="/">What is Vigil?<IconArrow size={14} /></Link>

@@ -356,7 +356,7 @@ export function ConnectDialog({
           message={failed.message}
         />
       )}
-      {!isDevnet && <p className="dialog-note">Every transaction needs your approval in the wallet.</p>}
+      {!isDevnet && <p className="dialog-note">You approve spending in your wallet.</p>}
     </Dialog>
   )
 }

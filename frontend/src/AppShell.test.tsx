@@ -161,14 +161,22 @@ describe('UI screens and guards', () => {
     const html = renderToStaticMarkup(<PoolsTable pools={[POOL_GRADA]} currentId={POOL_GRADA.id} />)
     const el = document.createElement('div')
     el.innerHTML = html
-    const blocks = el.querySelector('th[title="Blocks made last epoch"]')
+    const blocks = el.querySelector('th[title="Blocks in the latest reported epoch"]')
     const yearly = el.querySelector('th[title="Yearly return to delegators, mean of the last 5 epochs"]')
-    expect(blocks?.querySelector('.th-sub')?.textContent).toBe('last epoch')
+    expect(blocks?.querySelector('.th-sub')?.textContent).toBe('latest report')
     expect(yearly?.querySelector('.th-sub')?.textContent).toBe('est. yearly')
-    expect(el.querySelector('td.col-blocks')?.getAttribute('data-label')).toBe('Blocks last epoch')
+    expect(el.querySelector('td.col-blocks')?.getAttribute('data-label')).toBe('Blocks · reported epoch 274')
     expect(el.querySelector('td.col-return')?.getAttribute('data-label')).toBe('Est. yearly return')
     expect(html).toContain('5.63%')
     expect(html).not.toContain('0.39%')
+  })
+
+  it('does not invent a block count or epoch when history is missing', () => {
+    const el = document.createElement('div')
+    el.innerHTML = renderToStaticMarkup(<PoolsTable pools={[OUTSIDE_POOL]} />)
+    const blocks = el.querySelector('td.col-blocks')
+    expect(blocks?.getAttribute('data-label')).toBe('Blocks')
+    expect(blocks?.textContent).toBe('—')
   })
 
   it('shows empty groups instead of loading on signed-out overview and Pools', () => {

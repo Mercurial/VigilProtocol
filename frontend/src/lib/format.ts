@@ -200,7 +200,11 @@ export function annualisedReturn(pool: Pool, n = 5, epochsPerYear = EPOCHS_PER_Y
   const ann = meanPerEpoch * epochsPerYear
   return Number.isFinite(ann) ? ann : null
 }
-export const lastEpochBlocks = (pool: Pool) => pool.history[pool.history.length - 1]?.blocks ?? 0
+
+export function reportedBlocks(pool: Pool) {
+  const latest = pool.history.at(-1)
+  return { label: latest ? `Blocks · reported epoch ${latest.epoch}` : 'Blocks', value: latest?.blocks ?? '—' }
+}
 
 /** Compact, truncated ADA for the top bar. The full figure belongs in the title. */
 export function formatAdaBar(lovelace: bigint): string {
