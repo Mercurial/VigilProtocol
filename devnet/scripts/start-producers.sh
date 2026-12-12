@@ -24,7 +24,7 @@ case "${1:-}" in
     ;;
 esac
 
-SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
 REPO_ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)"
 HELPER="$SCRIPT_DIR/producers-helper.mjs"
 RUN_DIR="${1:-$REPO_ROOT/devnet/.run}"

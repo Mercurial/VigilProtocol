@@ -1,13 +1,26 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
 import { recoverStore, recoveryLock } from "./recover-store.mjs";
 import { createStartupGuard } from "./store-readiness.mjs";
+
+test("both devnet helpers execute from a symlinked scripts directory", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "vigil-symlink-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const scripts = join(dir, "scripts");
+  symlinkSync(import.meta.dirname, scripts, "dir");
+  for (const file of ["producers-helper.mjs", "recover-store.mjs"]) {
+    // An invalid invocation must exit before touching the live stack.
+    const result = spawnSync(process.execPath, [join(scripts, file), "unknown"], { encoding: "utf8" });
+    assert.equal(result.status, 2, `${file}: ${result.stderr}`);
+    assert.match(result.stderr, /Unknown producers-helper command|Usage: just devnet-recover-store/);
+  }
+});
 
 async function fixture(t, { state = "stalled", stop = "close", blocks = [20, 28], tip = 10, node = 30, onStart } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "vigil-recovery-test-"));
@@ -139,7 +152,7 @@ test("a failed start after stop exits with the reason and manual recovery guidan
   const child = childRecovery(t, f, "/tmp/one");
   const exit = once(child, "exit");
   const [reason] = await once(child, "message");
-  assert.match(reason, /Store start failed \(HTTP 500\).*Leave just dev running.*retry just devnet-recover-store/);
+  assert.match(reason, /Could not start the indexer \(HTTP 500\).*Leave just dev running.*retry just devnet-recover-store/);
   assert.equal((await exit)[0], 1);
   assert.deepEqual(f.actions, ["POST /local-cluster/api/admin/yaci-store/stop", "POST /local-cluster/api/admin/yaci-store/start"]);
 });
@@ -157,7 +170,7 @@ for (const failure of ["SIGKILL", "lost response"]) {
     await assert.rejects(f.run, /Try again in \d+ seconds/);
     const [marker] = readdirSync(f.lock);
     renameSync(join(f.lock, marker), join(f.lock, marker.split(".")[0] + ".0"));
-    await assert.rejects(f.run, /tip changed/); // Expired marker: fresh preflight sees progress.
+    await assert.rejects(f.run, /The indexer has moved or caught up/); // Expired marker: fresh preflight sees progress.
     assert.equal(f.actions.length, 2);
   });
 }
@@ -171,7 +184,7 @@ test("a confirmed refusal allows recovery of an already stopped Store", async (t
 
 test("an unreadable current tip is not a confirmed outage", async (t) => {
   const { actions, run } = await fixture(t, { tip: "malformed", node: 10 });
-  await assert.rejects(run, /Cannot verify the Store tip/);
+  await assert.rejects(run, /Cannot verify the indexer tip.*If the warning stays, restart just dev/);
   assert.deepEqual(actions, []);
 });
 
@@ -186,7 +199,7 @@ test("does not stop a healthy or starting devnet", async (t) => {
 test("a 200 stop with the old listener still up must not start another Store", async (t) => {
   for (const stop of ["keep", "reset"]) {
     const { actions, run } = await fixture(t, { stop });
-    await assert.rejects(run, /verify that the Store stopped/);
+    await assert.rejects(run, /verify that the indexer stopped/);
     assert.equal(actions.length, 1);
   }
 });
@@ -194,13 +207,13 @@ test("a 200 stop with the old listener still up must not start another Store", a
 test("a 200 start without movement or catch-up times out", async (t) => {
   for (const blocks of [[30], [12, 16]]) {
     const { run } = await fixture(t, { blocks, state: "unreachable" });
-    await assert.rejects(run, /within 90 seconds.*The Store may still be down/);
+    await assert.rejects(run, /within 90 seconds.*The indexer may still be down/);
   }
 });
 
 test("startup can recover before the service exists, but rechecks the local tip before stopping", async (t) => {
   const f = await fixture(t, { state: "starting" });
-  await assert.rejects(f.run(9), /tip changed/);
+  await assert.rejects(f.run(9), /The indexer has moved or caught up/);
   assert.deepEqual(f.actions, []);
   await f.run(10);
   assert.equal(f.actions.length, 2);

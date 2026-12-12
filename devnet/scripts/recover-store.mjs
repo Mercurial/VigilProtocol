@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, renameSync, rmdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isBlockHeight } from "./store-readiness.mjs";
@@ -12,7 +12,7 @@ const latest = "http://127.0.0.1:8080/api/v1/blocks/latest";
 // Publish the lock and its PID together: rename cannot replace a nonempty directory.
 function acquire(lock) {
   const claim = mkdtempSync(`${lock}.`);
-  const busy = new Error("A Store recovery is already running.");
+  const busy = new Error("An indexer recovery is already running.");
   try {
     mkdirSync(join(claim, String(process.pid)));
     try {
@@ -29,7 +29,7 @@ function acquire(lock) {
       // shared across processes; the verification deadline below is monotonic.
       if (match[2]) {
         const remaining = Math.ceil((Number(match[2]) + cooldownMs - Date.now()) / 1000);
-        if (remaining > 0) throw new Error(`A Store restart may still be running. Try again in ${remaining} seconds.`);
+        if (remaining > 0) throw new Error(`An indexer restart may still be running. Try again in ${remaining} seconds.`);
       }
       // Remove only the dead PID marker, never a competing waiter's new lock.
       try {
@@ -68,7 +68,7 @@ export async function recoverStore({
     if (interrupted) return;
     interrupted = signal === "SIGINT" ? 130 : 143;
     if (phase === "restart") {
-      log("Finishing the Store restart, please wait…");
+      log("Finishing the indexer restart, please wait…");
       return;
     }
     owner.release();
@@ -96,9 +96,9 @@ export async function recoverStore({
     } catch {
       uncertain = true;
       owner.mark(Date.now());
-      throw new Error(`Store ${action} outcome unknown. Try again in ${cooldownMs / 1000} seconds.`);
+      throw new Error(`Could not confirm the indexer ${action}. Try again in ${cooldownMs / 1000} seconds.`);
     }
-    if (!res.ok) throw new Error(`Store ${action} failed (HTTP ${res.status}).`);
+    if (!res.ok) throw new Error(`Could not ${action} the indexer (HTTP ${res.status}).`);
   }
 
   process.on("SIGINT", interrupt);
@@ -113,21 +113,24 @@ export async function recoverStore({
         throw new Error("No ready local devnet. Wait for just dev to finish starting.");
       }
       if (state !== "stalled" && state !== "unreachable") {
-        throw new Error("No indexer problem reported. Leaving the Store running.");
+        throw new Error("No indexer problem reported. Nothing restarted.");
       }
     }
     const node = await nodeTip().catch(() => null);
-    if (!isBlockHeight(node)) throw new Error("Cannot read node-1. Leaving the Store alone.");
+    if (!isBlockHeight(node)) throw new Error("Cannot read node-1. Nothing restarted.");
     const refused = Symbol();
     const current = await read(latest).catch((err) => err.cause?.code === "ECONNREFUSED" ? refused : null);
     if (current !== refused) {
-      if (!isBlockHeight(current?.height)) throw new Error("Cannot verify the Store tip. Leaving the Store alone.");
+      if (!isBlockHeight(current?.height)) {
+        const advice = startupHeight === undefined ? " If the warning stays, restart just dev." : "";
+        throw new Error(`Cannot verify the indexer tip. Nothing restarted.${advice}`);
+      }
       if (current.height !== storeBlock || node - current.height < (startupHeight === undefined ? 4 : 10)) {
-        throw new Error("Indexer tip changed or is near node-1. Check again before restarting.");
+        throw new Error("The indexer has moved or caught up. Nothing restarted.");
       }
     }
 
-    log("Stopping the local Yaci Store only…");
+    log("Stopping only the local indexer (Yaci Store)…");
     phase = "restart";
     await post("stop", 20_000);
     // A dropped pooled connection isn't evidence of a stopped listener. Require
@@ -137,9 +140,9 @@ export async function recoverStore({
       if (attempt) await wait(200);
       down = await get(latest, 1000).then(() => false, (err) => err.cause?.code === "ECONNREFUSED");
     }
-    if (!down) throw new Error("Could not verify that the Store stopped. Not starting a second copy.");
+    if (!down) throw new Error("Could not verify that the indexer stopped. Not starting a second copy.");
 
-    log("Starting the Store and waiting for it to catch up…");
+    log("Starting the indexer and waiting for it to catch up…");
     const deadline = now() + 90_000;
     await post("start", 90_000);
     phase = "verify";
@@ -157,10 +160,10 @@ export async function recoverStore({
       }
       await wait(1000);
     }
-    throw new Error("Store did not advance and catch up to node-1 within 90 seconds.");
+    throw new Error("The indexer did not advance and catch up to node-1 within 90 seconds.");
   } catch (err) {
     if (phase === "preflight" || startupHeight !== undefined) throw err;
-    throw new Error(`${err.message} The Store may still be down. Leave just dev running, check its logs, ` +
+    throw new Error(`${err.message} The indexer may still be down. Leave just dev running, check its logs, ` +
       "then retry just devnet-recover-store if the warning persists.", { cause: err });
   } finally {
     process.off("SIGINT", interrupt);
@@ -170,7 +173,11 @@ export async function recoverStore({
   }
 }
 
-if (process.argv[1] === import.meta.filename) {
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === import.meta.filename) {
+  if (process.argv.length > 2) {
+    console.error("Usage: just devnet-recover-store");
+    process.exit(2);
+  }
   recoverStore().catch((err) => {
     console.error(`Indexer recovery: ${err.message}`);
     process.exitCode = 1;

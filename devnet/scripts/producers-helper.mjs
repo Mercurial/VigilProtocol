@@ -95,22 +95,22 @@ async function cmdWaitStore(args) {
     ]);
     if (storeHasCaughtUp(store.height, node.height, targetBlock)) return;
 
-    lastSample = `store=${store.height ?? store.error}, node-1=${node.height ?? node.error}`;
+    lastSample = `indexer=${store.height ?? store.error}, node-1=${node.height ?? node.error}`;
     if (store.height !== undefined && node.height !== undefined) {
       lastSample += `, lag=${node.height - store.height}`;
     }
     const now = performance.now();
     if (now >= nextLog) {
-      console.log(`Waiting for Yaci Store after node-1 restart (${lastSample}; target>=${targetBlock}) ...`);
+      console.log(`Waiting for the indexer after node-1 restart (${lastSample}; target>=${targetBlock}) ...`);
       nextLog = now + 10_000;
     }
     await new Promise((r) => setTimeout(r, Math.min(1500, Math.max(0, deadline - now))));
   }
 
   console.error(
-    `✗ Yaci Store did not catch up within 60s after node-1 topology restart (${lastSample}; target>=${targetBlock}, within 1 block of node-1).`,
+    `✗ The indexer did not catch up within 60s after node-1 topology restart (${lastSample}; target>=${targetBlock}, within 1 block of node-1).`,
   );
-  console.error("Check the Yaci Store and node-1 logs. After this stack has stopped, rerun the startup command.");
+  console.error("Check the indexer and node-1 logs. After this stack has stopped, rerun the startup command.");
   process.exit(1);
 }
 
@@ -174,7 +174,7 @@ export async function verifyChain({
   let lastLog = -Infinity;
   let lastSummary = "no data yet";
 
-  // A restart can finish just after the deadline. Judge that attempt on fresh
+  // A restart can finish just after the deadline. Check that attempt on fresh
   // tips, not on the lag that triggered it. Never extend the normal wait loop.
   let recheck = false;
   while (recheck || now() < deadline) {
@@ -249,12 +249,12 @@ export async function verifyChain({
     const sampledAt = now();
     if (sampledAt >= deadline) break;
     if (startup?.shouldRestart(node1Tip, rawHeight, agree, sampledAt)) {
-      console.log("The nodes are advancing but Yaci Store has not kept up for 60s. Restarting the indexer once.");
+      console.log("The nodes are advancing but the indexer has not kept up for 60s. Restarting it once.");
       try {
         await restart({ startupHeight: rawHeight, log: () => {} });
         recheck = true;
       } catch (err) {
-        console.warn(`Store restart: ${err.message}`);
+        console.warn(`Indexer restart: ${err.message}`);
       }
       if (process.exitCode) return;
       continue;
@@ -270,12 +270,12 @@ export async function verifyChain({
     await wait(3000);
   }
 
-  const note = startup?.attempted ? " A Store restart was attempted." : "";
+  const note = startup?.attempted ? " An indexer restart was attempted." : "";
   console.error(`✗ One-chain check failed after ${timeoutSec}s: ${lastSummary}.${note}`);
   return false;
 }
 
-if (process.argv[1] === import.meta.filename) {
+if (process.argv[1] && fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === import.meta.filename) {
   const [cmd, ...rest] = process.argv.slice(2);
   switch (cmd) {
     case "write-meta":

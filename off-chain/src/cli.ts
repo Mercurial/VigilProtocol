@@ -1,6 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 
 import { deserializeAddress } from "@meshsdk/core";
 
@@ -1219,8 +1218,7 @@ export async function runCli(argv: string[], options?: { signal?: AbortSignal })
 }
 
 const isDirectRun =
-  process.argv[1] !== undefined &&
-  import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+  process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === import.meta.filename;
 
 /** What the CLI prints for a failure. MeshJS turns an internal provider error into the string "{}". */
 export function describeCliError(err: unknown): string {
