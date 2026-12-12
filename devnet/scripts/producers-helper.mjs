@@ -270,7 +270,7 @@ export async function verifyChain({
     await wait(3000);
   }
 
-  const note = startup ? ` Indexer restarts attempted: ${startup.attempts}.` : "";
+  const note = startup?.attempts ? ` Indexer restarts attempted: ${startup.attempts}.` : "";
   console.error(`✗ One-chain check failed after ${timeoutSec}s: ${lastSummary}.${note}`);
   return false;
 }

@@ -110,6 +110,23 @@ for (const stalls of [1, 2, 3]) {
   });
 }
 
+test("startup failure mentions restarts only when attempted", async (t) => {
+  t.mock.method(console, "log", () => {});
+  let error;
+  t.mock.method(console, "error", (message) => { error = message; });
+  const producers = ["A", "B", "C", "D"].map(ticker => ({ ticker, poolHash: ticker, poolId: ticker }));
+  for (const timeoutSec of [30, 90]) {
+    let ms = 0;
+    assert.equal(await verifyChain({
+      meta: { producers }, apiUrl: "http://localhost:8080/api/v1", phase: "--startup", timeoutSec,
+      now: () => ms, wait: async (delay) => { ms += delay; }, tip: () => ({ block: 10 + ms / 3000 }),
+      request: async () => Response.json({ height: 0, epoch: 0 }), restart: async () => {},
+    }), false);
+    if (timeoutSec === 30) assert.doesNotMatch(error, /restart/i);
+    else assert.match(error, /Indexer restarts attempted: 1\.$/);
+  }
+});
+
 test("one invalid producer height prevents success even with every pool forging", async (t) => {
   t.mock.method(console, "log", () => {});
   t.mock.method(console, "error", () => {});
