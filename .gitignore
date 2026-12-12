@@ -17,6 +17,10 @@ node_modules/
 # connection seam and is committed.
 off-chain/.env
 
+# Local state written by the off-chain CLI
+/off-chain/account.json
+/off-chain/settings.json
+
 # IDE
 .idea/
 .vscode/

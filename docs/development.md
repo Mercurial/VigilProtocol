@@ -96,9 +96,11 @@ just frontend                              # build dependencies and serve the we
 just clean                                 # remove build output and node_modules, stop the devnet, clear its keys in .env
 ```
 
-Each step can also run alone: `just build-on-chain`, `just test-on-chain`,
-`just build-off-chain`, `just test-off-chain`, `just build-frontend`,
-`just test-frontend` and `just test-integration`.
+After `just build`, you can run individual steps: `just build-on-chain`,
+`just test-on-chain`, `just build-off-chain`, `just test-off-chain`,
+`just build-frontend`, `just test-frontend` and `just test-integration`.
+The frontend needs `off-chain/dist`, and the integration suite can skip the
+account lifecycle test without a bundled blueprint.
 
 ## Run the web app against preprod
 
@@ -113,14 +115,15 @@ through a CIP-30 wallet. If you skip `.env.local`, the app shows **Choose a
 provider**; click **Choose provider** and enter a key there instead. It is saved
 only in the browser's `localStorage`.
 
-When nothing is saved in the browser, the first variable set wins:
-`VITE_INDEXER_URL`, `VITE_DEMETER_API_KEY`, `VITE_BLOCKFROST_PROJECT_ID`,
-`VITE_BLOCKFROST_URL`, then `VITE_KOIOS_URL` / `VITE_KOIOS_TOKEN`.
+`VITE_INDEXER_URL` takes precedence. If unset, `just frontend` automatically
+joins a devnet only when `INDEXER_URL` (from the shell or the root `.env`)
+points to a loopback address. Vite proxies that devnet's endpoints. Either
+indexer takes precedence over saved and public providers.
 
-When the root `.env` sets `INDEXER_URL`, as it does while a local devnet runs,
-`just frontend` joins that devnet instead and proxies its endpoints through
-Vite. The devnet then wins over anything saved in the browser and over `VITE_*`
-variables.
+With no indexer, the app uses the provider saved in the browser. If none is
+saved, the first variable set wins: `VITE_DEMETER_API_KEY`,
+`VITE_BLOCKFROST_PROJECT_ID`, `VITE_BLOCKFROST_URL`, then `VITE_KOIOS_URL` /
+`VITE_KOIOS_TOKEN`.
 
 A key set in a `VITE_*` variable is built into the files and visible to every
 visitor. For anything public, leave them unset and let each user enter their

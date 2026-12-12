@@ -3,8 +3,8 @@
 #
 # The Settings validator that Vigil accounts read is not built here: it ships
 # precompiled in @contracts-library/meshjs. Deploy and update it from the
-# off-chain component (from the project root):
-#   just -f off-chain/Justfile settings-init
+# off-chain component (devnet example, from the project root):
+#   just -f off-chain/Justfile settings-init --delay 0
 #   just -f off-chain/Justfile settings-set --paused true
 
 build:
