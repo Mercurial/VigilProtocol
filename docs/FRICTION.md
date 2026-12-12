@@ -279,8 +279,15 @@ The browser also saw one such HTTP 500 on a script account during a devnet
 refresh that queried the wallet stake key at nearly the same time. On local
 Yaci, the UI now requests wallet delegation only after the required reads
 succeed and find no Vigil account. This avoids redundant, overlapping reads
-within a refresh, not all concurrent queries to Yaci. It does not establish
-the cause of the 500 or change how script account failures are handled.
+within a refresh, not all concurrent queries to Yaci. The same failure
+recurred after deposit, leaving the account unavailable until the next poll.
+
+Vite's local Yaci proxy now retries a script-account GET once after 200 ms
+only for the observed HTTP 500 `Idle` rejection of a
+`DelegationsAndRewardAccountsQuery` for `type=Script`. Yaci sends plain text
+under a JSON content type. The proxy logs the retry without the credential
+and returns the second response even if it fails. This is a devnet workaround,
+not a fix for Yaci's query state.
 
 Separately, on any network, a withdrawal or close built in one epoch and
 submitted in the next is rejected (`ConwayIncompleteWithdrawals`,

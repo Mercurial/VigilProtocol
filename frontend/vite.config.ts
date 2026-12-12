@@ -1,8 +1,10 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import react from '@vitejs/plugin-react'
+import type { ProxyOptions } from 'vite'
 import { defineConfig } from 'vitest/config'
 import { nodePolyfills } from 'vite-plugin-node-polyfills'
+import { yaciAccountBypass } from './yaciAccountBypass.ts'
 import { isLoopbackUrl, resolveViteDevnetConfig } from './src/api/devnetProxyConfig.ts'
 
 // Read cardano-init's shared root ../.env seam so `just frontend` / `just dev`
@@ -70,13 +72,15 @@ export default defineConfig(({ command }) => {
   const rootIndexerUrl = devnet.rootIndexerUrl
   const devnetServiceUrl = (process.env.VIGIL_DEVNET_SERVICE_URL ?? 'http://127.0.0.1:8787').trim()
 
-  const serverProxy = { ...koiosProxy }
+  const serverProxy: Record<string, ProxyOptions> = { ...koiosProxy }
   if (rootIndexerUrl) {
     const idx = splitOriginAndPath(rootIndexerUrl)
+    const apiPath = idx.basePath || '/api/v1'
     serverProxy['/yaci-api'] = {
       target: idx.origin,
       changeOrigin: true,
-      rewrite: (path: string) => path.replace(/^\/yaci-api/, idx.basePath || '/api/v1'),
+      rewrite: (path: string) => path.replace(/^\/yaci-api/, apiPath),
+      bypass: yaciAccountBypass(rootIndexerUrl, apiPath),
     }
     if (isLoopbackUrl(devnetServiceUrl)) {
       const svc = splitOriginAndPath(devnetServiceUrl)
