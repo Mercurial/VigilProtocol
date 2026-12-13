@@ -6,6 +6,10 @@ too full. It can never spend your ADA.
 
 Vigil is unaudited and runs on the Cardano preprod testnet.
 
+[![Vigil in two minutes: the problem, the product and a live run on a local network](docs/img/film.png)](docs/video/vigil.mp4)
+
+*Two-minute film: the problem, then a real run on the local devnet.*
+
 ## The problem
 
 Cardano is secured by stake. The ADA you delegate helps decide which staking
