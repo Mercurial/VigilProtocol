@@ -31,7 +31,7 @@ cardano-devx-defi/
 ├── off-chain/                  # MeshJS — transaction building & submission
 ├── devnet/                     # Yaci DevKit — local throwaway chain
 ├── blueprint/                  # CIP-57 Plutus blueprint (plutus.json lands here after on-chain build)
-├── spec/                       # Protocol specification (Typst source and PDF)
+├── spec/                       # Protocol specification (plain Markdown, not executed)
 └── README.md
 ```
 
@@ -69,7 +69,7 @@ A local throwaway chain for development and integration tests. Its `dev` is a **
 
 ## Specification (`spec/`)
 
-`spec/` holds the protocol's specification as [Typst source](spec/vigil.typ) and its [PDF](spec/vigil.pdf): actors, assets, validators, transactions and invariants. It is the statement of intent the code is reviewed against. **Read the relevant spec before changing a validator or transaction, and update it in the same change.** If the code and the spec disagree, flag it rather than silently picking one.
+`spec/` holds the protocol's specification as plain Markdown: actors, assets, validators, transactions and invariants. It is the statement of intent the code is reviewed against. **Read the relevant spec before changing a validator or transaction, and update it in the same change.** If the code and the spec disagree, flag it rather than silently picking one.
 
 ## The worked example
 
