@@ -18,6 +18,9 @@ Vigil is, start with the [README](../README.md#try-it).
   `(cd frontend && npx playwright install --with-deps chromium)` once, or point
   `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` at an existing Chromium.
 
+We've run the devnet on x86-64 Linux in CI and in a Linux arm64
+container with the [Docker shim](FRICTION.md) for Yaci DevKit.
+
 ## Run the local stack
 
 ```bash
@@ -43,7 +46,7 @@ the same chain as `node-1` over two full epochs. Once an account is open, the
 terminal prints a line for each account the operator checks and each move it
 makes, and warns when a pass does not come back or an account cannot be read.
 
-The [README walk-through](../README.md#walk-through) takes about ten minutes.
+The [walk-through](#walk-through) takes about ten minutes.
 It deposits 5,000 test ADA because larger deposits earn rewards big enough for
 the 5% fee to clear the ledger's minimum output of about 1.15 ADA.
 
@@ -54,6 +57,37 @@ when `just dev` runs in a container, VM or remote host, run
 `FRONTEND_HOST=0.0.0.0 just dev`. Anyone who can reach that port can then use
 the app, its test wallet, the devnet faucet and the pool controls, so do this
 only on a network you trust.
+
+### Walk-through
+
+About ten minutes:
+
+1. Open `http://localhost:5173`, click **Launch app**, then **Connect wallet**
+   and pick **Devnet wallet**. It funds itself with 10,000 test ADA.
+2. Under **Open a Vigil account**, Pools shows **Automatic** and the app says
+   your account would start in `NORTH`. Click **Open account**, check
+   **Starts in** `NORTH`, and confirm. Click **Deposit ADA** and deposit
+   `5000`.
+3. Wait until **Rewards** shows at least 25 test ADA, usually three to four
+   minutes (3 to 4 epochs); the 5% fee is then above the ledger minimum. Click
+   **Withdraw**, check the 5% fee and the network fee, and confirm.
+4. Open **Devnet tools**, pick `NORTH` and click **Stop blocks**. The operator
+   checks every 15 seconds; on its next pass it submits a move to `TIDE` and
+   records why. Once the move is confirmed on chain, **Activity** lists it.
+5. On **Account**, click **Close account** to get the 2 ADA deposit back. Then
+   click **Withdraw ADA** and confirm the exact amount (**Withdraw 5,000 ADA**
+   in the test run).
+6. Press `Ctrl-C` in the terminal to stop everything.
+
+The transactions, fees, operator moves and rewards are real, and block counts
+for all 32 registered pools come from the chain. Only four pools run a node
+(`NORTH`, `TIDE`, `REEF`, `GULL`); the other 28 show **No blocks**, so Vigil's
+usual `no_blocks` rule keeps stake off them. Saturation, return estimates and
+the Devnet tools incidents are simulated for the four producing pools: **Stop
+blocks** hides a pool's blocks from the last two epochs, and the node keeps
+running. **Devnet tools** also tops up the test wallet with 10,000 test ADA.
+The devnet operator waits 1 epoch, instead of 3, between moves for better
+returns.
 
 ## Build and test
 
@@ -128,6 +162,26 @@ saved, the first variable set wins: `VITE_DEMETER_API_KEY`,
 A key set in a `VITE_*` variable is built into the files and visible to every
 visitor. For anything public, leave them unset and let each user enter their
 own key.
+
+### Preprod accounts
+
+Group `core` holds twelve preprod pools. Ten pass Vigil's checks. Two are
+listed to show what Vigil reacts to: ADACT has made no blocks since epoch 324,
+and RUST1 is above the 90% saturation limit.
+
+The account was opened on ADACT on purpose, before Automatic opening existed.
+The operator's next pass moved it to GRADA, the best eligible pool, and wrote
+the reason on chain under metadata label `84445`: code `no_blocks`, with no
+blocks in either of the last two epochs. The pass after that left it in place.
+
+An earlier preprod account, opened before the validator checked the Settings
+address itself, went through the rest of the lifecycle:
+
+| Step | Transaction |
+|---|---|
+| The operator moved it | [`61e28161…2473`](https://preprod.cardanoscan.io/transaction/61e28161b6641c1d5ffccf8f148c62ae58361e588649bd9755a837ce79d72473) |
+| Its owner closed it | [`999d1b29…93af`](https://preprod.cardanoscan.io/transaction/999d1b29086066acee842f1404359a326bdc70e048a074684e0e020a35fe93af) |
+| Its owner reclaimed the ADA | [`4d0ea007…0690`](https://preprod.cardanoscan.io/transaction/4d0ea0078ae38efb28fc31a674c42de8dc66929d868003be8dc216dd056d0690) |
 
 ## Drive an account from the CLI on a devnet
 
