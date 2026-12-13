@@ -22,7 +22,7 @@ const clamp = (n: number) => Math.min(1, Math.max(0, n))
 function measure() {
   frame = 0
   const vh = window.innerHeight
-  const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  const still = window.matchMedia('(prefers-reduced-motion: reduce), (max-height: 400px)').matches
   for (const e of entries) {
     const r = e.el.getBoundingClientRect()
     let p = 1
@@ -53,6 +53,24 @@ function Scene({ id, className = '', mode = 'pin', on, children }: {
     return () => { entries.delete(entry) }
   }, [mode])
   return <section ref={ref} id={id} className={`scene scene-${mode} ${className}`}>{children}</section>
+}
+
+// Leave the final, static artwork in place when observation isn't available.
+function useInView<T extends HTMLElement>(once = false) {
+  const ref = useRef<T>(null)
+  useEffect(() => {
+    const el = ref.current
+    if (!el || !window.IntersectionObserver) return
+    const observer = new IntersectionObserver(([entry]) => {
+      // At high zoom even a fully visible viewport may cover only a sliver of the section.
+      el.classList.toggle('is-in', entry.isIntersecting)
+      if (entry.isIntersecting && once) observer.disconnect()
+    }, { rootMargin: '32px 0px' })
+    el.classList.add('is-observed')
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [once])
+  return ref
 }
 
 /* ---------- example figures (the same rules as the app) ---------- */
@@ -99,18 +117,22 @@ function Orrery() {
         {RINGS.map((r) => <circle key={r} className="or-ring" cx="340" cy="340" r={r} />)}
         <line className="or-link or-link-a" x1="340" y1="340" x2={a[0]} y2={a[1]} pathLength={1} />
         <line className="or-link or-link-b" x1="340" y1="340" x2={b[0]} y2={b[1]} pathLength={1} />
-        {DOTS.map(([ring, deg, key]) => {
+        <line className="or-reward or-reward-a" x1="340" y1="340" x2={a[0]} y2={a[1]} pathLength={1} />
+        <line className="or-reward or-reward-b" x1="340" y1="340" x2={b[0]} y2={b[1]} pathLength={1} />
+        {DOTS.map(([ring, deg, key], i) => {
           const [x, y] = polar(ring, deg)
           return key
             ? <g key={`${ring}-${deg}`} className={`or-pool or-pool-${key}`}>
+                <circle className="or-corona" cx={x} cy={y} r="22" />
                 <circle className="or-halo" cx={x} cy={y} r="15" />
                 <circle className="or-dot" cx={x} cy={y} r="6.5" />
               </g>
-            : <circle key={`${ring}-${deg}`} className="or-idle" cx={x} cy={y} r={ring === 3 ? 3 : 4} />
+            : <circle key={`${ring}-${deg}`} className="or-idle" style={{ animationDelay: `${-700 * i}ms` }} cx={x} cy={y} r={ring === 3 ? 3 : 4} />
         })}
       </g>
       <circle className="or-you-ring" cx="340" cy="340" r="24" />
       <circle className="or-you" cx="340" cy="340" r="9" />
+      <text className="or-label" x="340" y="386" textAnchor="middle" fontSize={labelSize(13)}>Your stake</text>
     </svg>
   )
 }
@@ -118,6 +140,43 @@ function Orrery() {
 /* ---------- scene pictures ---------- */
 
 const labelSize = (units: number) => `max(${units}px, var(--lv-label-min, 0px))`
+
+const WATCH_LINK_A = 'M450 256 L450 212 L115 212 L75 172 L75 144'
+const WATCH_LINK_B = 'M450 256 L450 212 L265 212 L225 172 L225 144'
+
+function WatchArt() {
+  return (
+    <svg className="lw-art" viewBox="0 0 900 340" role="img" aria-label="Six pools in a group. Five are ranked by estimated return. One makes no blocks and is not ranked. The first pool reaches 90% saturation and your stake moves to the next pool.">
+      <path className="lw-link lw-link-a" d={WATCH_LINK_A} pathLength={1} />
+      <path className="lw-link lw-link-b" d={WATCH_LINK_B} pathLength={1} />
+      <path className="or-reward lw-reward" d={WATCH_LINK_B} pathLength={1} />
+      {[62, 38, 54, 47, 71, 20].map((sat, i) => {
+        const x = 75 + i * 150
+        const idle = i === 5
+        const pool = idle ? 'lw-idle' : i === 0 ? 'lw-first' : i === 1 ? 'lw-second' : undefined
+        return (
+          <g key={x} className={pool} transform={`translate(${x} 104)`}>
+            <text className="lw-rank" y="-60" fontSize={labelSize(14)}>{idle ? 'No blocks' : i + 1}</text>
+            {i === 0 && <text className="lw-full" y="-60" fontSize={labelSize(14)}>90% saturated</text>}
+            <g className="lw-pool">
+              <g className="lw-rim">
+                {!idle && <circle className="lw-corona" r="34" style={{ animationDirection: i % 2 ? 'reverse' : 'normal' }} />}
+                <circle className="lw-ring" r="22" />
+              </g>
+              <circle className="lw-arc" r="22" pathLength={100} strokeDasharray={`${sat} 100`} transform="rotate(-90)" />
+              <circle className="lw-core" r="6" style={{ animationDelay: `${-600 * i}ms` }} />
+            </g>
+          </g>
+        )
+      })}
+      <g transform="translate(450 280)">
+        <circle className="or-you-ring" r="24" />
+        <circle className="or-you" r="9" />
+        <text className="lw-label" x="38" dy=".35em" fontSize={labelSize(13)}>Your stake</text>
+      </g>
+    </svg>
+  )
+}
 
 function Check({ x, y, off }: { x: number; y: number; off?: boolean }) {
   return (
@@ -302,27 +361,31 @@ function LeaveArt() {
 function VaultArt() {
   return (
     <svg className="lv lnext-art" viewBox="0 0 480 224" role="img" aria-label="Today's account uses your key for the payment part and the Vigil contract for the stake part. A vault would use a vault contract for the payment part and keep the Vigil contract for the stake part.">
-      <text className="lv-t" x="10" y="18" fontSize={labelSize(15)}>Today's account</text>
-      <g transform="translate(10 30)">
-        <rect className="lnext-box lnext-key" width="228" height="60" rx="8" />
-        <text className="lv-m" x="16" y="24" fontSize={labelSize(13.5)}>Payment part</text>
-        <text className="lv-t" x="16" y="45" fontSize={labelSize(16)}>Your key</text>
+      <g className="lnext-row">
+        <text className="lv-t" x="10" y="18" fontSize={labelSize(15)}>Today's account</text>
+        <g transform="translate(10 30)">
+          <rect className="lnext-box lnext-key" width="228" height="60" rx="8" />
+          <text className="lv-m" x="16" y="24" fontSize={labelSize(13.5)}>Payment part</text>
+          <text className="lv-t" x="16" y="45" fontSize={labelSize(16)}>Your key</text>
+        </g>
+        <g transform="translate(242 30)">
+          <rect className="lnext-box lnext-script" width="228" height="60" rx="8" />
+          <text className="lv-m" x="16" y="24" fontSize={labelSize(13.5)}>Stake part</text>
+          <text className="lv-t" x="16" y="45" fontSize={labelSize(16)}>Vigil contract</text>
+        </g>
       </g>
-      <g transform="translate(242 30)">
-        <rect className="lnext-box lnext-script" width="228" height="60" rx="8" />
-        <text className="lv-m" x="16" y="24" fontSize={labelSize(13.5)}>Stake part</text>
-        <text className="lv-t" x="16" y="45" fontSize={labelSize(16)}>Vigil contract</text>
-      </g>
-      <text className="lv-t" x="10" y="142" fontSize={labelSize(15)}>Vault</text>
-      <g transform="translate(10 154)">
-        <rect className="lnext-box lnext-script" width="228" height="60" rx="8" />
-        <text className="lv-m" x="16" y="24" fontSize={labelSize(13.5)}>Payment part</text>
-        <text className="lv-t" x="16" y="45" fontSize={labelSize(16)}>Vault contract</text>
-      </g>
-      <g transform="translate(242 154)">
-        <rect className="lnext-box lnext-script" width="228" height="60" rx="8" />
-        <text className="lv-m" x="16" y="24" fontSize={labelSize(13.5)}>Stake part</text>
-        <text className="lv-t" x="16" y="45" fontSize={labelSize(16)}>Vigil contract</text>
+      <g className="lnext-row">
+        <text className="lv-t" x="10" y="142" fontSize={labelSize(15)}>Vault</text>
+        <g transform="translate(10 154)">
+          <rect className="lnext-box lnext-script lnext-payment" width="228" height="60" rx="8" />
+          <text className="lv-m" x="16" y="24" fontSize={labelSize(13.5)}>Payment part</text>
+          <text className="lv-t" x="16" y="45" fontSize={labelSize(16)}>Vault contract</text>
+        </g>
+        <g transform="translate(242 154)">
+          <rect className="lnext-box lnext-script" width="228" height="60" rx="8" />
+          <text className="lv-m" x="16" y="24" fontSize={labelSize(13.5)}>Stake part</text>
+          <text className="lv-t" x="16" y="45" fontSize={labelSize(16)}>Vigil contract</text>
+        </g>
       </g>
     </svg>
   )
@@ -333,7 +396,7 @@ function VaultArt() {
 function Caption({ n, title, children }: { n: string; title: string; children?: ReactNode }) {
   return (
     <div className="scene-cap">
-      <span className="scene-n">{n}</span>
+      <span className="scene-n"><span className="scene-progress" aria-hidden="true" />{n}</span>
       <h2>{title}</h2>
       {children}
     </div>
@@ -341,6 +404,9 @@ function Caption({ n, title, children }: { n: string; title: string; children?: 
 }
 
 export function Landing() {
+  const watch = useInView<HTMLElement>()
+  const next = useInView<HTMLDivElement>(true)
+  const close = useInView<HTMLDivElement>(true)
   const counter = useRef<SVGTSpanElement>(null)
   const { isDevnet, network } = getLightNetworkInfo()
   const netChip = isDevnet ? 'Cardano devnet' : `Cardano ${network}`
@@ -380,7 +446,10 @@ export function Landing() {
           <div className="lhero-bg" />
           <div className="lhero-in">
             <div className="lhero-text">
-              <p className="hhero-kicker"><span className="chip-dot" />{netChip}</p>
+              <p className="lhero-kicker">
+                <span className="hhero-kicker"><span className="chip-dot" />{netChip}</span>
+                <span>Stake optimizer and load balancer</span>
+              </p>
               <h1>When a pool fails, Vigil moves your stake. <span>Not your ADA.</span></h1>
               <p className="lhero-lead">Only your wallet can spend the ADA.</p>
               <div className="lhero-actions">
@@ -389,8 +458,14 @@ export function Landing() {
             </div>
             <div className="lhero-art"><Orrery /></div>
           </div>
-          <a className="lhero-cue" href="#move" aria-label="Scroll to see how it works"><span /></a>
+          <a className="lhero-cue" href="#watch" aria-label="Scroll to see how it works"><span /></a>
         </Scene>
+
+        <section className="lwatch" id="watch" ref={watch}>
+          <h2>A pool fills up. Your stake moves on.</h2>
+          <WatchArt />
+          <p>Pools in your group, ranked by estimated return.</p>
+        </section>
 
         <Scene id="move" className="scene-move">
           <div className="scene-stage">
@@ -429,7 +504,7 @@ export function Landing() {
         </Scene>
 
         <section className="lnext" id="next" aria-labelledby="next-title">
-          <div className="lnext-in">
+          <div className="lnext-in" ref={next}>
             <div className="scene-cap">
               <span className="lnext-tag">Planned</span>
               <h2 id="next-title"><span>An optional vault.</span>{' '}<span>Keep your account.</span></h2>
@@ -441,7 +516,7 @@ export function Landing() {
 
         <section className="lcta" id="close">
           <div className="lcta-bg" />
-          <div className="lcta-in">
+          <div className="lcta-in" ref={close}>
             <h2>See your pool's status before you decide.</h2>
             <p>Connecting your wallet signs nothing.</p>
             <div className="lhero-actions">
