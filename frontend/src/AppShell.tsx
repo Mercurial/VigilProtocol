@@ -117,7 +117,9 @@ export interface AppScreenProps {
   groupsLoad: GroupsLoadState
   delegationLoad?: DelegationLoad
   actions: Actions
+  providerOpen: boolean
   onOpenProvider: () => void
+  onProviderSaved: () => void
   onRetryGroups: () => void
   onRetryAccount: () => void
   onDisconnect: () => void
@@ -131,7 +133,9 @@ export function AppScreen({
   groupsLoad,
   delegationLoad,
   actions,
+  providerOpen,
   onOpenProvider,
+  onProviderSaved,
   onRetryGroups,
   onRetryAccount,
   onDisconnect,
@@ -146,7 +150,9 @@ export function AppScreen({
   const groupsError = groupsLoad.state === 'error' ? groupsLoad.message : null
 
   if (!setup.deployed) return <NotDeployed network={targetNetwork} />
-  if (!setup.hasProvider) return <MissingProvider network={targetNetwork} onConfigure={onOpenProvider} />
+  if (!setup.hasProvider) {
+    return <MissingProvider network={targetNetwork} providerOpen={providerOpen} onConfigure={onOpenProvider} onSaved={onProviderSaved} />
+  }
   if (pageId === 'pools' && !wrongNetwork) {
     if (ready) {
       const { account, groups } = ready
@@ -691,6 +697,14 @@ export default function AppShell() {
     }
   }, [menu])
 
+  const onProviderSaved = () => {
+    api.invalidateCache?.()
+    ++groupsGeneration.current
+    updateSession(undefined)
+    setProviderOpen(false)
+    setSessionRequest({ restore: true })
+  }
+
   const providerLabel = setup.providerLabel ? `Provider: ${setup.providerLabel}` : 'Choose provider'
   const providerControl = !isDevnet ? (
     <div className="proto">
@@ -820,7 +834,9 @@ export default function AppShell() {
             groupsLoad={groupsLoad}
             delegationLoad={delegationLoad}
             actions={actions}
+            providerOpen={providerOpen}
             onOpenProvider={() => setProviderOpen(true)}
+            onProviderSaved={onProviderSaved}
             onRetryGroups={() => void loadGroups(true)}
             onRetryAccount={() => { if (session) void refresh(session, false, true) }}
             onDisconnect={() => void disconnect()}
@@ -855,13 +871,7 @@ export default function AppShell() {
         <ProviderDialog
           network={targetNetwork}
           onClose={() => setProviderOpen(false)}
-          onSaved={() => {
-            api.invalidateCache?.()
-            ++groupsGeneration.current
-            updateSession(undefined)
-            setProviderOpen(false)
-            setSessionRequest({ restore: true })
-          }}
+          onSaved={onProviderSaved}
         />
       )}
       {dialog && (

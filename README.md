@@ -85,9 +85,10 @@ With no local devnet running:
 just frontend
 ```
 
-In the app, choose a chain provider: a Demeter API key, a Blockfrost project
-ID, or Koios (the public tier needs no token). Then connect a CIP-30 wallet on
-preprod. [Configuration](docs/development.md#run-the-web-app-against-preprod).
+In the app, paste a Demeter API key, or open **Other providers** for a
+Blockfrost project ID or Koios (the public tier needs no token). Then connect a
+CIP-30 wallet on preprod.
+[Configuration](docs/development.md#run-the-web-app-against-preprod).
 
 ## Who controls what
 

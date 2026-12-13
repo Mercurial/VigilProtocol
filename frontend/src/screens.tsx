@@ -1,8 +1,8 @@
 // The pages of the app, one per sidebar section, for each state: not connected, no account, account open, account closed.
-import { useId, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { Account, ActivityItem, Delegation, Network, Pool, PoolGroup, TxKind, WalletSession } from './api/types'
-import { providerRecoveryMessage } from './api/provider'
+import { providerRecoveryMessage, saveDemeterKey } from './api/provider'
 import { DEPOSIT_LOVELACE, MIN_STAKE_LOVELACE, MIN_WALLET_TO_OPEN, feeIsFloor, feeLabel, openFeeText, vigilFee, wholeAdaText } from './lib/fees'
 import {
   EPOCHS_PER_YEAR, annualisedReturn, compactAda, explorerAddressUrl, explorerTxUrl, formatAda, formatDate, formatPoolCount,
@@ -13,7 +13,7 @@ import { PoolLogo } from './PoolLogo'
 import { Link } from './router'
 import { defaultGroup, isAutomaticGroup, startPool } from './lib/poolChoices'
 import {
-  Ada, AddressAnatomy, Button, Card, Chip, ExtLink, HealthChip, IconArrow, Loading, Meter, Notice, Permissions, TableSkeleton, TxDetails,
+  Ada, AddressAnatomy, Button, Card, Chip, ExtLink, HealthChip, IconArrow, LinkButton, Loading, Meter, Notice, Permissions, TableSkeleton, TxDetails,
 } from './ui'
 
 export { Loading, startPool }
@@ -917,7 +917,54 @@ export function NotDeployed({ network }: { network: Network }) {
   )
 }
 
-export function MissingProvider({ network, onConfigure }: { network: Network; onConfigure: () => void }) {
+export function MissingProvider({ network, providerOpen, onConfigure, onSaved }: {
+  network: Network
+  providerOpen: boolean
+  onConfigure: () => void
+  onSaved: () => void
+}) {
+  const input = useRef<HTMLInputElement>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  if (network === 'preprod') {
+    return (
+      <form className="narrow" onSubmit={(event) => {
+        event.preventDefault()
+        const message = saveDemeterKey(input.current?.value ?? '')
+        setError(message)
+        if (!message) onSaved()
+      }}>
+        <Card title="Connect to preprod" sub="Your key stays in this browser.">
+          <div className="field">
+            <div className="field-top">
+              <label htmlFor="preprod-demeter-key">Demeter API key</label>
+            </div>
+            <div className="field-box">
+              <input
+                ref={input}
+                id="preprod-demeter-key"
+                type="password"
+                autoComplete="off"
+                placeholder="Paste your key"
+                aria-describedby="preprod-key-hint"
+                aria-invalid={Boolean(error)}
+              />
+            </div>
+            <p className="field-hint" id="preprod-key-hint">No key? Koios works without one, under Other providers.</p>
+          </div>
+          {error && <Notice tone="bad" title="Invalid provider settings">{error}</Notice>}
+          <div className="closed-actions">
+            <Button type="submit" variant="primary">Connect</Button>
+            <LinkButton className="card-note" aria-haspopup="dialog" aria-expanded={providerOpen} onClick={onConfigure}>
+              Other providers
+            </LinkButton>
+          </div>
+          <p className="card-note">For the full local demo, run <code>just dev</code>.</p>
+        </Card>
+      </form>
+    )
+  }
+
   return (
     <div className="narrow">
       <Card title="Choose a provider">

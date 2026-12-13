@@ -145,9 +145,10 @@ just frontend
 
 With no devnet running, the app reads the network, Settings, treasury and fee
 from `frontend/src/deployment.json` (the preprod deployment) and connects
-through a CIP-30 wallet. If you skip `.env.local`, the app shows **Choose a
-provider**; click **Choose provider** and enter a key there instead. It is saved
-only in the browser's `localStorage`.
+through a CIP-30 wallet. If you skip `.env.local`, paste a Demeter API key in
+the app, or open **Other providers** for a Blockfrost project ID or Koios (the
+public tier needs no token). Your choice is saved only in the browser's
+`localStorage`.
 
 `VITE_INDEXER_URL` takes precedence. If unset, `just frontend` automatically
 joins a devnet only when `INDEXER_URL` (from the shell or the root `.env`)

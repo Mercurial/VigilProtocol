@@ -148,6 +148,13 @@ export function saveStoredProvider(
   storage?.setItem(PROVIDER_STORAGE_KEY, JSON.stringify(config))
 }
 
+export function saveDemeterKey(raw: string): string | null {
+  const apiKey = raw.trim()
+  const error = validateDemeterKey(apiKey)
+  if (!error) saveStoredProvider({ kind: 'demeter', apiKey })
+  return error
+}
+
 export function clearStoredProvider(storage: StorageLike | undefined = browserStorage()): void {
   storage?.removeItem(PROVIDER_STORAGE_KEY)
 }

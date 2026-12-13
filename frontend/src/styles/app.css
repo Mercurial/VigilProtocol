@@ -576,7 +576,7 @@ svg .pool-logo { box-shadow: none; }
   flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; background: none;
   font-size: 26px; font-weight: 500; font-variant-numeric: tabular-nums; letter-spacing: -.01em;
 }
-.dialog .field-box input:is([type="password"], [type="url"]) { font-size: 15px; }
+.field-box input:is([type="password"], [type="url"]) { font-size: 15px; }
 .field-box input::placeholder { color: var(--faint); }
 .field-box input:focus-visible { outline: none; box-shadow: none; }
 .field-unit { font-size: 14px; color: var(--muted); }
