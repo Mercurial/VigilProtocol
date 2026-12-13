@@ -144,10 +144,16 @@ immediately before signing. This choice is the app's, not the validator's: the C
 both explicitly, `open <group> <pool>`, and the operator applies its own policy
 from its next pass.
 
+Preprod Settings has only `core` (checked 11 December 2026), so the app there
+shows no picker; the local devnet has three groups. When Settings has more than
+one group, you can open **Choose a pool group** before signing and pick another
+named group; **Back to Automatic** returns to the default.
+
 `group` is a validator parameter, so it is part of the account's script hash
 and address. Moving to a different group means a new account: `close`,
 `reclaim`, then `open` and deposit again, each a transaction the owner signs.
-Existing accounts keep their group.
+The Account page lists these steps under **Change pool group**. Existing
+accounts keep their group.
 
 ## Operator policy
 

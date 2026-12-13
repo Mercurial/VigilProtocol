@@ -1,34 +1,54 @@
 # Vigil
 
-Vigil can move your Cardano stake off a pool that stops earning, while only
-your key can spend your ADA.
+Vigil is a stake optimizer and load balancer for Cardano. It watches your
+staking pool and can move your stake when the pool stops making blocks or gets
+too full. It can never spend your ADA.
 
-By default, a new account starts on the best eligible pool, by estimated
-return, in Vigil's default group. After that, an operator checks your pool on
-each pass and moves your delegation, without asking you to sign, when the pool
-has a health problem (no blocks reported, retiring, too full) or another pool
-in your group reports a materially better return. Each move by the operator
-service is recorded on chain with its reason.
 Vigil is unaudited and runs on the Cardano preprod testnet.
+
+## The problem
+
+Cardano is secured by stake. The ADA you delegate helps decide which staking
+pools make blocks.
+
+Stake left on a pool that has stopped making blocks earns no rewards and does
+nothing for the network. Too much stake in too few pools makes the network
+weaker.
+
+It happens. One pool on Cardano mainnet made no blocks for 305 days, from
+February to December 2026, and more than 3 million ADA was still delegated to
+it ([Koios pool history](https://api.koios.rest/api/v1/pool_history?_pool_bech32=pool1j6490a90qefvsqxdurf99z9ld50rtthaz9ms6c8xh78s52veuq2&epoch_no=gte.611&epoch_no=lte.671&order=epoch_no.asc&select=epoch_no,block_cnt,active_stake)). Moving that stake
+needed each holder to notice, pick a new pool and sign again.
 
 ![The Vigil web app on a local devnet in epoch 15: 5,000 test ADA staked with TIDE, 64.011280 ADA of rewards available (60.810716 ADA after the 5% Vigil fee), and the operator's move from NORTH to TIDE in epoch 11 under Recent activity](docs/img/overview.png)
 
-*A local browser run. Automatic opened the account on NORTH with 5,000 test
-ADA. After a simulated no-block signal on NORTH, the operator
-moved it to TIDE on chain in epoch 11 (`68f6…d1f6`). By epoch 15, 64.011280 ADA
-of rewards are available; withdrawing them would cost a 3.200564 ADA Vigil fee
-and leave 60.810716 ADA before network fees. They were not withdrawn in this
-run.*
+*A local browser run. After a simulated no-block signal on NORTH, the operator
+moved the account to TIDE on chain in epoch 11 (`68f6…d1f6`). The rewards shown
+were not withdrawn in this run.*
 
 For a short overview, see the [pitch deck](docs/pitch/vigil-pitch.pdf).
+
+## How it works
+
+1. You open a Vigil account and send ADA to its address. Only your key can
+   spend from it.
+2. Your stake starts on the best eligible pool in your pool group, ranked by
+   estimated return.
+3. An operator service keeps checking that pool. If it stops making blocks, is
+   retiring or gets too full, or another pool in the group reports a materially
+   better return, the operator moves your delegation. You don't sign again, and
+   each move is recorded on chain with its reason.
+4. You withdraw rewards when you like, paying Vigil's fee (5% by default), and
+   you can leave without anyone's approval.
+
+"Too full" is the load-balancing rule: a pool at 90% of saturation or more is
+not eligible. Vigil does not split your stake across pools.
 
 ## Try it
 
 You need [just](https://just.systems), [Aiken](https://aiken-lang.org)
-`v1.1.24` and Node.js 22.12 or later on 22.x, or 24.x, with `npm`.
-We've run the devnet on x86-64 Linux in CI and in a Linux arm64
-container with the [Docker shim](docs/FRICTION.md) for Yaci DevKit. From
-the repository root:
+`v1.1.24` and Node.js 22.12 or later on 22.x, or 24.x, with `npm`. From the
+repository root:
 
 ```bash
 npm install -g @bloxbean/yaci-devkit@0.12.0
@@ -42,36 +62,22 @@ you need no wallet extension and no provider key.
 
 ### Walk-through
 
-About ten minutes:
+About ten minutes, in the app at `http://localhost:5173`:
 
-1. Open `http://localhost:5173`, click **Launch app**, then **Connect wallet**
-   and pick **Devnet wallet**. It funds itself with 10,000 test ADA.
-2. Under **Open a Vigil account**, Pools shows **Automatic** and the app says
-   your account would start in `NORTH`. Click **Open account**, check
-   **Starts in** `NORTH`, and confirm. Click **Deposit ADA** and deposit
-   `5000`.
-3. Wait until **Rewards** shows at least 25 test ADA, usually three to four
-   minutes (3 to 4 epochs); the 5% fee is then above the ledger minimum. Click
-   **Withdraw**, check the 5% fee and the network fee, and confirm.
-4. Open **Devnet tools**, pick `NORTH` and click **Stop blocks**. The operator
-   checks every 15 seconds; on its next pass it submits a move to `TIDE` and
-   records why. Once the move is confirmed on chain, **Activity** lists it.
-5. On **Account**, click **Close account** to get the 2 ADA deposit back. Then
-   click **Withdraw ADA** and confirm the exact amount (**Withdraw 5,000 ADA**
-   in the test run).
-6. Press `Ctrl-C` in the terminal to stop everything.
+1. Connect the **Devnet wallet**, open an account on **Automatic** (it starts
+   in `NORTH`) and deposit `5000` test ADA.
+2. Wait three to four minutes, until **Rewards** shows at least 25 test ADA,
+   then withdraw and check the 5% fee.
+3. In **Devnet tools**, pick `NORTH` and click **Stop blocks**. The operator
+   checks every 15 seconds, moves the account to `TIDE` and records why under
+   **Activity**.
+4. Close the account and withdraw your ADA.
 
-The transactions, fees, operator moves and rewards are real, and block counts
-for all 32 registered pools come from the chain. Only four pools run a node
-(`NORTH`, `TIDE`, `REEF`, `GULL`); the other 28 show **No blocks**, so Vigil's
-usual `no_blocks` rule keeps stake off them. Saturation, return estimates and
-the Devnet tools incidents are simulated for the four producing pools: **Stop
-blocks** hides a pool's blocks from the last two epochs, and the node keeps
-running. **Devnet tools** also tops up the test wallet with 10,000 test ADA.
-The devnet operator waits 1 epoch, instead of 3, between moves for better
-returns. [More](docs/development.md#run-the-local-stack).
+The transactions, fees, operator moves and rewards are real. Saturation, return
+estimates and the **Stop blocks** incident are simulated.
+[Full steps and what is simulated](docs/development.md#walk-through).
 
-## Run the web app on preprod
+### On preprod
 
 With no local devnet running:
 
@@ -79,12 +85,9 @@ With no local devnet running:
 just frontend
 ```
 
-Whoever runs the app supplies a chain provider: a Demeter API key, a
-Blockfrost project ID, or Koios (the public tier needs no token). Enter it
-under **Choose provider** (saved only in that browser), or copy
-`frontend/.env.example` to `frontend/.env.local` and set one of its variables,
-such as `VITE_DEMETER_API_KEY`. Then connect a CIP-30 wallet on preprod. If a local devnet is running, `just frontend` joins it instead
-([configuration](docs/development.md#run-the-web-app-against-preprod)).
+In the app, choose a chain provider: a Demeter API key, a Blockfrost project
+ID, or Koios (the public tier needs no token). Then connect a CIP-30 wallet on
+preprod. [Configuration](docs/development.md#run-the-web-app-against-preprod).
 
 ## Who controls what
 
@@ -98,67 +101,51 @@ such as `VITE_DEMETER_API_KEY`. Then connect a CIP-30 wallet on preprod. If a lo
 
 Your account's group identifier is fixed in its script; the pools in that
 group are not, and the admin can change them after the delay. Nobody else can
-move your ADA or withdraw your rewards, even with the operator and admin keys. There is no
-personal pause: if you delegate outside your group, the operator can move you
-back. To stop automation, close the account.
+move your ADA or withdraw your rewards, even with the operator and admin keys.
+There is no personal pause: if you delegate outside your group, the operator
+can move you back. To stop automation, close the account.
 
 ## How pools are chosen
 
-Preprod Settings has only `core` (checked 11 December 2026), so the app there
-shows no picker; the local devnet has three groups. When Settings has more than
-one group, you can open **Choose a pool group** before signing and pick another
-named group, which need not be a subset of the default one; **Back to
-Automatic** returns to the default. Without a `core` group there is no
-Automatic option: a single group is shown by its name, and with several you
-must choose one. If no pool in the chosen group is eligible, the app won't open
-the account.
-
-Changing group later means closing the account, withdrawing the ADA left at its
-address, then opening and funding a new one, each a transaction you review; the
-Account page lists these steps under **Change pool group**. Existing accounts
-keep their group.
+New accounts open on Automatic: the best eligible pool, by estimated return, in
+the default group, `core`. Where Settings has more than one group you can pick
+another before signing (preprod has only `core`). Changing group later means
+closing the account and opening a new one.
 
 The operator moves an account to the best eligible pool in its group when the
-current pool has retired or announced retirement, is at or above 90%
-saturation, misses its pledge, reports invalid metrics, or has no blocks in
-either of the two latest reported epochs. It also moves a healthy account when
-another pool's mean return over the latest 5 reported epochs is more than 5%
-higher (any higher return, if the current pool's is zero or below), at most once
-every 3 epochs.
+current pool:
 
-No move is guaranteed: the operator must be running and serve your account
-(on preprod, accounts paying Vigil's treasury at least 5% with at least 100
-ADA), Vigil must not be paused, and another pool must be eligible. Reported
-epochs come from a public indexer and may be behind, so a healthy pool can
-look stopped. See the [operator policy](spec/vigil.md#operator-policy).
+- has retired or announced retirement
+- is at or above 90% saturation
+- misses its pledge
+- reports invalid metrics
+- has no blocks in either of the two latest reported epochs
+
+The exact rules are in the [spec](spec/vigil.md#operator-policy).
 
 ## Fees
 
-Vigil takes a fee only when you withdraw rewards: 5% by default, fixed when you
-open the account. The validator caps the rate at 10%. Deposits and moves carry
-no Vigil fee. You pay the network fee for your own transactions; the operator
-pays it for its moves. On 64.011280 ADA of rewards, for example, the fee is
-3.200564 ADA, leaving 60.810716 ADA before network fees.
+| | |
+|---|---|
+| When | Only when you withdraw rewards, including on close |
+| Rate | 5% by default, fixed when you open the account; the validator caps it at 10% |
+| Deposits and moves | No Vigil fee |
+| Network fees | You pay for your own transactions; the operator pays for its moves |
+| Example | On 64.011280 ADA of rewards the fee is 3.200564 ADA, leaving 60.810716 ADA before network fees |
+| Small withdrawals | A positive fee must be paid in an output of at least about 1.15 ADA, the ledger minimum, so you pay more than 5% below about 23 ADA of rewards and more than 10% below about 11.5 ADA |
 
-A positive fee must be paid in an output of at least about 1.15 ADA, the ledger
-minimum, so on small withdrawals you pay a larger share: more than 5% below
-about 23 ADA of rewards, and more than 10% below about 11.5 ADA. A zero fee
-needs no output ([fee formula](spec/vigil.md#fee-formula)).
+A zero fee needs no output. See the [fee formula](spec/vigil.md#fee-formula).
 
 ## Leaving
 
-Close the account, which withdraws any remaining rewards (paying the fee),
-deregisters it and returns its 2 ADA deposit. Then move the ADA from the account
-address to your wallet. Closing with only a few lovelace of rewards still pays
-the minimum fee output of about 1.15 ADA.
+Close the account: this withdraws any remaining rewards (paying the fee),
+deregisters the account and returns its 2 ADA deposit. Then move the ADA from
+the account address to your wallet.
 
-On chain, leaving needs only your signature: neither the operator nor the admin
-has to approve, even while Vigil is paused or after Settings is closed. The web
-app, though, finds your account through the live Settings and its current group
-names. If Settings is closed or your group is removed, the app may not find it.
-You can still leave with any client that knows the account's original
-parameters (owner, Settings NFT, group, fee and treasury) and can sign for your
-key ([owner exit](spec/vigil.md#owner-exit)).
+Leaving needs only your signature, even while Vigil is paused or after Settings
+is closed. If the web app can no longer find your account, any client that
+knows its original parameters can still close it
+([owner exit](spec/vigil.md#owner-exit)).
 
 ## Limits
 
@@ -206,26 +193,12 @@ preprod account:
 | Deposit of 1,000 tADA | [`a083f64b…1bd8`](https://preprod.cardanoscan.io/transaction/a083f64ba844455320aa5595435ae8115930d934cc5dbd5f4b80bd899bad1bd8) |
 | Operator moved it to GRADA | [`091b25c5…c55e`](https://preprod.cardanoscan.io/transaction/091b25c5236afe883113bfd47a15b62342879af9f497cda2154fc8e7f936c55e) |
 
-Group `core` holds twelve preprod pools. Ten pass Vigil's checks; two are
-listed to show what Vigil reacts to: ADACT has made no blocks since epoch 324,
-and RUST1 is above the 90% saturation limit. The account was opened on ADACT on
-purpose, before Automatic opening existed.
-The operator's next pass moved it to GRADA, the best eligible pool, and wrote
-the reason on chain under metadata label `84445`: code `no_blocks`, with no
-blocks in either of the last two epochs. The pass after that left it in place.
+Earlier preprod accounts and their transactions are in the [development guide](docs/development.md#preprod-accounts).
 
 ![The Vigil web app on preprod: 1,000 test ADA on GRADA after the operator's move from ADACT](docs/img/overview-preprod.png)
 
 *The live preprod account in the web app, after the operator moved it off ADACT
 to GRADA.*
-
-An earlier preprod account, opened before the validator checked the Settings
-address itself, went through the rest of the lifecycle: the operator moved it
-([`61e28161…2473`](https://preprod.cardanoscan.io/transaction/61e28161b6641c1d5ffccf8f148c62ae58361e588649bd9755a837ce79d72473)),
-its owner closed it
-([`999d1b29…93af`](https://preprod.cardanoscan.io/transaction/999d1b29086066acee842f1404359a326bdc70e048a074684e0e020a35fe93af))
-and reclaimed the ADA
-([`4d0ea007…0690`](https://preprod.cardanoscan.io/transaction/4d0ea0078ae38efb28fc31a674c42de8dc66929d868003be8dc216dd056d0690)).
 
 ## For developers
 
@@ -234,13 +207,15 @@ owner's address; spending from that address checks only the owner's key. The
 operator, the pause flag and the pool groups live in one shared
 ContractsLibrary Settings UTxO.
 
-`just build` builds everything and `just test` tests everything: the
-validators, the off-chain library, the web app, and the devnet lifecycle tests,
-which use real staking rewards and the 5% fee. The devnet tests need Yaci
-DevKit and are skipped without it; `CARDANO_INIT_REQUIRE_DEVNET=1 just test`
-makes them mandatory. The browser end-to-end tests run with `just test-e2e`,
-after a one-time Chromium install described in the development guide.
-Every pull request runs all of these.
+| Command | What it does |
+|---|---|
+| `just build` | Builds everything |
+| `just test` | Tests the validators, the off-chain library, the web app and the devnet lifecycle (real staking rewards and the 5% fee) |
+| `just test-e2e` | Runs the browser end-to-end tests, after a one-time Chromium install |
+
+The devnet tests need Yaci DevKit and are skipped without it;
+`CARDANO_INIT_REQUIRE_DEVNET=1 just test` makes them mandatory. Every pull
+request runs all of these.
 
 More: the [spec](spec/vigil.md), [architecture](docs/architecture.md),
 [development guide](docs/development.md) (commands, CLI, troubleshooting),
@@ -251,8 +226,7 @@ More: the [spec](spec/vigil.md), [architecture](docs/architecture.md),
 - Pool lists that users define on chain.
 - Control of Settings moving from a team key to a multisig and then a DAO.
 - An opt-in vault mode: the payment part of the address is a script too, so
-  staked ADA can also be supplied to lending or liquidity, on top of staking
-  rewards.
+  ADA in the vault could also be lent or supplied as liquidity.
 
 ## Team
 
