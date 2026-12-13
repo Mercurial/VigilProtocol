@@ -46,6 +46,12 @@ function makePools(): DevnetPoolRecord[] {
   });
 }
 
+function requestSignal() {
+  let notify!: () => void;
+  const received = new Promise<void>((resolve) => { notify = resolve; });
+  return { received, notify };
+}
+
 async function listen(server: Server): Promise<string> {
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
@@ -329,8 +335,8 @@ describe("devnetService block sync and HTTP headers", () => {
     const north = sim.findPool("NORTH")!;
     const tide = sim.findPool("TIDE")!;
 
-    // 29 blocks in epoch 0 (17 NORTH, 12 TIDE), with a short delay per block response
-    // so concurrent sync calls interleave on the exact same heights if unguarded.
+    // 29 blocks in epoch 0 (17 NORTH, 12 TIDE).
+    const midScan = requestSignal();
     const chain = Array.from({ length: 29 }, (_, idx) => ({
       hash: `block-${(idx + 1).toString(16).padStart(4, "0")}`,
       height: idx + 1,
@@ -362,15 +368,14 @@ describe("devnetService block sync and HTTP headers", () => {
         const h = Number(m[1]);
         fetchesByHeight.set(h, (fetchesByHeight.get(h) ?? 0) + 1);
         const block = chain[h - 1];
-        setTimeout(() => {
-          if (!block) {
-            res.writeHead(404);
-            res.end();
-            return;
-          }
-          res.writeHead(200, { "Content-Type": "application/json" });
-          res.end(JSON.stringify(block));
-        }, 3);
+        if (!block) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        if (h === 15) midScan.notify();
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(block));
         return;
       }
       res.writeHead(404);
@@ -384,7 +389,7 @@ describe("devnetService block sync and HTTP headers", () => {
     // Fire two overlapping syncs simultaneously, plus a third mid-scan.
     const p1 = syncer.sync();
     const p2 = syncer.sync();
-    await new Promise((r) => setTimeout(r, 15));
+    await midScan.received;
     const p3 = syncer.sync();
     await Promise.all([p1, p2, p3]);
 
@@ -721,6 +726,7 @@ describe("devnetService block sync and HTTP headers", () => {
       }),
     );
 
+    const firstAccountLookup = requestSignal();
     let failMetadata = false;
     let accountCalls = 0;
     let settingsUtxoCalls = 0;
@@ -762,6 +768,7 @@ describe("devnetService block sync and HTTP headers", () => {
         if (accountCalls === 1) {
           // Stall the first account lookup indefinitely (reproduces a hung provider read).
           hungResponses.push(res);
+          firstAccountLookup.notify();
           return;
         }
         res.writeHead(200, { "Content-Type": "application/json" });
@@ -825,6 +832,7 @@ describe("devnetService block sync and HTTP headers", () => {
       warnSpy.mockRestore();
     });
 
+    const operatorPassStaleMs = 120;
     const svc = await startDevnetService({
       env: {
         network: "preprod",
@@ -834,19 +842,25 @@ describe("devnetService block sync and HTTP headers", () => {
       runDir,
       port: 0,
       intervalSec: 300,
-      operatorPassStaleMs: 120,
+      operatorPassStaleMs,
     });
     cleanup.push(() => svc.stop());
 
-    // Pass 1 stalls on GET /accounts/...; ticks before stale threshold skip quietly.
+    // Control the pass age without faking timers used by the HTTP clients.
+    const startedAt = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(startedAt);
+    cleanup.push(() => clock.mockRestore());
+
+    // Pass 1 stalls on GET /accounts/...; ticks before the stale threshold skip quietly.
     const stuckPass = svc.runOperatorPass();
-    await new Promise((r) => setTimeout(r, 40));
+    await firstAccountLookup.received;
+    clock.mockReturnValue(startedAt + operatorPassStaleMs - 1);
     await svc.runOperatorPass();
     expect(accountCalls).toBe(1);
     expect(warnSpy).toHaveBeenCalledTimes(0);
 
     // Once past operatorPassStaleMs, a new tick logs once and runs a replacement pass.
-    await new Promise((r) => setTimeout(r, 120));
+    clock.mockReturnValue(startedAt + operatorPassStaleMs + 1);
     await svc.runOperatorPass();
     expect(warnSpy).toHaveBeenCalledTimes(1);
     expect(String(warnSpy.mock.calls[0]?.[0])).toMatch(/has not come back after .*starting a new one/);
