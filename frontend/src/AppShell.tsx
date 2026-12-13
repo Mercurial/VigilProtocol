@@ -529,7 +529,7 @@ export default function AppShell() {
 
   const ready = load.state === 'ready' ? load.data : null
 
-  const openTx = useCallback((kind: TxKind, group?: PoolGroup) => {
+  const openTx = useCallback((kind: TxKind, { group, afterClose }: Pick<TxCtx, 'group' | 'afterClose'> = {}) => {
     if (!canOpenTxDialog(kind, session, ready) || !session || !ready) return
     const g = group ? ready.groups.find((candidate) => candidate.id === group.id) : defaultGroup(ready.groups)
     const pool = kind === 'open' && g ? startPool(g) : undefined
@@ -537,7 +537,7 @@ export default function AppShell() {
     showDialog({
       kind, key: ++counter.current, context: contextGeneration.current,
       ctx: {
-        session, account: ready.account,
+        session, account: ready.account, afterClose,
         group: kind === 'open' ? g : undefined,
         startPool: pool,
         feeBps: setup.feeBps,
@@ -606,7 +606,7 @@ export default function AppShell() {
 
   const actions: Actions = {
     tx: (kind) => openTx(kind),
-    open: (group) => openTx('open', group),
+    open: (group) => openTx('open', { group }),
     connect: () => setConnecting(true),
     busy: pending !== null,
   }
@@ -888,7 +888,10 @@ export default function AppShell() {
           onRefreshAccount={session ? () => refresh(session, true, true) : undefined}
           onClose={closeDialog}
           depositFollowup={depositFollowup}
-          onNext={(kind) => { if (kind === 'deposit' && dialog.kind === 'open') continueToDeposit(dialog); else openTx(kind) }}
+          onNext={(kind) => {
+            if (kind === 'deposit' && dialog.kind === 'open') continueToDeposit(dialog)
+            else openTx(kind, { afterClose: dialog.kind === 'close' })
+          }}
         />
       )}
       <Toasts items={toasts} onDismiss={(id) => setToasts((all) => all.filter((t) => t.id !== id))} />

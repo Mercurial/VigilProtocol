@@ -1115,6 +1115,30 @@ describe('shell chrome', () => {
     expect(container.querySelector('.connectpanel')).not.toBeNull()
   })
 
+  it('selects Max after a confirmed close even when the account still reads open', async ({ onTestFinished }) => {
+    vi.useFakeTimers()
+    const originalUrl = window.location.href
+    onTestFinished(() => window.history.replaceState(null, '', originalUrl))
+    window.history.replaceState(null, '', '/app/account')
+    const build = vi.spyOn(api, 'buildTx').mockResolvedValue({ networkFeeLovelace: 200_000n })
+    vi.spyOn(api, 'close').mockResolvedValue({ txHash: 'ab'.repeat(32) })
+    vi.spyOn(api, 'awaitConfirmation').mockResolvedValue(undefined)
+    await mount({ account: makeAccount() })
+    await press('Withdraw ADA', '.page')
+    expect(container.querySelector<HTMLInputElement>('.dialog #amount')?.value).toBe('')
+    await act(async () => container.querySelector<HTMLButtonElement>('.dialog-head button')!.click())
+
+    await press('Close account', '.page')
+    await act(async () => vi.advanceTimersByTimeAsync(0))
+    await press('Close account')
+    expect(container.querySelector('.dialog h3')?.textContent).toBe('Your account is closed')
+    await press('Withdraw 200.000000 ADA')
+    expect(container.querySelector<HTMLInputElement>('.dialog #amount')?.value).toBe('200.000000')
+    await act(async () => vi.advanceTimersByTimeAsync(350))
+    expect(build).toHaveBeenLastCalledWith('reclaim', { lovelace: 'all' })
+    expect(container.querySelector<HTMLButtonElement>('.dialog-foot .btn-primary')?.disabled).toBe(false)
+  })
+
   async function setupOpening() {
     vi.useFakeTimers()
     const build = vi.spyOn(api, 'buildTx').mockResolvedValue({ networkFeeLovelace: 200_000n })
