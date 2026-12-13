@@ -22,7 +22,7 @@ const clamp = (n: number) => Math.min(1, Math.max(0, n))
 function measure() {
   frame = 0
   const vh = window.innerHeight
-  const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  const still = window.matchMedia('(prefers-reduced-motion: reduce), (max-height: 400px)').matches
   for (const e of entries) {
     const r = e.el.getBoundingClientRect()
     let p = 1
@@ -56,20 +56,20 @@ function Scene({ id, className = '', mode = 'pin', on, children }: {
 }
 
 // Leave the final, static artwork in place when observation isn't available.
-function useInView<T extends HTMLElement>(threshold: number, once = false) {
+function useInView<T extends HTMLElement>(once = false) {
   const ref = useRef<T>(null)
   useEffect(() => {
     const el = ref.current
     if (!el || !window.IntersectionObserver) return
     const observer = new IntersectionObserver(([entry]) => {
-      const visible = entry.intersectionRatio >= threshold
-      el.classList.toggle('is-in', visible)
-      if (visible && once) observer.disconnect()
-    }, { threshold })
+      // At high zoom even a fully visible viewport may cover only a sliver of the section.
+      el.classList.toggle('is-in', entry.isIntersecting)
+      if (entry.isIntersecting && once) observer.disconnect()
+    }, { rootMargin: '32px 0px' })
     el.classList.add('is-observed')
     observer.observe(el)
     return () => observer.disconnect()
-  }, [threshold, once])
+  }, [once])
   return ref
 }
 
@@ -404,9 +404,9 @@ function Caption({ n, title, children }: { n: string; title: string; children?: 
 }
 
 export function Landing() {
-  const watch = useInView<HTMLElement>(0.4)
-  const next = useInView<HTMLDivElement>(0.35, true)
-  const close = useInView<HTMLDivElement>(0.35, true)
+  const watch = useInView<HTMLElement>()
+  const next = useInView<HTMLDivElement>(true)
+  const close = useInView<HTMLDivElement>(true)
   const counter = useRef<SVGTSpanElement>(null)
   const { isDevnet, network } = getLightNetworkInfo()
   const netChip = isDevnet ? 'Cardano devnet' : `Cardano ${network}`
