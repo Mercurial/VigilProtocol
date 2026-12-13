@@ -17,8 +17,9 @@ account.
 ## Decision
 
 `open` and operator `rebalance` transactions carry metadata under label `84445`
-(version `1`), described field by field in the [spec](../../spec/vigil.md). An
-`open` announcement holds what is needed to rebuild the account (owner, group,
+(version `1`), described field by field in section 16 of the
+[spec](../../spec/vigil.pdf), Transaction metadata (label `84445`). An `open`
+announcement holds what is needed to rebuild the account (owner, group,
 treasury and fee); a `rebalance` record holds the account, the pools it moved
 from and to, and a structured reason code. Every string and byte string stays
 within Cardano's 64-byte metadata limit.

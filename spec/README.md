@@ -1,15 +1,17 @@
 # Protocol specification
 
-This folder says what Vigil's validators do and why that is safe, in plain
-Markdown for people to read. Nothing here is built or run.
+Read the [Vigil specification](vigil.pdf). Part I is an overview of the
+protocol. Part II is the reference for validator rules, operator policy,
+account recovery and failure cases.
 
-Use it to design a change before writing a validator, and to review one: if the
-code and the spec disagree, one of them is wrong. A pull request that changes a
-validator updates its spec in the same change.
+Use the specification to design and review changes. If the code and the spec
+disagree, one of them is wrong. A pull request that changes a validator updates
+the [Typst source](vigil.typ) and rebuilds the PDF in the same change.
 
-Each document separates what the validators enforce (parameters, rules and
-invariants) from what off-chain policy decides, and covers how an owner leaves,
-the data the protocol relies on and how it fails. Add new documents next to the
-existing one and list them here.
+From the repository root, with Typst 0.15.1:
 
-- [vigil.md](vigil.md): the Vigil account validator and the Settings it reads.
+```sh
+typst compile --font-path spec/assets spec/vigil.typ spec/vigil.pdf
+```
+
+The fonts and their [license](assets/OFL.txt) are in `spec/assets/`.

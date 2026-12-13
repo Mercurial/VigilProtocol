@@ -92,6 +92,11 @@ running. **Devnet tools** also tops up the test wallet with 10,000 test ADA.
 The devnet operator waits 1 epoch, instead of 3, between moves for better
 returns.
 
+The first screenshot in the README is from a local browser run. After a
+simulated no-block signal on NORTH, the operator moved the account to TIDE on
+chain in epoch 11 (`68f6…d1f6`). The rewards shown were not withdrawn
+in that run.
+
 ## Build and test
 
 ```bash
@@ -169,6 +174,10 @@ own key.
 
 ### Preprod accounts
 
+The 1-hour delay is a parameter of the Settings script, fixed at launch and
+recorded in `frontend/src/deployment.json`; it is not stored in the Settings
+datum.
+
 Group `core` holds twelve preprod pools. Ten pass Vigil's checks. Two are
 listed to show what Vigil reacts to: ADACT has made no blocks since epoch 324,
 and RUST1 is above the 90% saturation limit.
@@ -177,6 +186,9 @@ The account was opened on ADACT on purpose, before Automatic opening existed.
 The operator's next pass moved it to GRADA, the best eligible pool, and wrote
 the reason on chain under metadata label `84445`: code `no_blocks`, with no
 blocks in either of the last two epochs. The pass after that left it in place.
+
+No reward withdrawal has been made on preprod yet, where rewards take three
+to four five-day epochs to arrive; the devnet tests withdraw real rewards.
 
 An earlier preprod account, opened before the validator checked the Settings
 address itself, went through the rest of the lifecycle:
@@ -308,7 +320,8 @@ for every move.
   and Playwright browser tests.
 - `devnet/`: Yaci DevKit scripts, the launcher for the extra block producers,
   the `just dev` runner and a smoke test.
-- `spec/`: the [protocol specification](../spec/vigil.md).
+- `spec/`: the [protocol specification](../spec/vigil.pdf), its
+  [Typst source](../spec/vigil.typ) and [build instructions](../spec/README.md).
 - `docs/`: the [architecture](architecture.md), the
   [decision records](adr/) and the [friction log](FRICTION.md).
 

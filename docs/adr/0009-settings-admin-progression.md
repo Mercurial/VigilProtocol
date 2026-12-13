@@ -33,8 +33,8 @@ strictly limits what the admin key can affect.
 
 The key is a single point of failure for Settings updates. A thief who holds it
 can, after the delay, redirect all future staking rewards until owners leave;
-the spec describes this worst case in
-[If a key is stolen](../../spec/vigil.md#if-a-key-is-stolen).
+the [spec](../../spec/vigil.pdf) describes this worst case in section 19.1,
+If a key is stolen.
 
 `proposeAuth` and `applyAuth` are fixed parameters of ContractsLibrary's
 `settings_typed` validator, and every account is tied to the Settings instance
