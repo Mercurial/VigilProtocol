@@ -155,61 +155,8 @@ stop_devnet() {
 wait_devnet_ready() {
   api_url="${1:-http://localhost:8080/api/v1/}"
   expected_epoch_len="${2:-}"
-  node -e '
-const apiUrl = process.argv[1];
-const expectedEpoch = process.argv[2] ? Number(process.argv[2]) : null;
-const url = `${apiUrl}blocks/latest`;
-const infoUrl = "http://localhost:10000/local-cluster/api/admin/devnet";
-const adminUrl = "http://localhost:10000/local-cluster/api/admin/devnet/tip";
-const faucetUrl = "http://localhost:10000/local-cluster/api/addresses/topup";
-const probeAddress = "addr_test1vqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqd9tg5t";
-const deadline = Date.now() + 150000;
-let firstHeight;
-let chainReady = false;
-let lastFaucet = "no response";
-const probe = async () => {
-  try {
-    if (!chainReady) {
-      const [res, admin, infoRes] = await Promise.all([
-        fetch(url, { signal: AbortSignal.timeout(5000) }),
-        fetch(adminUrl, { signal: AbortSignal.timeout(5000) }),
-        expectedEpoch ? fetch(infoUrl, { signal: AbortSignal.timeout(5000) }) : Promise.resolve(null),
-      ]);
-      const epochOk = !infoRes || (infoRes.ok && Number((await infoRes.json()).epochLength) === expectedEpoch);
-      if (res.ok && admin.ok && epochOk) {
-        const block = await res.json();
-        const { tips } = await admin.json();
-        const tip = tips?.find((value) => value.nodeName === "node-1");
-        if (Number.isInteger(tip?.blockNumber) && tip.blockNumber >= 0 &&
-            Number.isInteger(block.height) && block.height >= 0) {
-          firstHeight ??= tip.blockNumber;
-          chainReady = tip.blockNumber > firstHeight && block.height >= firstHeight;
-        }
-      }
-    }
-    if (chainReady) {
-      const res = await fetch(faucetUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ address: probeAddress, adaAmount: 2 }),
-        signal: AbortSignal.timeout(20000),
-      });
-      if (res.ok) process.exit(0);
-      lastFaucet = "HTTP " + res.status + " " + (await res.text());
-    }
-  } catch (err) {
-    if (chainReady) lastFaucet = String(err);
-  }
-  if (Date.now() > deadline) {
-    console.error(chainReady
-      ? "timed out waiting for the devnet faucet (last response: " + lastFaucet + ")"
-      : "timed out waiting for the devnet node and indexer");
-    process.exit(1);
-  }
-  setTimeout(probe, 3000);
-};
-probe();
-' "$api_url" "$expected_epoch_len"
+  echo "Waiting for the devnet node, indexer and faucet (up to 150s, 195s with recovery) ..."
+  node "${REPO_ROOT:?}/devnet/scripts/wait-devnet-ready.mjs" "$api_url" "$expected_epoch_len"
 }
 
 # Wait until an HTTP endpoint answers 2xx while the owning PID stays alive.
@@ -254,7 +201,6 @@ start_devnet_stack() {
   echo "Starting local Yaci devnet (${epoch_length}s epochs, block-time ${block_time}s) ..."
   start_devnet "$epoch_length" "$yaci_log" "$block_time"
 
-  echo "Waiting for the devnet node, indexer and faucet (up to 150s) ..."
   wait_devnet_ready "$api_url" "$epoch_length" || { echo "✗ Devnet did not become ready." >&2; return 1; }
 
   node "$repo_root/devnet/scripts/set-env.mjs" >/dev/null

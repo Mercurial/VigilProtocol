@@ -17,6 +17,7 @@
 set -eu
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+REPO_ROOT="$SCRIPT_DIR/../.."
 # shellcheck source=devnet/scripts/devnet-lib.sh
 . "$SCRIPT_DIR/devnet-lib.sh"
 
@@ -34,6 +35,8 @@ if ! command -v yaci-devkit >/dev/null 2>&1; then
   echo "  npm install -g @bloxbean/yaci-devkit"
   exec node integration.test.mjs
 fi
+
+check_ports_free 8080 10000 3001
 
 teardown() {
   status=${1:-$?}
@@ -54,7 +57,6 @@ trap 'teardown 143' TERM
 echo "Starting ephemeral Yaci devnet (logs: $LOG) ..."
 start_devnet 60 "$LOG"
 
-echo "Waiting for the devnet node, indexer and faucet (up to 150s) ..."
 wait_devnet_ready "$API_URL" 60 || { echo "✗ Devnet did not become ready."; exit 1; }
 
 # Devnet is up. Point the test at it explicitly (overrides ../.env) and run the

@@ -53,8 +53,8 @@ async function fixture(t, { state = "stalled", stop = "close", blocks = [20, 28]
   const suffix = `.${basename(dir)}`;
   const lock = recoveryLock + suffix;
   t.after(() => rmSync(lock, { recursive: true, force: true }));
-  const run = (startupHeight) => recoverStore({
-    lock, startupHeight,
+  const run = (startupHeight, startupDeadline) => recoverStore({
+    lock, startupHeight, startupDeadline,
     request: (url, init) => {
       const { pathname } = new URL(url);
       const target = pathname === "/api/v1/blocks/latest" ? port : server.address().port;
@@ -221,6 +221,11 @@ test("startup can recover before the service exists, but rechecks the local tip 
   assert.deepEqual(f.actions, []);
   await f.run(10);
   assert.equal(f.actions.length, 2);
+});
+
+test("early recovery limits the catch-up wait to the remaining startup budget", async (t) => {
+  const { run } = await fixture(t, { blocks: [10] });
+  await assert.rejects(run(10, 15_000), /within 15 seconds/);
 });
 
 test("a clean startup recovery leaves no cooldown on the next guarded restart", async (t) => {

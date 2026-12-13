@@ -57,7 +57,7 @@ function acquire(lock) {
 
 // Used only by startup verification and the manual command, never exposed by the app.
 export async function recoverStore({
-  startupHeight, // Only the startup verifier runs before the devnet service exists.
+  startupHeight, startupDeadline = Infinity,
   request = fetch, wait = sleep, now = () => performance.now(), log = console.log, lock = recoveryLock,
 } = {}) {
   const owner = acquire(lock);
@@ -143,8 +143,10 @@ export async function recoverStore({
     if (!down) throw new Error("Could not verify that the indexer stopped. Not starting a second copy.");
 
     log("Starting the indexer and waiting for it to catch up…");
-    const deadline = now() + 90_000;
-    await post("start", 90_000);
+    const start = now();
+    const startMs = Math.max(1, Math.min(90_000, Math.floor(startupDeadline - start)));
+    const deadline = start + startMs;
+    await post("start", startMs);
     phase = "verify";
     owner.mark();
     if (interrupted) return;
@@ -160,7 +162,7 @@ export async function recoverStore({
       }
       await wait(1000);
     }
-    throw new Error("The indexer did not advance and catch up to node-1 within 90 seconds.");
+    throw new Error(`The indexer did not advance and catch up to node-1 within ${Math.ceil(startMs / 1000)} seconds.`);
   } catch (err) {
     if (phase === "preflight" || startupHeight !== undefined) throw err;
     throw new Error(`${err.message} The indexer may still be down. Leave just dev running, check its logs, ` +
