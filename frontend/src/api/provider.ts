@@ -17,7 +17,7 @@ import {
   SUBMIT_UNCERTAIN,
   TX_REJECTED,
 } from './types'
-import { hasDevnetProxy, isLocalDevnetUrl } from './devnetEnv'
+import { browserOrigin, hasDevnetProxy, isLocalDevnetUrl } from './devnetEnv'
 
 export { isLocalDevnetUrl }
 
@@ -100,7 +100,7 @@ export interface RateLimitRetryOptions {
 export const RATE_LIMIT_RETRY_DELAYS_MS: readonly number[] = [1_000, 2_000, 4_000]
 const MAX_RETRY_AFTER_MS = 30_000
 
-function browserStorage(): StorageLike | undefined {
+export function browserStorage(): StorageLike | undefined {
   return typeof globalThis !== 'undefined' && 'localStorage' in globalThis ? globalThis.localStorage : undefined
 }
 
@@ -342,12 +342,6 @@ const LEDGER_REJECTION_PATTERNS: readonly RegExp[] = [
   /all inputs are spent/i,
   /already been included/i,
 ]
-
-function browserOrigin(): string | undefined {
-  if (typeof window === 'undefined') return undefined
-  const origin = window.location?.origin
-  return typeof origin === 'string' && /^https?:\/\//.test(origin) ? origin : undefined
-}
 
 export function koiosBaseUrl(
   config: Extract<ProviderConfig, { kind: 'koios' }>,

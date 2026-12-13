@@ -31,6 +31,7 @@ import { addressToData, credentialToData } from "@contracts-library/meshjs";
 
 import { bundledBlueprint } from "./blueprint.generated.js";
 import {
+  assertHash28,
   encodeOpenMetadata,
   encodeRebalanceMetadata,
   VIGIL_METADATA_LABEL,
@@ -59,7 +60,6 @@ export const DEFAULT_FEE_BPS = 500;
 export const DEFAULT_MIN_STAKE_LOVELACE = 100_000_000n;
 
 const BPS_DENOMINATOR = 10_000n;
-const HEX_28_BYTES = /^[0-9a-fA-F]{56}$/;
 const UNIT_REDEEMER = { data: mConStr0([]) };
 
 /** Minimal CIP-57 blueprint shape read by this library. */
@@ -164,14 +164,6 @@ export type AccountStatus = {
   controlledStake: bigint;
   withdrawableRewards: bigint;
 };
-
-function assertHash28(value: string, label: string): string {
-  const norm = value.trim().toLowerCase();
-  if (!HEX_28_BYTES.test(norm)) {
-    throw new Error(`Invalid ${label}: expected 56 hex chars, got "${value}"`);
-  }
-  return norm;
-}
 
 /**
  * Derive the parameterised `account` script, its hash, its reward address, and

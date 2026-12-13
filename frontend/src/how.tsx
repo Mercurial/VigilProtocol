@@ -3,7 +3,7 @@ import { fetchDevnetRuntimeInfo, getLightNetworkInfo } from './api/devnetEnv'
 import { formatEpochDuration } from './lib/format'
 import { Particles } from './particles'
 import { Link } from './router'
-import { Ada, AddressAnatomy, IconArrow, Logo, Permissions } from './ui'
+import { Ada, AddressAnatomy, Launch, Logo, Permissions } from './ui'
 import {
   DEPOSIT_LOVELACE,
   EXAMPLE_FEE_LOVELACE,
@@ -25,14 +25,6 @@ const SECTIONS: [string, string][] = [
   ['leaving', 'Leaving'],
   ['limits', 'Limits'],
 ]
-
-function Launch({ large }: { large?: boolean }) {
-  return (
-    <Link to="/app" className={`btn btn-primary ${large ? 'btn-lg' : 'btn-md'}`}>
-      Launch app<IconArrow size={large ? 16 : 14} />
-    </Link>
-  )
-}
 
 export function How() {
   const fee = EXAMPLE_FEE_LOVELACE

@@ -75,7 +75,7 @@ function assertUtf8WithinLimit(value: string, label: string): string {
   return value;
 }
 
-function assertHash28(value: string, label: string): string {
+export function assertHash28(value: string, label: string): string {
   const norm = value.trim().toLowerCase();
   if (!HEX_28_BYTES.test(norm)) {
     throw new Error(`Invalid ${label}: expected 56 hex chars, got "${value}"`);

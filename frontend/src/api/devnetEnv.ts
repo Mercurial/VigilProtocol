@@ -19,7 +19,7 @@ export interface DevnetRuntimeInfo {
   cooldownEpochs?: number
 }
 
-function defaultBrowserOrigin(): string | undefined {
+export function browserOrigin(): string | undefined {
   if (typeof window === 'undefined') return undefined
   const origin = window.location?.origin
   return typeof origin === 'string' && /^https?:\/\//.test(origin) ? origin : undefined
@@ -40,7 +40,7 @@ export function hasDevnetProxy(): boolean {
  */
 export function isLocalDevnetUrl(
   url: string,
-  origin: string | undefined = defaultBrowserOrigin(),
+  origin: string | undefined = browserOrigin(),
   devnetProxy: boolean = hasDevnetProxy(),
 ): boolean {
   const trimmed = url.trim()
@@ -101,7 +101,7 @@ export function getLightNetworkInfo(options?: LightNetworkInfoOptions): LightNet
   const indexerUrl = (env.VITE_INDEXER_URL ?? '').trim() || rootIndexer
   const isDevnet = isLocalDevnetUrl(
     indexerUrl,
-    options && 'origin' in options ? options.origin : defaultBrowserOrigin(),
+    options && 'origin' in options ? options.origin : browserOrigin(),
     options?.devnetProxy ?? hasDevnetProxy(),
   )
   const devnetServiceUrl = isDevnet ? (builtSvc || null) : null
