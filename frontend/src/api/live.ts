@@ -56,6 +56,7 @@ import {
 } from './deployment'
 import {
   blockfrostBaseUrl,
+  browserStorage,
   createBrowserMetadataSource,
   createBrowserPoolSource,
   createChainProvider,
@@ -216,10 +217,6 @@ function withDeadline<T>(promise: Promise<T>, ms: number, label: string): Promis
   return Promise.race([promise, guard]).finally(() => {
     if (timer !== undefined) clearTimeout(timer)
   })
-}
-
-function browserStorage(): StorageLike | undefined {
-  return typeof globalThis !== 'undefined' && 'localStorage' in globalThis ? globalThis.localStorage : undefined
 }
 
 function shortPoolId(poolId: string): string {

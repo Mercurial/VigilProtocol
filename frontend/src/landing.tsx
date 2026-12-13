@@ -3,7 +3,7 @@ import type { ReactNode, RefObject } from 'react'
 import { getLightNetworkInfo } from './api/devnetEnv'
 import { Particles } from './particles'
 import { Link } from './router'
-import { IconArrow, Logo } from './ui'
+import { Launch, Logo } from './ui'
 import { PoolLogo } from './PoolLogo'
 import { EXAMPLE_FEE_LOVELACE, EXAMPLE_REWARDS_LOVELACE } from './lib/constants'
 
@@ -83,14 +83,6 @@ function six(lovelace: bigint) {
   const whole = lovelace / 1_000_000n
   const frac = (lovelace % 1_000_000n).toString().padStart(6, '0')
   return `${whole.toLocaleString('en-US')}.${frac}`
-}
-
-function Launch({ large }: { large?: boolean }) {
-  return (
-    <Link to="/app" className={`btn btn-primary ${large ? 'btn-lg' : 'btn-md'}`}>
-      Launch app<IconArrow size={large ? 16 : 14} />
-    </Link>
-  )
 }
 
 /* ---------- hero: the product in one loop ---------- */

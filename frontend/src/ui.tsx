@@ -4,6 +4,7 @@ import type { ButtonHTMLAttributes, ReactNode } from 'react'
 import type { Network, Pool, PoolHealth } from './api/types'
 import type { Quote } from './lib/fees'
 import { explorerAddressUrl, healthWord, percent, splitAda } from './lib/format'
+import { Link } from './router'
 
 /* ---------- figures ---------- */
 
@@ -82,6 +83,14 @@ export function Button({ variant = 'secondary', size = 'md', block, busy, classN
 
 export function LinkButton({ className = '', ...rest }: ButtonHTMLAttributes<HTMLButtonElement>) {
   return <button type="button" {...rest} className={`linkbtn ${className}`} />
+}
+
+export function Launch({ large }: { large?: boolean }) {
+  return (
+    <Link to="/app" className={`btn btn-primary ${large ? 'btn-lg' : 'btn-md'}`}>
+      Launch app<IconArrow size={large ? 16 : 14} />
+    </Link>
+  )
 }
 
 export function ExtLink({ href, children }: { href: string; children: ReactNode }) {
