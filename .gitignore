@@ -33,6 +33,8 @@ Thumbs.db
 
 # Yaci devnet log (written by devnet/scripts/devnet-test.sh; holds devnet keys)
 .yaci-devnet.log
+/logs/yaci-cli.log
+/yaci-cli.history
 # Local devnet runtime state and throwaway keys (created by `just dev`, deleted on exit)
 devnet/.run/
 # Browser E2E screenshots and traces

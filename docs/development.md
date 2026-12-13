@@ -14,12 +14,15 @@ Vigil is, start with the [README](../README.md#try-it).
   `just test-e2e`, `just test-frontend-e2e` and
   `CARDANO_INIT_REQUIRE_DEVNET=1 just test`. Plain `just test` skips the devnet
   tests without it. For Linux arm64 Docker, see [FRICTION.md](FRICTION.md).
+  On an Apple Silicon Mac, Yaci DevKit's node also needs Rosetta
+  (`softwareupdate --install-rosetta`).
 - Chromium for Playwright, for `just test-e2e` only. After `just build`, run
   `(cd frontend && npx playwright install --with-deps chromium)` once, or point
   `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` at an existing Chromium.
 
-We've run the devnet on x86-64 Linux in CI and in a Linux arm64
-container with the [Docker shim](FRICTION.md) for Yaci DevKit.
+We've run the devnet on x86-64 Linux in CI, in a Linux arm64 container with
+the [Docker shim](FRICTION.md) for Yaci DevKit, and natively on an Apple
+Silicon Mac (macOS 27, with Rosetta).
 
 ## Run the local stack
 
