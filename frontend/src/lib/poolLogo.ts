@@ -34,8 +34,6 @@ export const POOL_MARKS = [
   'dots',
 ] as const
 
-export type PoolMarkName = (typeof POOL_MARKS)[number]
-
 export interface PoolLogoSpec {
   palette: number
   mark: number
