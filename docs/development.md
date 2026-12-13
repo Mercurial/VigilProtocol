@@ -165,6 +165,10 @@ own key.
 
 ### Preprod accounts
 
+The 1-hour delay is a parameter of the Settings script, fixed at launch and
+recorded in `frontend/src/deployment.json`; it is not stored in the Settings
+datum.
+
 Group `core` holds twelve preprod pools. Ten pass Vigil's checks. Two are
 listed to show what Vigil reacts to: ADACT has made no blocks since epoch 324,
 and RUST1 is above the 90% saturation limit.
@@ -173,6 +177,9 @@ The account was opened on ADACT on purpose, before Automatic opening existed.
 The operator's next pass moved it to GRADA, the best eligible pool, and wrote
 the reason on chain under metadata label `84445`: code `no_blocks`, with no
 blocks in either of the last two epochs. The pass after that left it in place.
+
+No reward withdrawal has been made on preprod yet, where rewards take three
+to four five-day epochs to arrive; the devnet tests withdraw real rewards.
 
 An earlier preprod account, opened before the validator checked the Settings
 address itself, went through the rest of the lifecycle:
