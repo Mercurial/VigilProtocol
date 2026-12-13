@@ -934,7 +934,7 @@ export function MissingProvider({ network, providerOpen, onConfigure, onSaved }:
         setError(message)
         if (!message) onSaved()
       }}>
-        <Card title="Connect to preprod" sub="Your key stays in this browser.">
+        <Card title="Connect to preprod" sub="Your key is saved in this browser and sent only to Demeter.">
           <div className="field">
             <div className="field-top">
               <label htmlFor="preprod-demeter-key">Demeter API key</label>

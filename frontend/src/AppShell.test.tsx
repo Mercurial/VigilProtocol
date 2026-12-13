@@ -802,6 +802,7 @@ describe('shell chrome', () => {
     await mount({ setup: noProvider, session: null })
     const card = container.querySelector('main .card')!
     expect(card.querySelector('h2')?.textContent).toBe('Connect to preprod')
+    expect(card.textContent).toContain('Your key is saved in this browser and sent only to Demeter.')
     expect(card.querySelectorAll('input')).toHaveLength(1)
     expect(container.querySelector('[role="tablist"]')).toBeNull()
     const input = card.querySelector('input')!
