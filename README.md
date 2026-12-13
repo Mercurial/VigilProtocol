@@ -36,8 +36,8 @@ For a short overview, see the [pitch deck](docs/pitch/vigil-pitch.pdf).
    estimated return.
 3. An operator service keeps checking that pool. If it stops making blocks, is
    retiring or gets too full, or another pool in the group reports a materially
-   better return, the operator moves your delegation. You don't sign again, and
-   each move is recorded on chain with its reason.
+   better return, the operator can move your delegation. You don't sign again,
+   and each move is recorded on chain with its reason.
 4. You withdraw rewards when you like, paying Vigil's fee (5% by default), and
    you can leave without anyone's approval.
 
@@ -112,8 +112,8 @@ the default group, `core`. Where Settings has more than one group you can pick
 another before signing (preprod has only `core`). Changing group later means
 closing the account and opening a new one.
 
-The operator moves an account to the best eligible pool in its group when the
-current pool:
+The operator can move an account to the best eligible pool in its group when
+the current pool:
 
 - has retired or announced retirement
 - is at or above 90% saturation
@@ -149,6 +149,9 @@ knows its original parameters can still close it
 
 ## Limits
 
+- No move is guaranteed: the operator must be running and serving your
+  account (on preprod, at least 100 ADA and a 5% fee), Vigil not paused, and
+  another pool eligible.
 - The operator can choose badly within your group, or react to stale data
   about a healthy pool.
 - A stolen operator key can only move stake within your group. A stolen admin
