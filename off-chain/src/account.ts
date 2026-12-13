@@ -30,8 +30,8 @@ import {
 import { addressToData, credentialToData } from "@contracts-library/meshjs";
 
 import { bundledBlueprint } from "./blueprint.generated.js";
+import { assertHash28 } from "./hash.js";
 import {
-  assertHash28,
   encodeOpenMetadata,
   encodeRebalanceMetadata,
   VIGIL_METADATA_LABEL,

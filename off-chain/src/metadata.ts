@@ -8,6 +8,7 @@ import {
 } from "@meshsdk/core";
 import type { Credential } from "@contracts-library/meshjs";
 
+import { assertHash28 } from "./hash.js";
 import type { MoveReason } from "./optimizer.js";
 import { toPoolKeyHash } from "./settings.js";
 
@@ -20,7 +21,6 @@ export const VIGIL_METADATA_LABEL = 84445;
 export const VIGIL_METADATA_VERSION = 1;
 export const MAX_METADATA_BYTES = 64;
 
-const HEX_28_BYTES = /^[0-9a-fA-F]{56}$/;
 const HEX_0X_BYTES = /^0x([0-9a-fA-F]{2})+$/;
 const BPS_SCALE = 10_000;
 const UTF8_ENCODER = new TextEncoder();
@@ -73,14 +73,6 @@ function assertUtf8WithinLimit(value: string, label: string): string {
     throw new Error(`Invalid ${label}: must be 1..${MAX_METADATA_BYTES} UTF-8 bytes, got ${len}`);
   }
   return value;
-}
-
-export function assertHash28(value: string, label: string): string {
-  const norm = value.trim().toLowerCase();
-  if (!HEX_28_BYTES.test(norm)) {
-    throw new Error(`Invalid ${label}: expected 56 hex chars, got "${value}"`);
-  }
-  return norm;
 }
 
 /** Encode a Shelley bech32 address (base or enterprise) into raw CIP-19 bytes (29 or 57 bytes). */
