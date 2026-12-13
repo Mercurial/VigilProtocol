@@ -348,6 +348,9 @@ damage is the quality of the curated group list, not the pause flag.
 - No per-user pool whitelists on chain; accounts follow a curated `group`.
 - No DAO governance. An admin controls Settings; every change but closing
   waits for `apply_delay`.
+- On mainnet, Settings would need a multisig or script admin and a delay of at
+  least one epoch (`432,000,000` ms). `settings-init` refuses a shorter delay;
+  it does not check the admin.
 - No pooled liquidity; ADA stays at each user's own address.
 - A live operator can still pick the worst-performing pool in the `group`
   until the admin removes that pool or the owner leaves (closes the
