@@ -89,7 +89,7 @@ export function devnetServiceUrlFromEnv(
 }
 
 export interface RateLimitRetryOptions {
-  /** Backoff delays in ms between retries after HTTP 429 (default [1_000, 2_000, 4_000]). */
+  /** Backoff delays in ms after rate limits or gateway failures (default [1_000, 2_000, 4_000]). */
   delaysMs?: readonly number[]
   /** Optional custom sleep for tests. */
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
@@ -442,7 +442,14 @@ export function isRetryableRateLimitRequest(method?: string, url?: string): bool
   return false
 }
 
-/** Wrap `fetch` to retry HTTP 429 on reads and evaluation with exponential backoff, honouring `Retry-After`. */
+// A gateway failure can follow a successful write. Only GETs may retry it;
+// the extra read-only methods allowed for rate limits apply to 429 alone.
+function shouldRetryResponse(status: number | undefined, method?: string, url?: string): boolean {
+  const gateway = status === 502 || status === 503 || status === 504
+  return (status === 429 || (gateway && method?.toLowerCase() === 'get')) && isRetryableRateLimitRequest(method, url)
+}
+
+/** Retry eligible reads with bounded backoff, honouring `Retry-After`. */
 export function createRetryFetch(
   fetchImpl: typeof fetch,
   options?: RateLimitRetryOptions,
@@ -454,12 +461,11 @@ export function createRetryFetch(
   return (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
     const method = init?.method ?? (typeof input === 'object' && 'method' in input ? input.method : 'GET')
-    const retryable = isRetryableRateLimitRequest(method, url)
     const signal = init?.signal ?? undefined
 
     for (let attempt = 0; ; attempt++) {
       const res = await fetchImpl(input, init)
-      if (res.status !== 429 || !retryable || attempt >= delays.length) {
+      if (attempt >= delays.length || !shouldRetryResponse(res.status, method, url)) {
         return res
       }
       const retryAfter = parseRetryAfterMs(res.headers?.get?.('retry-after'), now())
@@ -520,10 +526,9 @@ function installProviderHttpGuards(
       const status = errObj?.response?.status
       const cfg = errObj?.config
       if (
-        status === 429 &&
         cfg &&
         typeof axiosInstance.request === 'function' &&
-        isRetryableRateLimitRequest(cfg.method, cfg.url)
+        shouldRetryResponse(status, cfg.method, cfg.url)
       ) {
         const attempt = typeof cfg.__vigilRetryCount === 'number' ? cfg.__vigilRetryCount : 0
         if (attempt < delays.length) {
