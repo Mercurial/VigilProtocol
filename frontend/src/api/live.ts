@@ -694,10 +694,12 @@ export function createLiveApi(deps: LiveApiDeps = {}): VigilApi {
           epoch?: number
           epochSlot?: number
           epochLengthSec?: number
+          indexer?: { state?: EpochTiming['indexerState'] }
         }>(`${svcUrl}/health`, { method: 'GET', headers: { Accept: 'application/json' } }, fetchImpl, 5_000)
         if (res.ok && typeof res.data.epoch === 'number') {
           return {
             epoch: res.data.epoch,
+            indexerState: res.data.indexer?.state,
             epochSlot: typeof res.data.epochSlot === 'number' ? res.data.epochSlot : 0,
             epochLengthSec:
               typeof res.data.epochLengthSec === 'number' && res.data.epochLengthSec > 0

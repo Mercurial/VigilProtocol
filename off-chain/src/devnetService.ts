@@ -37,6 +37,8 @@ import {
 export type DevnetServiceOptions = {
   env: ProviderEnv;
   runDir: string;
+  /** The launcher just verified all five nodes and the Store. */
+  chainVerified?: boolean;
   port?: number;
   /** Operator pass interval in seconds (default 15, so moves land well under 60s). */
   intervalSec?: number;
@@ -145,6 +147,96 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.end(body);
 }
 
+// Compare raw tips, not the simulator's scan cursor (which can lag during backfill).
+export function createIndexerMonitor(
+  now = () => performance.now(), log = console.warn, chainVerified = false, monitorNode = true,
+) {
+  let state: "starting" | "ok" | "stalled" = "starting";
+  // A transport failure can mask a stall, but a reply alone cannot resolve it.
+  let unreachable = false;
+  let catchingUp = false;
+  let storeBlock: number | null = null;
+  let nodeBlock: number | null = null;
+  let hash: string | undefined;
+  let unchangedSince = 0;
+  let lastSampleAt = 0;
+  let lastNodeAt = 0;
+  let nodeAtLastChange: number | null = null;
+  let unavailableSince: number | null = null;
+
+  function alert(problem: "stalled" | "unreachable") {
+    if (state === "ok" && !unreachable) {
+      const reason = problem === "stalled"
+        ? `Indexer stopped at block ${storeBlock}; the chain is advancing.`
+        : "Indexer unreachable.";
+      log(`[devnet-service] ${reason} In another terminal run: just devnet-recover-store`);
+    }
+    if (problem === "unreachable") unreachable = true;
+    else state = "stalled";
+  }
+
+  function clear(height: number, advanced: boolean) {
+    if (state === "stalled" || unreachable) {
+      // A reachable Store can serve its old cursor before catch-up starts.
+      if (monitorNode && (advanced || unreachable)) catchingUp = true;
+      const reason = advanced ? "advancing again" : unreachable ? "reachable again" : "near node-1";
+      log(`[devnet-service] Indexer ${reason} at block ${height}.`);
+    }
+    state = "ok";
+  }
+
+  // Either timer can finish a fresh pair. Never infer a stall from time spent
+  // backfilling history, or from a node sample before the 90s boundary.
+  function compareTips() {
+    if (!monitorNode || storeBlock === null || nodeBlock === null ||
+        Math.abs(lastSampleAt - lastNodeAt) >= 10_000) return;
+    const lag = nodeBlock - storeBlock;
+    if (lag >= 10) catchingUp = true;
+    // A recent tip can still show lag during failed reads, but not recovery or a stall.
+    if (unavailableSince !== null) return;
+    nodeAtLastChange ??= nodeBlock;
+    if (Math.abs(lag) <= 3) {
+      catchingUp = false;
+      if (state === "stalled") clear(storeBlock, false);
+    }
+    if (state !== "starting" && Math.min(lastSampleAt, lastNodeAt) - unchangedSince >= 90_000 &&
+        nodeBlock - nodeAtLastChange >= 10 && lag >= 10) alert("stalled");
+  }
+
+  return {
+    store(height: number | null, blockHash?: string) {
+      if (height === null) {
+        unavailableSince ??= now();
+        // Ignore brief request failures and never suggest restarting during bootstrap.
+        if (state !== "starting" && now() - unavailableSince >= 15_000) alert("unreachable");
+        return;
+      }
+      unavailableSince = null;
+      if (state === "starting" && chainVerified) state = "ok";
+      lastSampleAt = now();
+      const advanced = storeBlock !== null && height > storeBlock;
+      if (advanced || (unreachable && state !== "stalled")) clear(height, advanced);
+      unreachable = false;
+      if (height !== storeBlock || blockHash !== hash) {
+        storeBlock = height;
+        hash = blockHash;
+        unchangedSince = lastSampleAt;
+        nodeAtLastChange = null;
+      }
+      compareTips();
+    },
+    node(height: number | null) {
+      nodeBlock = height;
+      lastNodeAt = now();
+      compareTips();
+    },
+    status: () => ({
+      state: unreachable ? "unreachable" : catchingUp && state === "ok" ? "catchingUp" : state,
+      storeBlock, nodeBlock,
+    }),
+  };
+}
+
 export type BlockSyncState = {
   currentEpoch: number;
   epochSlot: number;
@@ -164,6 +256,7 @@ export function createBlockSyncer(options: {
   isStopped?: () => boolean;
   fetchImpl?: typeof fetch;
   rollbackWindow?: number;
+  onTip?: (height: number | null, hash?: string) => void;
 }): {
   sync: () => Promise<void>;
   state: () => BlockSyncState;
@@ -181,18 +274,20 @@ export function createBlockSyncer(options: {
 
   async function scan(): Promise<void> {
     try {
-      const latestRes = await fetchImpl(`${base}/blocks/latest`, {
+      const latest = await fetchImpl(`${base}/blocks/latest`, {
         signal: AbortSignal.timeout(5_000),
-      });
-      if (!latestRes.ok) return;
-      const latest = (await latestRes.json()) as LatestBlockRaw;
+      }).then((res) => res.ok ? res.json() as Promise<LatestBlockRaw> : null).catch(() => null);
+      const height = latest?.height;
+      if (!latest || typeof height !== "number" || !Number.isSafeInteger(height) || height <= 0) {
+        options.onTip?.(null);
+        return;
+      }
+      options.onTip?.(height, latest.hash);
       if (typeof latest.epoch === "number") currentEpoch = latest.epoch;
       if (typeof latest.epoch_slot === "number") epochSlot = latest.epoch_slot;
       if (typeof latest.time === "number" && latest.time > 0) {
         slotTimeMs = latest.time * 1000;
       }
-      const height = typeof latest.height === "number" ? latest.height : 0;
-      if (height <= 0) return;
 
       if (height < lastScannedHeight) {
         options.simulator.retractBlocksAbove(height);
@@ -286,7 +381,19 @@ export async function startDevnetService(options: DevnetServiceOptions): Promise
   let stopped = false;
   let topupQueue: Promise<void> = Promise.resolve();
 
+  const topologyPath = resolve(runDir, "producers-topology.json");
+  let topologyMeta: ProducersTopologyMeta | null = null;
+  if (existsSync(topologyPath)) {
+    try {
+      topologyMeta = JSON.parse(readFileSync(topologyPath, "utf-8")) as ProducersTopologyMeta;
+    } catch {
+      topologyMeta = null;
+    }
+  }
+
+  const indexer = createIndexerMonitor(undefined, undefined, options.chainVerified, Boolean(topologyMeta));
   const blockSyncer = createBlockSyncer({
+    onTip: indexer.store,
     indexerBase,
     simulator,
     isStopped: () => stopped,
@@ -403,16 +510,6 @@ export async function startDevnetService(options: DevnetServiceOptions): Promise
   }, intervalMs);
   opTimer.unref();
 
-  const topologyPath = resolve(runDir, "producers-topology.json");
-  let topologyMeta: ProducersTopologyMeta | null = null;
-  if (existsSync(topologyPath)) {
-    try {
-      topologyMeta = JSON.parse(readFileSync(topologyPath, "utf-8")) as ProducersTopologyMeta;
-    } catch {
-      topologyMeta = null;
-    }
-  }
-
   let tipCheckRunning = false;
   async function checkNodeTipLag(): Promise<void> {
     if (stopped || tipCheckRunning || !topologyMeta) return;
@@ -424,6 +521,7 @@ export async function startDevnetService(options: DevnetServiceOptions): Promise
         ...meta.producers.map((p) => querySocketTipBlock(meta, p.socketPath)),
       ]);
       if (stopped) return;
+      indexer.node(node1Block);
       const validProducerBlocks = producerBlocks.filter((b): b is number => b !== null);
       if (node1Block === null || validProducerBlocks.length === 0) return;
       const maxProducerBlock = Math.max(...validProducerBlocks);
@@ -457,7 +555,8 @@ export async function startDevnetService(options: DevnetServiceOptions): Promise
     try {
       if (req.method === "GET" && pathname === "/health") {
         sendJson(res, 200, {
-          ok: true,
+          ok: true, // Service liveness; the Store is monitored independently.
+          indexer: indexer.status(),
           epoch: currentEpoch,
           epochSlot,
           epochLengthSec: config.epochLengthSec,

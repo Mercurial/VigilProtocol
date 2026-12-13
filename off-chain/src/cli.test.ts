@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -29,6 +30,20 @@ const ENV_KEYS = [
 
 const TEST_TREASURY =
   "addr_test1qz2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzer3jcu5d8ps7zex2k2xt3uqxgjqnnj83ws8lhrn648jjxtwq2ytjqp";
+
+it("executes the CLI from a symlinked checkout", () => {
+  const dir = mkdtempSync(join(tmpdir(), "vigil-cli-link-"));
+  try {
+    symlinkSync(import.meta.dirname, join(dir, "src"), "dir");
+    const result = spawnSync(process.execPath, ["--import", "tsx", join(dir, "src", "cli.ts"), "unknown"], {
+      encoding: "utf8",
+    });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('Unknown command "unknown"');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 describe("CLI wiring: pools and unreachable providers", () => {
   const savedEnv = new Map<string, string | undefined>();

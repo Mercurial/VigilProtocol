@@ -1,6 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 
 import { deserializeAddress } from "@meshsdk/core";
 
@@ -113,7 +112,7 @@ const USAGE = {
   devnetSetup:
     "usage: devnet-setup [--producers <path>] [--out-dir <dir>] [--seed <seed>]",
   devnetService:
-    "usage: devnet-service [--dir <dir>] [--port <n>] [--interval <seconds>]",
+    "usage: devnet-service [--dir <dir>] [--port <n>] [--interval <seconds>] [--chain-verified]",
 } as const;
 
 type ArgSpec = {
@@ -1122,6 +1121,7 @@ async function devnetService(args: string[], signal?: AbortSignal): Promise<void
   const flags = parseArgs(args, {
     usage: USAGE.devnetService,
     valueFlags: ["dir", "port", "interval"],
+    booleanFlags: ["chain-verified"],
   });
   const env = requireProviderEnv();
   const runDir = resolve(lastFlag(flags, "dir") ?? "../devnet/.run");
@@ -1140,7 +1140,8 @@ async function devnetService(args: string[], signal?: AbortSignal): Promise<void
     USAGE.devnetService,
   );
 
-  const svc = await startDevnetService({ env, runDir, port, intervalSec });
+  const chainVerified = flags.booleans.has("chain-verified");
+  const svc = await startDevnetService({ env, runDir, port, intervalSec, chainVerified });
 
   await new Promise<void>((resolveStop) => {
     const shutdown = () => {
@@ -1217,8 +1218,7 @@ export async function runCli(argv: string[], options?: { signal?: AbortSignal })
 }
 
 const isDirectRun =
-  process.argv[1] !== undefined &&
-  import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+  process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === import.meta.filename;
 
 /** What the CLI prints for a failure. MeshJS turns an internal provider error into the string "{}". */
 export function describeCliError(err: unknown): string {

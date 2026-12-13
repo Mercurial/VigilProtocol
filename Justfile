@@ -59,6 +59,10 @@ dev: build-on-chain build-off-chain
     @sh devnet/scripts/dev.sh
 
 # --- Devnet (Yaci DevKit) ---
+# Restart a stalled local indexer without resetting the chain.
+devnet-recover-store:
+    @node devnet/scripts/recover-store.mjs
+
 test-integration:
     @echo '{{BOLD + CYAN}}▶ devnet · integration test · Yaci DevKit{{NORMAL}}'
     @just -f devnet/Justfile test

@@ -228,6 +228,7 @@ for every move.
 | Symptom | Cause and fix |
 |---|---|
 | `just test` passes but runs no devnet tests | Yaci DevKit is not installed, so they were skipped. Install it, or run `CARDANO_INIT_REQUIRE_DEVNET=1 just test` to fail instead. |
+| Local indexer stalled or unreachable | Run `just devnet-recover-store` from the repository root in another terminal. It restarts only the indexer and assumes the default ports. |
 | Yaci DevKit won't run on Linux arm64 | See the Docker workaround in [FRICTION.md](FRICTION.md). |
 | The app on preprod shows **Choose a provider** | No provider is set. Click **Choose provider** and enter one, or set a variable in `frontend/.env.local`. |
 | Koios works with `just frontend` but not from a static deployment | Public Koios omits `Access-Control-Allow-Origin` on data responses (checked 10 Dec 2026), so browsers block direct requests. `just frontend` proxies `/koios/<network>` through Vite. A static deployment needs Demeter, Blockfrost, a Koios instance that allows the origin, or its own proxy. |

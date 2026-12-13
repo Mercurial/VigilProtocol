@@ -211,7 +211,7 @@ export default function AppShell() {
   const [timedOut, setTimedOut] = useState<ReadonlySet<string>>(new Set())
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const [setup, setSetup] = useState<SetupStatus>(() => api.getSetupStatus())
-  const [devnetTime, setDevnetTime] = useState<{ clock: EpochClock | null; epoch?: number }>()
+  const [devnetTime, setDevnetTime] = useState<{ clock: EpochClock | null; epoch?: number; indexerState?: EpochTiming['indexerState'] }>()
   const [menu, setMenu] = useState(false)
   const compact = useSyncExternalStore(subscribeCompactShell, compactShell, wideShell)
   const walletWrapRef = useRef<HTMLDivElement>(null)
@@ -286,12 +286,16 @@ export default function AppShell() {
     }
   }, [])
 
-  const syncDevnetClock = useCallback((timing: EpochTiming | null) => {
+  const syncDevnetClock = useCallback((timing: EpochTiming | null, source: 'health' | 'delegation' = 'health') => {
     const next = timing && epochClockFromTiming(timing)
     setDevnetTime((prev) => {
+      // Delegation can seed the clock, but may finish after a newer health poll.
+      if (source === 'delegation' && prev?.clock) return prev
       const clock = next ? steadyEpochClock(prev?.clock, next) : prev?.clock ?? null
       const epoch = timing?.epoch ?? prev?.epoch
-      return prev?.clock === clock && prev.epoch === epoch ? prev : { clock, epoch }
+      const indexerState = source === 'health' ? timing?.indexerState ?? prev?.indexerState : prev?.indexerState
+      return prev?.clock === clock && prev.epoch === epoch && prev.indexerState === indexerState
+        ? prev : { clock, epoch, indexerState }
     })
   }, [])
 
@@ -312,7 +316,7 @@ export default function AppShell() {
     const readDelegation = () => api.getDelegation(s).then((delegation) => {
       if (!current()) return
       setDelegationLoad({ state: 'ready', data: delegation })
-      if (delegation.epochTiming) syncDevnetClock(delegation.epochTiming)
+      if (delegation.epochTiming) syncDevnetClock(delegation.epochTiming, 'delegation')
     }, (e) => {
       if (current()) setDelegationLoad({ state: 'error', message: safeErrorMessage(e) })
     })
@@ -629,7 +633,10 @@ export default function AppShell() {
   }, [isDevnet, currentEpoch, checkedAt, targetNetwork])
   const walletFailed = session === undefined && load.state === 'error'
   const walletLoading = !walletFailed && (session === undefined || (session !== null && !wrongNetwork && load.state === 'loading'))
-  const epochClock = isDevnet ? (liveBlocked ? null : devnetTime?.clock)
+  const indexerState = isDevnet ? devnetTime?.indexerState : undefined
+  const indexerDown = indexerState === 'stalled' || indexerState === 'unreachable'
+  const pauseClock = indexerState !== undefined && indexerState !== 'ok'
+  const epochClock = isDevnet ? (liveBlocked || pauseClock ? null : devnetTime?.clock)
     : walletLoading ? undefined : publicClock
   const headerAccount = wrongNetwork ? null : ready?.account
   const accountLabel = headerAccount?.status === 'open' && headerAccount.pool.id ? 'Staked' : 'In account'
@@ -712,6 +719,11 @@ export default function AppShell() {
       </aside>
 
       <div className="main">
+        {indexerDown && (
+          <div className="banner" role="alert">
+            Local indexer {indexerState}. Run <code>just devnet-recover-store</code>.
+          </div>
+        )}
         {wrongNetwork && (
           <div className="banner" role="alert">
             Wallet is on {networkName(session.network)}. Switch it to {targetNetworkName(targetNetwork, isDevnet)}.
