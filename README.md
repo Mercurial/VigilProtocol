@@ -51,8 +51,9 @@ not eligible. Vigil does not split your stake across pools.
 ## Try it
 
 You need [just](https://just.systems), [Aiken](https://aiken-lang.org)
-`v1.1.24` and Node.js 22.12 or later on 22.x, or 24.x, with `npm`. From the
-repository root:
+`v1.1.24` and Node.js 22.12 or later on 22.x, or 24.x, with `npm`.
+On an Apple Silicon Mac, Yaci DevKit's node also needs Rosetta
+(`softwareupdate --install-rosetta`). From the repository root:
 
 ```bash
 npm install -g @bloxbean/yaci-devkit@0.12.0

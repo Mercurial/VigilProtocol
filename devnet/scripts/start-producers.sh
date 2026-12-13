@@ -157,7 +157,7 @@ fund_owner() {
 find_yaci_node1() {
   matched=""
   count=0
-  for pid in $(ps -axo pid=,comm=,args= | awk "\$2 ~ /(^|\\/)cardano-node\$/ && \$0 ~ /--port[[:space:]]+3001([[:space:]]|\$)/{print \$1}"); do
+  for pid in $(ps -axo pid=,ucomm=,args= | awk "\$2 ~ /(^|\\/)cardano-node\$/ && \$0 ~ /--port[[:space:]]+3001([[:space:]]|\$)/{print \$1}"); do
     args=$(ps -p "$pid" -o args= 2>/dev/null || true)
     [ -n "$args" ] || continue
     hit=0

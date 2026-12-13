@@ -45,3 +45,25 @@ test("pool funding checks for a UTxO before retrying and stops after three attem
     assert.equal(result.stderr, "POST\n".repeat(posts) + (fundedOn ? "" : error));
   }
 });
+
+test("node lookup finds Yaci on macOS and Linux", () => {
+  const script = readFileSync(new URL("./start-producers.sh", import.meta.url), "utf8");
+  const lookup = script.match(/^find_yaci_node1\(\) \{.*?^\}/ms)[0];
+  for (const home of ["/Users/developer", "/home/dev"]) {
+    const result = spawnSync("sh", ["-eu", "-c", `
+      ${lookup}
+      BASE_REAL=${home}/cluster/node BASE_NODE=${home}/cluster/node
+      cmd="${home}/.yaci-cli/cardano-node/bin/cardano-node run --port 3001 --config $BASE_REAL/configuration.json"
+      ps() {
+        case "$*" in
+          "-axo pid=,ucomm=,args=") echo "1234 cardano-node $cmd" ;;
+          "-axo pid=,comm=,args=") echo "1234 ${home.startsWith("/Users/") ? home : "cardano-node"} $cmd" ;;
+          "-p 1234 -o args=") echo "$cmd" ;;
+        esac
+      }
+      find_yaci_node1
+    `], { encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout, "1234\n");
+  }
+});
