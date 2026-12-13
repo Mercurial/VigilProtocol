@@ -1,0 +1,35 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+
+test("pool funding checks for a UTxO before retrying and stops after three attempts", () => {
+  const script = readFileSync(new URL("./start-producers.sh", import.meta.url), "utf8");
+  const helpers = script.match(/^(?:wait_utxo|fund_owner)\(\) \{.*?^\}/gms).join("\n");
+  const txin = `${"a".repeat(64)}#0`;
+  for (const { fundedOn, okOn } of [
+    { fundedOn: 2, okOn: 2 },
+    { fundedOn: 1, okOn: 0 },
+    { fundedOn: 0, okOn: 0 },
+  ]) {
+    const result = spawnSync("sh", ["-eu", "-c", `
+      ${helpers}
+      CLI=query ADMIN_URL=http://unused MAGIC=42 SOCK=unused posts=0
+      sleep() { :; }
+      curl() {
+        posts=$((posts + 1))
+        echo POST >&2
+        [ "$posts" -eq ${okOn} ] || return 22
+      }
+      query() {
+        if [ "$posts" -eq ${fundedOn} ]; then echo '{"${txin}":{}}'; fi
+      }
+      txin=$(fund_owner addr_test REEF)
+      echo "$txin"
+    `], { encoding: "utf8", timeout: 5000 });
+    assert.equal(result.status, fundedOn ? 0 : 1, result.stderr);
+    assert.equal(result.stdout, fundedOn ? `${txin}\n` : "");
+    const error = "✗ The devnet faucet did not fund the owner address for REEF after 3 attempts.\n";
+    assert.equal(result.stderr, "POST\n".repeat(fundedOn || 3) + (fundedOn ? "" : error));
+  }
+});
