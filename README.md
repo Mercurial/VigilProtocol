@@ -8,7 +8,8 @@ Vigil is unaudited and runs on the Cardano preprod testnet.
 
 [![Vigil in two minutes: the problem, the product and a live run on a local network](docs/img/film.png)](docs/video/vigil.mp4)
 
-*Two-minute film: the problem, then a real run on the local devnet.*
+*Two-minute film: the problem, then a real run on the local devnet. Also
+[on X](https://x.com/clarkalesna/status/2132128221495763352).*
 
 ## The problem
 
@@ -61,6 +62,9 @@ After about four minutes the terminal prints
 private chain with 60-second epochs, test ADA and a built-in test wallet, so
 you need no wallet extension and no provider key.
 
+`just dev` is the quickest way to see the whole flow, rewards included. On
+preprod the same steps take days, because epochs there last five days.
+
 ### Walk-through
 
 About ten minutes, in the app at `http://localhost:5173`:
@@ -69,10 +73,15 @@ About ten minutes, in the app at `http://localhost:5173`:
    in `NORTH`) and deposit `5000` test ADA.
 2. Wait three to four minutes, until **Rewards** shows at least 25 test ADA,
    then withdraw and check the 5% fee.
-3. In **Devnet tools**, pick `NORTH` and click **Stop blocks**. The operator
-   checks every 15 seconds, moves the account to `TIDE` and records why under
-   **Activity**.
+3. Open **Devnet tools**, the tab on the right edge of the app, pick `NORTH`
+   and click **Stop blocks**. The operator checks every 15 seconds, moves the
+   account to `TIDE` and records why under **Activity**.
 4. Close the account and withdraw your ADA.
+
+**Devnet tools** is the admin panel for the local network, shown only on the
+devnet. It can stop a pool's blocks, retire it, saturate it or reset it, and
+top up the test wallet, so you can trigger a move on demand instead of waiting
+for a real incident.
 
 The transactions, fees, operator moves and rewards are real. Saturation, return
 estimates and the **Stop blocks** incident are simulated.
@@ -193,6 +202,10 @@ Earlier preprod accounts and their transactions are in the
 
 ## For developers
 
+The project was generated with
+[cardano-init](https://github.com/input-output-hk/cardano-init), and the
+Settings contract comes from
+[ContractsLibrary](https://github.com/input-output-hk/contracts-library).
 Each account is a staking script used as the stake part of the owner's
 address; spending from that address checks only the owner's key. The operator,
 the pause flag and the pool groups live in one shared ContractsLibrary
