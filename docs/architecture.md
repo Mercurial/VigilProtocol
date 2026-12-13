@@ -2,8 +2,8 @@
 
 This page shows how Vigil fits together: its parts, an account's life, the main
 transactions and the account address. The exact validator rules are in the
-[spec](../spec/vigil.md), and the reasons behind each design choice are in the
-[decision records](adr/).
+[spec](../spec/vigil.pdf), section 12.4, Validator rules. The reasons behind
+each design choice are in the [decision records](adr/).
 
 ## Components
 

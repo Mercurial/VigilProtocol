@@ -320,7 +320,8 @@ for every move.
   and Playwright browser tests.
 - `devnet/`: Yaci DevKit scripts, the launcher for the extra block producers,
   the `just dev` runner and a smoke test.
-- `spec/`: the [protocol specification](../spec/vigil.md).
+- `spec/`: the [protocol specification](../spec/vigil.pdf), its
+  [Typst source](../spec/vigil.typ) and [build instructions](../spec/README.md).
 - `docs/`: the [architecture](architecture.md), the
   [decision records](adr/) and the [friction log](FRICTION.md).
 

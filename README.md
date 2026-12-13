@@ -95,9 +95,10 @@ With no local devnet running:
 just frontend
 ```
 
-In the app, choose a chain provider: a Demeter API key, a Blockfrost project
-ID, or Koios (the public tier needs no token). Then connect a CIP-30 wallet on
-preprod. [Configuration](docs/development.md#run-the-web-app-against-preprod).
+In the app, paste a Demeter API key, or open **Other providers** for a
+Blockfrost project ID or Koios (the public tier needs no token). Then connect a
+CIP-30 wallet on preprod.
+[Configuration](docs/development.md#run-the-web-app-against-preprod).
 
 ## Who controls what
 
@@ -131,7 +132,7 @@ the current pool:
 - reports invalid metrics
 - has no blocks in either of the two latest reported epochs
 
-The exact rules are in the [spec](spec/vigil.md#operator-policy).
+The exact rules are in the [spec](spec/vigil.pdf), section 14, Operator policy.
 
 ## Fees
 
@@ -144,7 +145,8 @@ The exact rules are in the [spec](spec/vigil.md#operator-policy).
 | Example | On 64.011280 ADA of rewards the fee is 3.200564 ADA, leaving 60.810716 ADA before network fees |
 | Small withdrawals | A positive fee must be paid in an output of at least about 1.15 ADA, the ledger minimum, so you pay more than 5% below about 23 ADA of rewards and more than 10% below about 11.5 ADA |
 
-A zero fee needs no output. See the [fee formula](spec/vigil.md#fee-formula).
+A zero fee needs no output. See section 12.5, Fee formula, in the
+[spec](spec/vigil.pdf).
 
 ## Leaving
 
@@ -152,7 +154,7 @@ Close the account, then move your ADA back to your wallet. Closing pays out
 any remaining rewards (less the fee) and returns the 2 ADA deposit.
 
 It needs only your signature, even while Vigil is paused
-([owner exit](spec/vigil.md#owner-exit)).
+([spec](spec/vigil.pdf), section 15, Owner exit).
 
 ## Limits
 
@@ -163,7 +165,7 @@ It needs only your signature, even while Vigil is paused
 - A stolen operator key can only move stake within your group. A stolen admin
   key can, after the delay, point future rewards at a hostile pool until you
   leave. Neither can touch your ADA or rewards already earned
-  ([threats](spec/vigil.md#if-a-key-is-stolen)).
+  ([spec](spec/vigil.pdf), section 19.1, If a key is stolen).
 - Third-party wallet extensions (Lace, Eternl, Typhon) are untested.
 - No reward withdrawal has been made on preprod yet; the devnet tests withdraw
   real rewards.
@@ -217,7 +219,7 @@ Settings UTxO.
 | `just test` | Runs the unit and integration tests, including the devnet lifecycle when Yaci DevKit is installed |
 | `just test-e2e` | Runs the browser end-to-end tests |
 
-More: the [spec](spec/vigil.md), [architecture](docs/architecture.md),
+More: the [spec](spec/vigil.pdf), [architecture](docs/architecture.md),
 [development guide](docs/development.md), [decision records](docs/adr/) and
 [friction log](docs/FRICTION.md).
 
