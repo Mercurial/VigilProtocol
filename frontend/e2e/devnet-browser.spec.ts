@@ -1,8 +1,9 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page, type Request } from '@playwright/test'
 import { deserializeAddress, serializeRewardAddress } from '@meshsdk/core'
 import { decodeVigilMetadata, fetchVigilMetadataEntries } from 'vigil-off-chain'
+import { checkServerResponses, type ServerResponse } from './serverResponses'
 
 const INDEXER_URL = (process.env.VIGIL_INDEXER_URL || 'http://127.0.0.1:8080/api/v1').replace(/\/+$/, '')
 const SERVICE_URL = (process.env.VIGIL_DEVNET_SERVICE_URL || 'http://127.0.0.1:8787').replace(/\/+$/, '')
@@ -178,16 +179,16 @@ async function shot(page: Page, name: string): Promise<void> {
 function attachMonitors(page: Page) {
   const submittedHashes: string[] = []
   const pageErrors: string[] = []
-  const serverErrors: string[] = []
+  const responses: ServerResponse[] = []
+  const seenAtStart = new WeakMap<Request, number>()
 
   page.on('pageerror', (err) => pageErrors.push(err.message))
+  page.on('request', (req) => seenAtStart.set(req, responses.length))
   page.on('response', async (res) => {
     const url = res.url()
-    // Yaci Store occasionally returns HTTP 500 instead of 404 for an unregistered wallet
-    // key stake address (`stake_test1u…`) during a brief block rollback; `live.ts`
-    // (`getDelegation`) treats that yaci-only 500 as inactive. All other 5xx fail the test.
-    if (res.status() >= 500 && !(res.status() === 500 && /\/yaci-api\/accounts\/stake_test1u[a-z0-9]+$/.test(url))) {
-      serverErrors.push(`${res.status()} ${url}`)
+    if (res.status() >= 500 || url.includes('/yaci-api/accounts/')) {
+      const req = res.request()
+      responses.push({ method: req.method(), url, status: res.status(), seenAtStart: seenAtStart.get(req) ?? 0 })
     }
     if (url.includes('/yaci-api/tx/submit') && res.ok()) {
       const raw = (await res.text().catch(() => '')).trim().replace(/^"|"$/g, '')
@@ -198,6 +199,8 @@ function attachMonitors(page: Page) {
   return {
     submittedHashes,
     assertHealthy() {
+      const { serverErrors, recovered } = checkServerResponses(responses)
+      console.log(`[devnet browser] Recovered account GET timeouts (504): ${recovered}`)
       expect(pageErrors, `Unexpected page errors: ${pageErrors.join('; ')}`).toEqual([])
       expect(serverErrors, `Unexpected 5xx responses: ${serverErrors.join('; ')}`).toEqual([])
     },
