@@ -7,7 +7,7 @@ import { DEFAULT_MIN_STAKE_LOVELACE } from 'vigil-off-chain'
 import type { Account, Pool, PoolGroup, SetupStatus, WalletSession } from './api/types'
 import AppShell, { AppScreen } from './AppShell'
 import { api } from './api'
-import { demeterAuthErrorMessage, RATE_LIMIT_MESSAGE } from './api/provider'
+import { demeterAuthErrorMessage, loadStoredProvider, RATE_LIMIT_MESSAGE, saveStoredProvider } from './api/provider'
 import { How } from './how'
 import { Landing } from './landing'
 import { AccountPage, ActivityPage, ConnectPanel, LoadError, MissingProvider, NoAccount, NotDeployed, OverviewPage, PoolsPage, PoolsTable, RewardsPage, startPool, type Actions } from './screens'
@@ -130,7 +130,9 @@ describe('UI screens and guards', () => {
           load={readyLoad}
           groupsLoad={{ state: 'ready', groups: [GROUP] }}
           actions={NOOP_ACTIONS}
+          providerOpen={false}
           onOpenProvider={() => {}}
+          onProviderSaved={() => {}}
           onRetryGroups={() => {}}
           onRetryAccount={() => {}}
           onDisconnect={() => {}}
@@ -416,8 +418,10 @@ describe('UI screens and guards', () => {
     expect(howHtml).toContain('class="particles"')
     expect(howHtml).not.toMatch(/demo/i)
 
-    const missingHtml = renderToStaticMarkup(<MissingProvider network="preprod" onConfigure={() => {}} />)
-    expect(missingHtml).toContain('Vigil reads preprod through Demeter, Blockfrost or Koios.')
+    const missingHtml = renderToStaticMarkup(
+      <MissingProvider network="preview" providerOpen={false} onConfigure={() => {}} onSaved={() => {}} />,
+    )
+    expect(missingHtml).toContain('Vigil reads preview through Demeter, Blockfrost or Koios.')
     expect(missingHtml).toContain('Choose provider')
     expect(missingHtml).not.toMatch(/demo/i)
 
@@ -584,7 +588,8 @@ describe('UI screens and guards', () => {
   it('never renders setup for a loading, failed, or closed account', () => {
     const common = { setup: SETUP_PREPROD, pageId: 'overview' as const, session: SESSION_PREPROD,
       groupsLoad: { state: 'ready' as const, groups: [GROUP] }, actions: NOOP_ACTIONS,
-      onOpenProvider: () => {}, onRetryGroups: () => {}, onRetryAccount: () => {}, onDisconnect: () => {} }
+      providerOpen: false, onOpenProvider: () => {}, onProviderSaved: () => {},
+      onRetryGroups: () => {}, onRetryAccount: () => {}, onDisconnect: () => {} }
     const render = (load: Parameters<typeof AppScreen>[0]['load']) => renderToStaticMarkup(<AppScreen {...common} load={load} />)
     expect(render({ state: 'loading' })).not.toContain('Open a Vigil account')
     const failed = render({ state: 'error', message: 'fixture error' })
@@ -790,6 +795,71 @@ describe('shell chrome', () => {
     await act(async () => root.render(<AppShell />))
     return media
   }
+
+  const noProvider = { ...SETUP_PREPROD, hasProvider: false, providerLabel: null }
+
+  it('asks only for a Demeter key on preprod and connects with a valid, trimmed key', async () => {
+    await mount({ setup: noProvider, session: null })
+    const card = container.querySelector('main .card')!
+    expect(card.querySelector('h2')?.textContent).toBe('Connect to preprod')
+    expect(card.textContent).toContain('Your key is saved in this browser and sent only to Demeter.')
+    expect(card.querySelectorAll('input')).toHaveLength(1)
+    expect(container.querySelector('[role="tablist"]')).toBeNull()
+    const input = card.querySelector('input')!
+    expect(card.querySelector('label')?.htmlFor).toBe(input.id)
+    expect(card.querySelector('label')?.textContent).toBe('Demeter API key')
+    expect(input.type).toBe('password')
+    expect(input.placeholder).toBe('Paste your key')
+    expect(card.textContent).toContain('No key? Koios works without one, under Other providers.')
+    expect(card.textContent).toContain('For the full local demo, run just dev.')
+    expect(card.querySelector('code')?.textContent).toBe('just dev')
+    const connect = card.querySelector<HTMLButtonElement>('button[type="submit"]')!
+    expect(connect.textContent).toBe('Connect')
+    await act(async () => connect.click())
+    expect(card.querySelector('[role="alert"]')?.textContent).toContain('Enter a Demeter API key.')
+    input.value = 'bad.key'
+    await act(async () => connect.click())
+    expect(card.querySelector('[role="alert"]')?.textContent).toContain('Paste the API key from your Demeter port.')
+    expect(loadStoredProvider()).toBeNull()
+    expect(api.getGroups).not.toHaveBeenCalled()
+
+    vi.mocked(api.ensureReady!).mockResolvedValue({ ...SETUP_PREPROD, providerLabel: 'Demeter' })
+    input.value = '  dmtr_test_placeholder  '
+    await act(async () => connect.click())
+    expect(loadStoredProvider()).toEqual({ kind: 'demeter', apiKey: 'dmtr_test_placeholder' })
+    expect(api.getGroups).toHaveBeenCalledOnce()
+    expect(container.textContent).not.toContain('Connect to preprod')
+  })
+
+  it('opens Other providers and connects to public Koios with both fields blank', async () => {
+    await mount({ setup: noProvider, session: null })
+    const other = container.querySelector<HTMLButtonElement>('main button[aria-haspopup="dialog"]')!
+    expect(other.textContent).toBe('Other providers')
+    expect(other.getAttribute('aria-expanded')).toBe('false')
+    await act(async () => other.click())
+    expect(other.getAttribute('aria-expanded')).toBe('true')
+    const dialog = container.querySelector('[role="dialog"]')!
+    const tabs = [...dialog.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+    expect(tabs.map((tab) => tab.textContent)).toEqual(['Demeter', 'Blockfrost', 'Koios'])
+    await act(async () => tabs[1]!.click())
+    expect(dialog.querySelector('#bf-project-id')).not.toBeNull()
+    await act(async () => tabs[2]!.click())
+    expect(dialog.querySelector<HTMLInputElement>('#koios-token')?.value).toBe('')
+    expect(dialog.querySelector<HTMLInputElement>('#koios-url')?.value).toBe('')
+    vi.mocked(api.ensureReady!).mockResolvedValue(SETUP_PREPROD)
+    await act(async () => dialog.querySelector<HTMLButtonElement>('.btn-primary')!.click())
+    expect(loadStoredProvider()).toEqual({ kind: 'koios' })
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+    expect(api.getGroups).toHaveBeenCalledOnce()
+  })
+
+  it.each(['Blockfrost', 'Koios'])('skips setup and opens settings on the saved %s tab', async (providerLabel) => {
+    saveStoredProvider(providerLabel === 'Koios' ? { kind: 'koios' } : { kind: 'blockfrost', projectId: 'preprod_test_placeholder' })
+    await mount({ setup: { ...SETUP_PREPROD, providerLabel }, session: null })
+    expect(container.textContent).not.toContain('Connect to preprod')
+    await act(async () => container.querySelector<HTMLButtonElement>('.mainbar-provider button')!.click())
+    expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe(providerLabel)
+  })
 
   it.each([true, false])('shows the existing group and offers a user-triggered Close action for core = %s', (automatic) => {
     const group = automatic ? GROUP : { ...GROUP, id: 'green', name: 'Green' }

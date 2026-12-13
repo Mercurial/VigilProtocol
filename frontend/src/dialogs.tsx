@@ -13,8 +13,8 @@ import {
   RECLAIM_BALANCE_CHANGED_MESSAGE,
   REVIEW_EXPIRED_MESSAGE,
   safeErrorMessage,
+  saveDemeterKey,
   saveStoredProvider,
-  validateDemeterKey,
 } from './api/provider'
 import type { Account, Network, PendingTx, Pool, PoolGroup, TxKind, WalletInfo, WalletSession } from './api/types'
 import { isDevnetOpenReviewExpired, isEpochRewardChanged, isReviewExpired, isSubmitUncertain, isTxRejected } from './api/types'
@@ -67,13 +67,11 @@ export function ProviderDialog({
   const save = () => {
     setError(null)
     if (kind === 'demeter') {
-      const candidate = demeterKey.trim() || (savedDemeterKey ?? '')
-      const err = validateDemeterKey(candidate)
+      const err = saveDemeterKey(demeterKey.trim() || (savedDemeterKey ?? ''))
       if (err) {
         setError(err)
         return
       }
-      saveStoredProvider({ kind: 'demeter', apiKey: candidate })
       onSaved()
       return
     }
