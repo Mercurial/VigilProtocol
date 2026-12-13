@@ -116,16 +116,39 @@ write_topology() {
 
 wait_utxo() {
   addr="$1"
-  for _ in $(seq 1 40); do
-    out=$("$CLI" latest query utxo --address "$addr" --testnet-magic "$MAGIC" --socket-path "$SOCK" --output-json 2>/dev/null || \
-          "$CLI" query utxo --address "$addr" --testnet-magic "$MAGIC" --socket-path "$SOCK" --output-json 2>/dev/null || true)
+  for poll in $(seq 0 "$2"); do
+    [ "$poll" -eq 0 ] || sleep 1
+    out=$("$CLI" latest query utxo --address "$addr" --testnet-magic "$MAGIC" --socket-path "$SOCK" --output-json 2>/dev/null) ||
+      out=$("$CLI" query utxo --address "$addr" --testnet-magic "$MAGIC" --socket-path "$SOCK" --output-json 2>/dev/null) || continue
+    if [ "$poll" -eq "$2" ] && [ "$(printf "%s" "$out" | tr -d "[:space:]")" = "{}" ]; then
+      return 0
+    fi
     txin=$(printf "%s\n" "$out" | grep -oE "\"[0-9a-f]{64}#[0-9]+\"" | head -n 1 | tr -d "\"")
     if [ -n "$txin" ]; then
       printf "%s\n" "$txin"
       return 0
     fi
-    sleep 1
   done
+  return 1
+}
+
+fund_owner() {
+  for attempt in 1 2 3; do
+    # A failed request may still have funded the address.
+    polls=40
+    curl -sf --max-time 20 -X POST "$ADMIN_URL/local-cluster/api/addresses/topup" \
+      -H "Content-Type: application/json" \
+      -d "{\"address\":\"$1\",\"adaAmount\":1000000}" >/dev/null || polls=10
+    txin=$(wait_utxo "$1" "$polls") || {
+      echo "✗ Could not query the devnet node for the $2 owner address." >&2
+      return 1
+    }
+    if [ -n "$txin" ]; then
+      printf "%s\n" "$txin"
+      return 0
+    fi
+  done
+  echo "✗ The devnet faucet did not fund the owner address for $2 after $attempt attempts." >&2
   return 1
 }
 
@@ -217,10 +240,7 @@ do
   pool_bech32=$("$CLI" latest stake-pool id --cold-verification-key-file "$dir/keys/cold.vkey" --output-format bech32)
 
   # Fund with 1,000,000 ADA owner stake so all 4 producers forge blocks every epoch.
-  curl -sf -X POST "$ADMIN_URL/local-cluster/api/addresses/topup" \
-    -H "Content-Type: application/json" \
-    -d "{\"address\":\"$addr\",\"adaAmount\":1000000}" >/dev/null
-  txin=$(wait_utxo "$addr")
+  txin=$(fund_owner "$addr" "$ticker")
 
   "$CLI" latest stake-address registration-certificate \
     --stake-verification-key-file "$dir/keys/stake.vkey" \
