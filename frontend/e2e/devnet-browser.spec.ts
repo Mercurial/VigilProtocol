@@ -212,6 +212,7 @@ async function confirmDialogAndGetTxHash(
   page: Page,
   submittedHashes: string[],
   expectedDoneTitle: string,
+  outcomeTimeout = 120_000,
 ): Promise<{ txHash: string; receipt: Map<string, bigint> }> {
   const primary = page.locator('.dialog-foot button.btn-primary')
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -224,8 +225,8 @@ async function confirmDialogAndGetTxHash(
     const refreshedNotice = page.locator('.dialog .notice', { hasText: /The figures were out of date|Your rewards changed/i })
 
     const outcome = await Promise.race([
-      doneHeading.waitFor({ state: 'visible', timeout: 120_000 }).then(() => 'confirmed' as const),
-      refreshedNotice.waitFor({ state: 'visible', timeout: 120_000 }).then(() => 'refreshed' as const),
+      doneHeading.waitFor({ state: 'visible', timeout: outcomeTimeout }).then(() => 'confirmed' as const),
+      refreshedNotice.waitFor({ state: 'visible', timeout: outcomeTimeout }).then(() => 'refreshed' as const),
     ])
 
     if (outcome === 'confirmed') {
@@ -425,7 +426,8 @@ test.describe.serial('Vigil local devnet browser end-to-end', () => {
     await withdrawBtn.click()
     await expect(page.locator('.dialog-foot button.btn-primary')).toBeEnabled({ timeout: 30_000 })
     await shot(page, '09-withdraw-review.png')
-    const wdRes = await confirmDialogAndGetTxHash(page, mon.submittedHashes, 'Rewards withdrawn')
+    // Allow for the app's 180s confirmation window and 15s post-confirmation refresh.
+    const wdRes = await confirmDialogAndGetTxHash(page, mon.submittedHashes, 'Rewards withdrawn', 240_000)
     await page.getByRole('button', { name: 'Done' }).click()
 
     // Verify exact 5% treasury fee and network fee against the on-chain withdrawal transaction itself.

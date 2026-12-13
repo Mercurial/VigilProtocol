@@ -366,6 +366,8 @@ export type { TxStep }
 export interface TxCtx {
   session: WalletSession
   account: Account | null
+  /** The close confirmation can arrive before the account read catches up. */
+  afterClose?: boolean
   /** open only */
   group?: PoolGroup
   startPool?: Pool
@@ -460,7 +462,7 @@ export function TxDialog({
   const [lockedAccount, setLockedAccount] = useState<Account | null>(null)
   const [state, dispatch] = useReducer(txDialogReducer, undefined, () => initTxDialogState())
   const account = (state.signing || state.tx || state.checkingTx ? lockedAccount : null) ?? liveAccount ?? ctx.account
-  const closed = account?.status === 'closed'
+  const closed = account?.status === 'closed' || ctx.afterClose === true
   const [text, setText] = useState(() => (kind === 'reclaim' && account && closed ? adaInputValue(account.lovelace) : ''))
 
   const [maxSelected, setMaxSelected] = useState(kind === 'reclaim' && closed)
