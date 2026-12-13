@@ -226,7 +226,7 @@ The devnet tests need Yaci DevKit and are skipped without it;
 `CARDANO_INIT_REQUIRE_DEVNET=1 just test` makes them mandatory. Every pull
 request runs all of these.
 
-More: the [spec](spec/vigil.md), [architecture](docs/architecture.md),
+More: the [spec](spec/vigil.md) ([PDF](spec/vigil.pdf)), [architecture](docs/architecture.md),
 [development guide](docs/development.md) (commands, CLI, troubleshooting),
 [decision records](docs/adr/) and [friction log](docs/FRICTION.md).
 
