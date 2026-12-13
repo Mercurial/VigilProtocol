@@ -17,21 +17,12 @@ export function formatAda(lovelace: bigint): string {
   return `${negative ? '−' : ''}${int}.${frac}`
 }
 
-/** Two decimals, rounded, for estimates: 12540545638n -> "12,540.55" */
-export function formatAbout(lovelace: bigint): string {
-  const cents = (lovelace + 5_000n) / 10_000n
-  return `${(cents / 100n).toLocaleString('en-US')}.${(cents % 100n).toString().padStart(2, '0')}`
-}
-
 /** Exact amount with trailing zeros trimmed: 500000000n -> "500", 500500000n -> "500.5" */
 export function formatAdaTrim(lovelace: bigint): string {
   const { negative, int, frac } = splitAda(lovelace)
   const f = frac.replace(/0+$/, '')
   return `${negative ? '−' : ''}${int}${f ? '.' + f : ''}`
 }
-
-/** Whole-ADA text for copy, e.g. 2000000n -> "2" */
-export const wholeAda = (lovelace: bigint) => (lovelace / LOVELACE_PER_ADA).toString()
 
 /** Value for an input field: no grouping separators. */
 export function adaInputValue(lovelace: bigint): string {
@@ -53,7 +44,6 @@ export const shortHash = (hash: string) => truncateMiddle(hash, 4, 4)
 
 export const EPOCH_DAYS = 5
 export const DEFAULT_EPOCH_LENGTH_SEC = EPOCH_DAYS * 86_400
-export const epochsToDays = (epochs: number) => epochs * EPOCH_DAYS
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
@@ -76,25 +66,6 @@ export function formatEpochDuration(epochs: number, epochLengthSec = DEFAULT_EPO
   }
   const days = Math.round(totalSec / 86_400)
   return plural(days, 'day')
-}
-
-/** Format an epoch range like 3..4 epochs as "15 to 20 days" or "3 to 4 minutes". */
-export function formatEpochRange(
-  minEpochs: number,
-  maxEpochs: number,
-  epochLengthSec = DEFAULT_EPOCH_LENGTH_SEC,
-): string {
-  const minSec = Math.round(minEpochs * epochLengthSec)
-  const maxSec = Math.round(maxEpochs * epochLengthSec)
-  if (maxSec < 60) return `${minSec} to ${maxSec} seconds`
-  if (maxSec < 3600) {
-    const lo = Math.max(1, Math.round(minSec / 60))
-    const hi = Math.max(lo, Math.round(maxSec / 60))
-    return lo === hi ? `about ${plural(lo, 'minute')}` : `${lo} to ${hi} minutes`
-  }
-  const lo = Math.max(1, Math.round(minSec / 86_400))
-  const hi = Math.max(lo, Math.round(maxSec / 86_400))
-  return lo === hi ? plural(lo, 'day') : `${lo} to ${hi} days`
 }
 
 export function relativeTime(iso: string, now = Date.now()): string {
@@ -139,37 +110,6 @@ export function healthWord(pool: Pool | null): string {
     retired: 'Retired',
     ineligible: 'Ineligible',
   }[pool.health]
-}
-
-export function statusSentence(
-  pool: Pool | null,
-  currentEpoch: number,
-  epochLengthSec = DEFAULT_EPOCH_LENGTH_SEC,
-): string {
-  if (!pool) return 'This wallet is not delegated, so it earns no rewards.'
-  if (pool.outsideGroup) {
-    return pool.id
-      ? 'This pool is not in this group.'
-      : 'This account is not delegated to a stake pool.'
-  }
-  const sat = percent(pool.saturation)
-  const n = pool.retiringEpoch ?? currentEpoch
-  switch (pool.health) {
-    case 'healthy':
-      return `Producing blocks, ${sat}% saturated. Nothing needs fixing today.`
-    case 'saturated':
-      return `${sat}% saturated. Pools above the saturation ceiling earn less per ADA staked.`
-    case 'retiring': {
-      const k = Math.max(0, n - currentEpoch)
-      return `Retires in epoch ${n} (${plural(k, 'epoch')}, about ${formatEpochDuration(k, epochLengthSec)}). After that this stake earns nothing until it is re-delegated.`
-    }
-    case 'retired':
-      return `Retired in epoch ${n}. This stake has earned nothing for ${plural(currentEpoch - n, 'epoch')}.`
-    case 'ineligible':
-      return pool.ineligibleReason
-        ? `Not eligible for delegation: ${pool.ineligibleReason}.`
-        : 'This pool is not currently eligible for delegation.'
-  }
 }
 
 /** 45_500_000_000_000n -> "45.5M", 500_000_000_000n -> "500K", 340_000_000n -> "340" */
