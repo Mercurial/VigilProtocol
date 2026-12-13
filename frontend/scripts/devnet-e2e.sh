@@ -17,6 +17,8 @@ require_yaci_devkit
 API_URL="http://localhost:8080/api/v1/"
 LOG="/tmp/vigil-frontend-e2e-devnet.log"
 
+check_ports_free 8080 10000 3001
+
 teardown() {
   status=${1:-$?}
   trap '' INT TERM
@@ -37,7 +39,6 @@ trap 'teardown 143' TERM
 echo "Starting ephemeral Yaci devnet for frontend live-mode E2E ..."
 start_devnet 60 "$LOG"
 
-echo "Waiting for the devnet node, indexer and faucet (up to 150s) ..."
 wait_devnet_ready "$API_URL" 60 || { echo "✗ Devnet did not become ready."; exit 1; }
 
 INDEXER_URL="$API_URL" YACI_ADMIN_URL="http://localhost:10000" npm run test:e2e

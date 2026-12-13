@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { waitDevnetReady } from "./wait-devnet-ready.mjs";
 import { verifyChain } from "./producers-helper.mjs";
 import { createStartupGuard, storeHasCaughtUp } from "./store-readiness.mjs";
 
@@ -48,6 +49,57 @@ test("a split, missing sample, idle node or small lag is not evidence for a rest
   assert.equal(guard.shouldRestart(159, 100, true, 205_000), false);
   assert.equal(guard.shouldRestart(160, 162, true, 210_000), false);
   assert.equal(guard.shouldRestart(170, 162, true, 270_000), false);
+});
+
+for (const stalls of [1, 3]) {
+  test(`initial readiness with ${stalls} indexer stall(s) rechecks the chain before funding`, async (t) => {
+    t.mock.method(console, "log", () => {});
+    let ms = 0, topups = 0;
+    const attempts = [];
+    const node = () => 31 + Math.floor(ms / 3000);
+    const ready = waitDevnetReady({
+      apiUrl: "http://localhost:8080/api/v1/", expectedEpoch: 60,
+      now: () => ms, wait: async (delay) => { ms += delay; },
+      request: async (url) => {
+        if (url.endsWith("/tip")) return Response.json({ tips: [{ nodeName: "node-1", blockNumber: node() }] });
+        if (url.endsWith("/devnet")) return Response.json({ epochLength: 60 });
+        if (url.endsWith("/latest")) {
+          return Response.json({ height: attempts.length < stalls ? 7 + attempts.length : node() });
+        }
+        if (url.endsWith("/topup")) topups++;
+        return new Response();
+      },
+      restart: async ({ startupHeight }) => { attempts.push([ms, startupHeight]); ms += 9000; },
+    });
+    if (stalls === 1) {
+      await ready;
+      assert.deepEqual(attempts, [[60_000, 7]]);
+      assert.equal(topups, 1);
+    } else {
+      await assert.rejects(ready, /timed out waiting for the devnet node and indexer/);
+      assert.deepEqual(attempts, [[60_000, 7], [129_000, 8]]);
+      assert.equal(topups, 0);
+      assert.equal(ms, 195_000);
+    }
+  });
+}
+
+test("initial readiness never restarts for an invalid sample, wrong epoch length or external indexer", async () => {
+  for (const mode of ["malformed", "wrong epoch", "external"]) {
+    let ms = 0, restarts = 0;
+    const ready = waitDevnetReady({
+      apiUrl: mode === "external" ? "https://example.invalid/" : "http://localhost:8080/api/v1/", expectedEpoch: 60,
+      now: () => ms, wait: async (delay) => { ms += delay; }, restart: async () => { restarts++; },
+      request: async (url) => {
+        if (url.endsWith("/tip")) return Response.json({ tips: [{ nodeName: "node-1", blockNumber: 31 + ms / 3000 }] });
+        if (url.endsWith("/devnet")) return Response.json({ epochLength: mode === "wrong epoch" ? 30 : 60 });
+        return Response.json({ height: mode === "malformed" ? null : 7 });
+      },
+    });
+    await assert.rejects(ready, /timed out waiting for the devnet node and indexer/);
+    assert.equal(restarts, 0);
+    assert.equal(ms, 150_000);
+  }
 });
 
 test("only the startup verifier restarts and it rechecks all tips once after a late success", async (t) => {
