@@ -196,7 +196,7 @@ Settings UTxO.
 | Command | What it does |
 |---|---|
 | `just build` | Builds everything |
-| `just test` | Runs all tests, including the devnet lifecycle when Yaci DevKit is installed |
+| `just test` | Runs the unit and integration tests, including the devnet lifecycle when Yaci DevKit is installed |
 | `just test-e2e` | Runs the browser end-to-end tests |
 
 More: the [spec](spec/vigil.md), [architecture](docs/architecture.md),
@@ -207,7 +207,8 @@ More: the [spec](spec/vigil.md), [architecture](docs/architecture.md),
 
 - Pool lists that users define on chain.
 - Control of Settings moving from a team key to a multisig, then a DAO.
-- An opt-in vault, so ADA in it could also be lent or supplied as liquidity.
+- An opt-in vault: the payment part of the address is a script too, so ADA in
+  it could also be lent or supplied as liquidity.
 
 ## Team
 
@@ -216,6 +217,6 @@ Clark Alesna (solo).
 ## License
 
 The source is public to read and review, but it is not open source: all
-rights are reserved, except that you may build and run it locally to review
-or evaluate it. See [LICENSE](LICENSE). Third-party components keep their own
-licences.
+rights are reserved, and no licence to use, copy, modify or deploy it is
+granted, except that you may build and run it locally to review or evaluate it.
+See [LICENSE](LICENSE). Third-party components keep their own licences.

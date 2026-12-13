@@ -89,6 +89,11 @@ running. **Devnet tools** also tops up the test wallet with 10,000 test ADA.
 The devnet operator waits 1 epoch, instead of 3, between moves for better
 returns.
 
+The first screenshot in the README is from a local browser run. After a
+simulated no-block signal on NORTH, the operator moved the account to TIDE on
+chain in epoch 11 (`68f6…d1f6`). The rewards shown were not withdrawn
+in that run.
+
 ## Build and test
 
 ```bash
